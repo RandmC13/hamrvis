@@ -1070,6 +1070,31 @@ class Scale(unittest.TestCase):
         finally:
             srv.shutdown()
 
+    def test_server_answers_conditional_requests(self):
+        out, _ = self.bundle("cond")
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(serve.Handler, bundle=out))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/bundle/run/grains.i16"
+            raw = open(os.path.join(out, "run", "grains.i16"), "rb").read()
+            r = urllib.request.urlopen(url)
+            etag = r.headers["ETag"]
+            self.assertEqual((r.read(), r.headers["Cache-Control"], r.headers["Accept-Ranges"]), (raw, "no-cache", "bytes"))
+            with self.assertRaises(urllib.error.HTTPError) as ctx:                    # unchanged: a 304 without a body
+                urllib.request.urlopen(urllib.request.Request(url, headers={"If-None-Match": etag}))
+            self.assertEqual(ctx.exception.code, 304)
+            self.assertEqual(urllib.request.urlopen(urllib.request.Request(url, headers={"If-None-Match": etag + "x"})).read(),
+                             raw)                                                     # a stale etag: the file again
+            r = urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=8-15", "If-None-Match": etag + "x"}))
+            self.assertEqual((r.status, r.read(), r.headers["Content-Range"]), (206, raw[8:16], f"bytes 8-15/{len(raw)}"))
+            with self.assertRaises(urllib.error.HTTPError) as ctx:                    # current etag: the client can keep using its copy
+                urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=8-15", "If-None-Match": etag}))
+            self.assertEqual(ctx.exception.code, 304)
+            self.assertEqual(serve._cache.get(os.path.join(out, "run", "grains.i16"), os.stat(os.path.join(out, "run", "grains.i16"))),
+                             raw)                                                     # whole file held in RAM for the repeat requests
+        finally:
+            srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

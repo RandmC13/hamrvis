@@ -4,6 +4,9 @@
 
 - `hamrvis view` binds an interface with `--host` (default 127.0.0.1: local only; 0.0.0.0 makes the viewer reachable at the
   machine's IP, with no authentication). With 0.0.0.0 the printed URL is the machine's IP, so a colleague can type it.
+- `hamrvis view` answers conditional requests (ETag, `If-None-Match` → a 304 without a body) and reads files through a small
+  in-RAM cache, so a reloaded page or another client of the same server re-downloads only what changed — a reload used to
+  transfer the whole bundle in full (several GB for a large run).
 
 ## 1.0.0 (2026-11-12)
 
