@@ -70,6 +70,9 @@ def main():
     v = sub.add_parser("view", help="serve the viewer for a bundle and open it in the browser")
     v.add_argument("bundle", help="bundle directory made by 'reduce'")
     v.add_argument("-p", "--port", type=int, default=8737)
+    v.add_argument("--host", default="127.0.0.1", help="interface to bind (default %(default)s: local only; "
+                                                       "0.0.0.0 makes it reachable remotely at the machine's IP — "
+                                                       "note: no authentication on the page)")
     v.add_argument("--no-browser", action="store_true")
     x = sub.add_parser("export", help="write one self-contained HTML page (viewer + thinned bundle) to share")
     x.add_argument("bundle")
@@ -97,7 +100,7 @@ def main():
         export.export(a.bundle, a.out, a.grain_step, a.snap_step, not a.no_volume, a.limit_mb, a.artifact)
     else:
         from . import serve
-        serve.serve(a.bundle, a.port, not a.no_browser)
+        serve.serve(a.bundle, a.port, not a.no_browser, a.host)
 
 
 if __name__ == "__main__":

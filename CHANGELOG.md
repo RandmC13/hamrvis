@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `hamrvis view` binds an interface with `--host` (default 127.0.0.1: local only; 0.0.0.0 makes the viewer reachable at the
+  machine's IP, with no authentication). With 0.0.0.0 the printed URL is the machine's IP, so a colleague can type it.
+
 ## 1.0.0 (2026-11-12)
 
 First release, including everything listed below. Checked at full size: an 8.7-million-atom relax, write (with and

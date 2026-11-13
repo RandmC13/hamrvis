@@ -1,9 +1,14 @@
-"""Serve the viewer and one bundle on localhost: / is hamrvis/viewer/, /bundle/ is the bundle directory."""
+"""Serve the viewer and one bundle: / is hamrvis/viewer/, /bundle/ is the bundle directory.
+
+By default the server binds to 127.0.0.1 (localhost only, as in a remote-ssh session where the
+colleague reaches it via an SSH port forward); --host 0.0.0.0 binds all interfaces so it is reachable
+at the machine's IP. There is no authentication: don't expose an untrusted address."""
 import functools
 import http.server
 import io
 import os
 import re
+import socket
 import threading
 import webbrowser
 
@@ -56,18 +61,39 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
-def serve(bundle, port=8737, browser=True):
+def _machine_ip():
+    """A reachable IP a colleague can type: the address of the machine's default-route interface."""
+    for family, target in ((socket.AF_INET, ("8.8.8.8", 119)),
+                           (socket.AF_INET6, ("2001:4860:4860::8888", 119))):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
+                s.connect(target)    # sends no data; just reveals the default-route interface
+                return s.getsockname()[0]
+        except OSError:
+            pass
+    return None
+
+
+def serve(bundle, port=8737, browser=True, host="127.0.0.1"):
     bundle = os.path.abspath(bundle)
     if not os.path.exists(os.path.join(bundle, "manifest.json")):
         raise SystemExit(f"{bundle} has no manifest.json: make it with 'python3 -m hamrvis reduce'")
     try:
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Handler, bundle=bundle))
+        srv = http.server.ThreadingHTTPServer((host, port), functools.partial(Handler, bundle=bundle))
     except OSError as err:
-        raise SystemExit(f"cannot serve on port {port} ({err.strerror}): another viewer or program is using it; "
+        raise SystemExit(f"cannot serve on {host}:{port} ({err.strerror}): another viewer or program is using it; "
                          f"stop it or choose another port with -p") from None
-    url = f"http://127.0.0.1:{port}/"
-    print(f"Viewing {bundle}\nOpen {url}  (Ctrl+C to stop)", flush=True)
-    if browser:
+    url = f"http://{host}:{port}/"
+    note = ""
+    if host in ("0.0.0.0", "::"):
+        ip = _machine_ip()
+        url = f"http://{ip}:{port}/" if ip else f"http://<this machine's IP>:{port}/"
+        if ip:
+            note = " (bound to all interfaces; reachable by anyone who can reach this machine)"
+        else:
+            note = " — could not auto-detect the IP: find it with 'ifconfig'"
+    print(f"Viewing {bundle}\nOpen {url}  (Ctrl+C to stop)" + note, flush=True)
+    if browser and not url.startswith("http://<"):
         threading.Timer(0.5, webbrowser.open, (url,)).start()
     try:
         srv.serve_forever()
