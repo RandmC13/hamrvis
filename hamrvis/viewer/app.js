@@ -207,13 +207,17 @@ function nearestSnap(d, step) {
 
 // ------------------------------------------------------------------------------------------------ grain helpers
 // Long series: a block of frames is fetched when first wanted and values read as NaN until it arrives. drawAll waits for
-// the block of the current frame, so nothing drawn for the current frame is ever a placeholder.
-const MAX_BLOCKS = 32;
+// the block of the current frame, so nothing drawn for the current frame is ever a placeholder; and playback holds at the
+// last ready frame (tick, playLimit) so the timeline never runs ahead of the film.
+const MAX_BLOCKS = 32;       // how many blocks the cache keeps (an evicted one is re-fetched when wanted again)
+const PREFETCH_BLOCKS = 4;   // blocks kept on their way ahead of playback: a buffer of frames, so a slow one is a brief pause, not a jump
 function frameBlock(d, f) {
   const G = d.g, b = Math.floor(f / G.frames), have = G.blocks.get(b);
-  if (have !== undefined) return have;
+  if (have !== undefined) return have;                                  // loaded (array) or already asked for (null)
+  if (G.failed && G.failed.has(b)) return undefined;                    // failed once: not worth re-asking for from every redraw
   G.blocks.set(b, null);
-  loadBlock(d, b).then(redraw).catch(err => { d.err = `grain series: ${err.message}`; G.blocks.delete(b); redraw(); });
+  loadBlock(d, b).then(redraw).catch(err => { d.err = `grain series: ${err.message}`;
+    G.blocks.delete(b); (G.failed ??= new Set()).add(b); redraw(); });
   return null;
 }
 async function loadBlock(d, b) {
@@ -224,7 +228,13 @@ async function loadBlock(d, b) {
   for (const k of G.blocks.keys()) { if (G.blocks.size <= MAX_BLOCKS) break; if (k !== pin && k !== b && G.blocks.get(k)) G.blocks.delete(k); }
   return a;
 }
-const loadFrame = (d, f) => loadBlock(d, Math.floor(f / d.g.frames));
+// ask for the block of frame f (asking again when a fetch had failed) and wait until it is in hand
+const loadFrame = async (d, f) => {
+  const G = d.g, b = Math.floor(f / G.frames); G.failed?.delete(b);
+  frameBlock(d, f);
+  while (G.blocks.get(b) === null) await new Promise(r => setTimeout(r, 50));
+  return G.blocks.get(b);
+};
 const frameReady = (d, f) => !d.ov || !!frameBlock(d, f);
 function gv(d, f, g, c) {
   if (!d.ov) return d.g[(f * d.nG + g) * 4 + c];
@@ -233,6 +243,15 @@ function gv(d, f, g, c) {
 }
 const gmz = (d, f, g) => gv(d, f, g, 2) / d.gs * gv(d, f, g, 3) / d.gs;
 const gml = (d, f, g) => gv(d, f, g, 3) / d.gs;
+// m_z for the space-time hint: exact when the grain-series block is already in hand, otherwise the middle of the
+// overview's bin — a mousemove over the panel must not start fetching a whole block
+const stMz = (d, f, g) => {
+  if (d.ov && !d.g.blocks.get(Math.floor(f / d.g.frames))) {
+    const b = Math.min(d.ovB - 1, Math.floor(f * d.ovB / d.nF)), o = (b * d.nG + g) * 4;
+    return (d.ov[o] + d.ov[o + 1]) / 2 / 32767;
+  }
+  return gmz(d, f, g);
+};
 function frameAt(d, step) {                                       // last frame at or before step
   let lo = 0, hi = d.nF - 1;
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (d.steps[m] <= step) lo = m; else hi = m - 1; }
@@ -1213,17 +1232,25 @@ function legendHtml() {
   return `<div class="legend-mini"><b>laser isotherms</b>${iso}<span><i class="box"></i>head-field box: red ↑, blue ↓, dashed 0 T</span></div>`;
 }
 
-// values of one grain at frames f0, f0 + step, ... up to f1, one short byte range per frame
+// values of one grain at frames f0, f0 + step, ... up to f1: one short byte range per frame, a few at a time —
+// hundreds in flight at once pile up in the browser (net::ERR_INSUFFICIENT_RESOURCES) and stall the page
 const _samples = new Map();
 function grainSamples(d, g, f0, f1, step) {
   const key = `${d.st}|${g}|${f0}|${f1}|${step}`;
   if (_samples.has(key)) return _samples.get(key);
   if (_samples.size > 64) _samples.delete(_samples.keys().next().value);
-  const G = d.g, sz = G.T.BYTES_PER_ELEMENT, res = { ready: false, mz: new Map(), ml: new Map() }, jobs = [];
-  for (let f = f0; f <= f1; f += step) jobs.push(getRange(G.path, (f * d.nG + g) * 4 * sz, 4 * sz).then(b => {
-    const v = new G.T(b); res.ml.set(f, v[3] / d.gs); res.mz.set(f, v[2] / d.gs * v[3] / d.gs); }));
+  const G = d.g, sz = G.T.BYTES_PER_ELEMENT, res = { ready: false, mz: new Map(), ml: new Map() }, frames = [];
+  for (let f = f0; f <= f1; f += step) frames.push(f);
   _samples.set(key, res);
-  Promise.all(jobs).then(() => { res.ready = true; redraw(); }).catch(err => { d.err = `grain series: ${err.message}`; _samples.delete(key); redraw(); });
+  const fetchOne = f => getRange(G.path, (f * d.nG + g) * 4 * sz, 4 * sz).then(b => {
+    const v = new G.T(b); res.ml.set(f, v[3] / d.gs); res.mz.set(f, v[2] / d.gs * v[3] / d.gs); });
+  (async () => {                                                  // five at a time; the story fills in as values arrive
+    for (let i = 0; i < frames.length; i += 5) {
+      await Promise.all(frames.slice(i, i + 5).map(fetchOne));
+      if (!res.ready) redraw();
+    }
+  })().then(() => { res.ready = true; redraw(); })
+    .catch(err => { d.err = d.err || `grain series: ${err.message}`; _samples.delete(key); redraw(); });
   return res;
 }
 function drawStory(d, g, a) {
@@ -1256,7 +1283,9 @@ function drawStory(d, g, a) {
     el("rect", { x: L, y: y0, width: w - L - R, height: ph, fill: "none", stroke: css("--rule") });
     if (P.ref != null) el("line", { x1: L, x2: w - R, y1: yv(P.ref), y2: yv(P.ref), stroke: css("--muted"), "stroke-dasharray": "3 3" });
     let dd = "";
-    if (!(P.series && d.ov && !sampled.ready)) for (let f = f0; f <= f1; f += pst) dd += (f === f0 ? "M" : "L") + tx(f).toFixed(1) + " " + yv(P.v(f)).toFixed(1);
+    if (!(P.series && d.ov && !sampled.ready)) { let first = true;   // a story still filling in: skip its not-yet-fetched values
+      for (let f = f0; f <= f1; f += pst) { const v = P.v(f); if (v == null || v !== v) continue;
+        dd += (first ? "M" : "L") + tx(f).toFixed(1) + " " + yv(v).toFixed(1); first = false; } }
     el("path", { d: dd, fill: "none", stroke: P.col, "stroke-width": 1.5 });
     const t = el("text", { x: L + 5, y: y0 + 12, fill: css("--muted"), "font-size": 11, "font-family": css("--font") }); t.innerHTML = P.name;
   });
@@ -1277,7 +1306,7 @@ function drawAnalysis() {
   sec.hidden = false;
   const an = d.an, sc = scoreOf(an), L = lagOf(e), p = e.hamr;
   const cats = {}; an.forEach(a => { const k = a.category; cats[k] = cats[k] || { n: 0, ok: 0 }; cats[k].n++; if (a.correct) cats[k].ok++; });
-  const th = e.analysis.thresholds, given = tcKind(e) !== "inferred";
+  const th = e.analysis.thresholds, given = tcKind(e) !== "inferred", ft = e.analysis.freeze_t;
   const opt = (m, label, extra = "") => `<label><input type="radio" name="lag" value="${m}" ${S.lag.mode === m ? "checked" : ""}> ${label}</label>${extra}`;
   const sub = x => `<sub>${x}</sub>`;
   sec.innerHTML = `<h2>Write analysis</h2>
@@ -1299,7 +1328,9 @@ function drawAnalysis() {
     </div>
     <div class="figs">
       <div class="fig wide"><h3>Decision positions</h3><svg id="scatter" role="img" aria-label="Decision positions"></svg>
-        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="line"></i>${fmt(e.Tc, 0)} K isotherm</span></div></div>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span>${ft && ft.values && ft.values.length >= 8 ? `<span><i class="band"></i>decision T spread, median T_dec ± 1σ</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>median decision T</span><span><i class="line" style="border-top-color:var(--bad)"></i>T_sw (50 % switched)</span>` : ""}<span><i class="line"></i>${fmt(e.Tc, 0)} K isotherm</span></div></div>
+      ${ft && ft.n ? `<div class="fig wide"><h3>Freezing temperature</h3><svg id="freet" role="img" aria-label="Freezing temperature distribution"></svg>
+        <div class="figkey"><span><i class="dist"></i>f(T_f), settled on-track grains</span><span><i class="line solid"></i>P(correct | T_f) = Φ((T_f − T_sw)/σ_T)${ft.t_sw ? `, T_sw ${fmt(ft.t_sw)} K, σ_T ${fmt(ft.sigma_t)} K` : ""}</span><span><i class="line"></i>T_c ${fmt(e.Tc, 0)} K</span></div></div>` : ""}
       <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Melted grains matching their intended bit against the freeze lag"></svg>
         <div class="figkey"><span><i class="line solid"></i>lag in use</span><span><i class="line"></i>${given ? "from --tc" : "inferred"}</span></div></div>
       <div class="fig"><h3>Outcome by head field at decision</h3><div class="tablewrap"><table>
@@ -1313,6 +1344,10 @@ function drawAnalysis() {
         <div class="formula">lag = σ${sub("x")} √( 2 ln[ (T${sub("max")} − T${sub("min")}) / (T${sub("c")} − T${sub("min")}) ] )</div></li>
       <li><b>Freezing T</b>: ${given ? "given with <code>--tc</code> when the run was reduced."
         : `the median laser temperature at the grain centre when the melted grains are decided${e.Tc_n != null ? ` (${e.Tc_n} grains)` : ""}; an effective value for this head speed, not the Curie temperature.`}</li>
+      ${ft && ft.n ? `<li><b>Freezing temperature distribution</b>: f(T_f), each settled on-track grain's laser temperature at the decision moment
+        (T_c = median). Right: the share of intended settled on-track grains that switched to the intended polarity in each T_f bin, with the fit
+        P(correct | T_f) = Φ((T_f − T_sw)/σ_T)${ft.t_sw ? ` — switching temperature T_sw = ${fmt(ft.t_sw, 0)} K (50 %, the T_f where half the grains have switched) and width σ_T = ${fmt(ft.sigma_t, 0)} K; ${ft.n_correct} of ${ft.n_wrong + ft.n_correct} intended grains switched` : ", not fitted (no both-polarity sample)"}:
+        the structure P(−z) = Φ((T_sw − T_f)/σ_T) with T_f drawn from this distribution.</li>` : ""}
       <li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Melted</b>: |m| &lt; ${th.heated} and lost direction.
         <b>Undecided</b>: |final m${sub("z")}| &lt; ${th.settled}. <b>Reversal</b>: |B| &lt; ${th.full_field} B${sub("peak")}.</li>
       <li><b>Head field</b> is the field at the head at the decision moment, so a grain decided outside the field box counts by it too.</li>
@@ -1323,6 +1358,7 @@ function drawAnalysis() {
   $("lag-centres").onchange = ev => { S.lag.centres = ev.target.value; S.lag.mode = "centres"; applyLag(); };
   drawLagScan(d, L.lag);
   drawScatter(d, an);
+  drawFreezeT(d);
 }
 // share of melted grains matching their bit at each lag from 0 to 3 bits (or twice the inferred lag)
 function drawLagScan(d, now) {
@@ -1354,15 +1390,38 @@ function drawScatter(d, an) {
   const pts = an.filter(a => a.lag_dec != null && a.intended);
   const k = e.Tc > p.Tmin && e.Tc < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (e.Tc - p.Tmin)) : -1;   // no isotherm without a Tc
   const xmax = Math.max(5, ...pts.map(a => a.lag_dec)) * 1.1, ymax = Math.max(5, k > 0 ? p.sigma_y * Math.sqrt(k) : 0, ...pts.map(a => Math.abs(a.dy))) * 1.15;   // fit the points and the isotherm
-  const L = 44, R = 12, T = 10, B = 32, sx = v => L + v / xmax * (w - L - R), sy = v => T + (1 - (v + ymax) / (2 * ymax)) * (h - T - B);
+  // the head crosses the film to the right (Hamr.head's x grows with the step), so lag 0, the laser centre, sits at
+  // the right edge and the distance behind it grows to the left, as in the film itself
+  const L = 44, R = 12, T = 10, B = 32, sx = v => (w - R) - v / xmax * (w - L - R), sy = v => T + (1 - (v + ymax) / (2 * ymax)) * (h - T - B);
   for (let v = 0; v <= xmax; v += xmax > 30 ? 10 : 5) { el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") }); el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, v); }
   const ty = ymax > 20 ? 10 : 5;
   for (let v = -Math.floor(ymax / ty) * ty; v <= ymax; v += ty) { el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: css("--rule") }); el("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, v); }
   el("text", { x: (L + w - R) / 2, y: h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "behind laser centre (nm)");
   el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "off track centre (nm)");
-  let dd = "";
+  el("text", { x: w - R - 4, y: T + 12, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, "laser →");
+  const ftr = e.analysis?.freeze_t;
+  const kOf = T => (T > p.Tmin && T < p.Tmax) ? 2 * Math.log((p.Tmax - p.Tmin) / (T - p.Tmin)) : -1;                 // the isotherm of T: lag²/σx² + dy²/σy² = kOf(T)
+  const frontOf = kk => { let d = ""; for (let i = 0; i <= 120; i++) { const yy = -p.sigma_y * Math.sqrt(kk) + i / 120 * 2 * p.sigma_y * Math.sqrt(kk), r = kk - yy * yy / p.sigma_y ** 2; if (!(r >= 0)) continue; d += (d ? "L" : "M") + sx(p.sigma_x * Math.sqrt(r)).toFixed(1) + " " + sy(yy).toFixed(1); } return d; };                                          // open (stroked) half-ellipse
+  const regionOf = kk => { const h = p.sigma_y * Math.sqrt(kk); if (!(h > 0)) return ""; let d = ""; for (let i = 0; i <= 120; i++) { const yy = h - i / 120 * 2 * h; d += (i ? "L" : "M") + sx(p.sigma_x * Math.sqrt(Math.max(0, kk - yy * yy / p.sigma_y ** 2))).toFixed(1) + " " + sy(yy).toFixed(1); } return d + "Z"; };   // closed isotherm region (half-ellipse + the laser-centre line), for even-odd fills
+  // the band matches the plotted decision points, not just the fitted response width: it is the median of their
+  // decision T_f and ±1 σ of that population (their real spread), so it is centred on the cloud and wide enough to
+  // hold it. The green front sits on that median; T_sw, the 50 % switching crossover, is kept as a separate dotted line.
+  let bandD = "", frontD = "", swD = "";
+  if (ftr && ftr.values && ftr.values.length >= 8) {
+    const sv = [...ftr.values].sort((a, b) => a - b);
+    const mean = sv.reduce((a, b) => a + b, 0) / sv.length;
+    const sd = Math.sqrt(sv.reduce((a, b) => a + (b - mean) ** 2, 0) / sv.length);
+    const mid = sv.length >> 1;
+    const med = sv.length % 2 ? sv[mid] : (sv[mid] + sv[mid - 1]) / 2;
+    let kLo = kOf(med - sd); if (kLo < 0) kLo = Math.max((2.5 * xmax / p.sigma_x) ** 2, (2.5 * ymax / p.sigma_y) ** 2);   // colder edge off the plot: push out
+    let kHi = kOf(med + sd); if (kHi < 0) kHi = 0;                                                                    // T ≥ Tmax: inner edge collapses onto the laser
+    const dLo = regionOf(kLo);
+    if (dLo) bandD = dLo + ((kHi > 1e-9 && regionOf(kHi)) ? " " + regionOf(kHi) : "");
+    if (med > p.Tmin && med < p.Tmax) frontD = frontOf(kOf(med));
+    if (ftr.t_sw != null) { const ksw = kOf(ftr.t_sw); if (ksw >= 0) swD = frontOf(ksw); }
+  }
+  let dd = "";                                                                                                               // the T_c isotherm
   for (let i = 0; i <= 120; i++) { const yy = -p.sigma_y * Math.sqrt(k) + i / 120 * 2 * p.sigma_y * Math.sqrt(k), r = k - yy * yy / p.sigma_y ** 2; if (!(r >= 0) || Math.abs(yy) > ymax) continue; dd += (dd ? "L" : "M") + sx(p.sigma_x * Math.sqrt(r)) + " " + sy(yy); }
-  if (dd) el("path", { d: dd, fill: "none", stroke: css("--ink"), "stroke-width": 1.3, "stroke-dasharray": "5 3" });
   for (const a of pts) {
     const c = el("circle", { cx: sx(a.lag_dec), cy: sy(a.dy), r: 3.6, fill: css(a.correct ? "--ok" : "--bad"), "fill-opacity": .85, stroke: css("--lane"), "stroke-width": .8 });
     const g = an.indexOf(a);
@@ -1371,6 +1430,81 @@ function drawScatter(d, an) {
     c.addEventListener("mouseleave", hideTip);
     c.addEventListener("click", () => { S.sel = g; S.ysec = e.grains.y[g]; if (a.decision_step != null) seek(frameAt(d, a.decision_step)); window.scrollTo({ top: 0, behavior: "smooth" }); });
   }
+  if (bandD) el("path", { d: bandD, fill: css("--focus"), "fill-opacity": .2, stroke: "none", "fill-rule": "evenodd" });   // the decision-T band, then the lines, all over the points
+  if (swD) el("path", { d: swD, fill: "none", stroke: css("--bad"), "stroke-width": 1.2, "stroke-dasharray": "2 3" });   // T_sw: the 50 % switching crossover
+  if (frontD) el("path", { d: frontD, fill: "none", stroke: css("--focus"), "stroke-width": 1.6 });                          // median decision T
+  if (dd) el("path", { d: dd, fill: "none", stroke: css("--ink"), "stroke-width": 1.3, "stroke-dasharray": "5 3" });
+}
+const normCdf = x => {                                          // Phi(x), Abramowitz-Stegun 26.2.17, error < 1e-7
+  const p = 0.3275911, s = x < 0 ? -1 : 1, a = Math.abs(x) / Math.SQRT2, t = 1 / (1 + p * a);
+  return .5 * (1 + s * (1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * Math.exp(-a * a)));
+};
+// f(T_f): the saved per-grain decision temperatures, with the wrong-polarity share and the fitted Phi in each bin
+function drawFreezeT(d) {
+  const ft = d.e.analysis.freeze_t, svg = $("freet");
+  if (!ft || !ft.n || !ft.values.length || !svg) return;
+  const w = svg.clientWidth || 960, h = 250, NS = "http://www.w3.org/2000/svg", e = d.e, p = e.hamr, th = e.analysis.thresholds;
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
+  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
+  const T = ft.values;
+  const t0 = Math.floor(Math.min(...T) / 10) * 10, t1 = Math.floor((Math.max(...T) + 9.999) / 10) * 10 + 10;
+  const nb = (t1 - t0) / 10;
+  const binOf = v => Math.min(nb - 1, Math.max(0, Math.floor((v - t0) / 10)));   // bins [t0 + 10 b, t0 + 10 (b + 1))
+  const cnt = new Array(nb).fill(0), nn = new Array(nb).fill(0), wn = new Array(nb).fill(0);
+  for (const t of T) cnt[binOf(t)]++;
+  for (const a of d.an) {                                            // the right panel is re-binned from the per-grain records
+    if (a.T_dec == null || !a.intended || Math.abs(a.final) < th.settled || Math.abs(a.dy) > p.TW / 2 || a.T_dec < t0 || a.T_dec >= t1) continue;
+    const b = binOf(a.T_dec);
+    nn[b]++; if (Math.sign(a.final) === a.intended) wn[b]++;
+  }
+  const L = 40, R = 10, Tp = 10, B = 30, GAP = 56, xa = L, xb = L + (w - L - R - GAP) / 2 + GAP;
+  const pw = (w - L - R - GAP) / 2, sx = (x, v) => x + (v - t0) / (t1 - t0) * pw, cmax = Math.max(1, ...cnt);
+  const syL = v => Tp + (1 - v / (cmax * 1.15)) * (h - Tp - B), syR = v => Tp + (1 - v / 1.08) * (h - Tp - B);
+  const pts = [];
+  for (let b = 0; b < nb; b++) {
+    const lo = t0 + b * 10;
+    if (cnt[b]) { const x1 = sx(xa, lo + 10) - .5;
+      el("rect", { x: sx(xa, lo) + .5, y: syL(cnt[b]), width: Math.max(1, x1 - sx(xa, lo) - 1), height: h - B - syL(cnt[b]), fill: css("--ink"), "fill-opacity": .4 }); }
+    if (nn[b]) { pts.push([lo + 5, wn[b] / nn[b], nn[b]]);
+      el("circle", { cx: sx(xb, lo + 5), cy: syR(wn[b] / nn[b]), r: 2.8, fill: css("--ok"), "fill-opacity": nn[b] >= 5 ? .85 : .4 }); }
+  }
+  if (pts.length > 1) el("path", { d: pts.map(([v, f], i) => (i ? "L" : "M") + sx(xb, v).toFixed(1) + " " + syR(f).toFixed(1)).join(""), fill: "none", stroke: css("--rule"), "stroke-width": 1 });
+  if (ft.t_sw != null) {
+    let dd = ""; for (let i = 0; i <= 120; i++) { const v = t0 + i / 120 * (t1 - t0), f = normCdf((v - ft.t_sw) / ft.sigma_t); dd += (i ? "L" : "M") + sx(xb, v).toFixed(1) + " " + syR(Math.max(0, Math.min(1, f))).toFixed(1); }
+    el("path", { d: dd, fill: "none", stroke: css("--ink"), "stroke-width": 1.5 });
+    if (t0 <= ft.t_sw && ft.t_sw < t1) { const x = sx(xb, ft.t_sw);
+      el("line", { x1: x, x2: x, y1: Tp, y2: h - B, stroke: css("--ink"), "stroke-width": 1.2, "stroke-dasharray": "3 3" });
+      el("text", { x: x + 4, y: Tp + 6, fill: css("--ink"), "font-size": 11 }, `switching T ${fmt(ft.t_sw, 0)} K`); }
+    el("text", { x: xb + pw - 4, y: h - B - 5, "text-anchor": "end", fill: css("--muted"), "font-size": 11 },
+       `T_sw ${fmt(ft.t_sw)} K, σ_T ${fmt(ft.sigma_t)} K`);
+  }
+  if (e.Tc >= t0 && e.Tc < t1) { const x = sx(xa, e.Tc);
+    el("line", { x1: x, x2: x, y1: Tp, y2: h - B, stroke: css("--muted"), "stroke-width": 1.2, "stroke-dasharray": "4 3" });
+    el("text", { x: x - 3, y: Tp + 9, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, `T_c ${fmt(e.Tc, 0)} K`); }
+  const ts = [5, 10, 25, 50].find(v => (t1 - t0) / v <= 8) || 50;
+  for (let v = t0; v <= t1 + 1e-9; v += ts) {
+    el("line", { x1: sx(xa, v), x2: sx(xa, v), y1: Tp, y2: h - B, stroke: css("--rule") });
+    el("line", { x1: sx(xb, v), x2: sx(xb, v), y1: Tp, y2: h - B, stroke: css("--rule") });
+    el("text", { x: sx(xa, v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, v);
+    el("text", { x: sx(xb, v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, v);
+  }
+  for (const f of [0, .5, 1]) { const v = cmax * (f === 0 ? 0 : f === .5 ? .5 : 1);
+    el("line", { x1: L, x2: xa + pw, y1: syL(v), y2: syL(v), stroke: css("--rule") });
+    el("text", { x: L - 6, y: syL(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, Math.round(v));
+    el("line", { x1: xb, x2: xb + pw, y1: syR(f), y2: syR(f), stroke: css("--rule") });
+    el("text", { x: xb - 6, y: syR(f) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, `${f * 100}`); }
+  el("text", { x: (xa + xb + pw) / 2, y: h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "laser temperature T_f at the decision (K)");
+  el("text", { x: 12, y: (Tp + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11, transform: `rotate(-90 12 ${(Tp + h - B) / 2})` }, "settled on-track grains / bin");
+  el("text", { x: xb - 12, y: (Tp + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11, transform: `rotate(-90 ${xb - 12} ${(Tp + h - B) / 2})` }, "switched to intended, of intended");
+  REC.freet = { t_sw: ft.t_sw, sigma_t: ft.sigma_t, tc: e.Tc, n: ft.n, n_wrong: wn.reduce((a, b) => a + b, 0), n_intended: nn.reduce((a, b) => a + b, 0),
+                bins: [] };
+  for (let b = 0; b < nb; b++) REC.freet.bins.push([t0 + b * 10, t0 + (b + 1) * 10, cnt[b], wn[b], nn[b]]);
+  svg.onmousemove = ev => { const r = svg.getBoundingClientRect(), xw = (ev.clientX - r.left) / r.width * w;
+    const px = xw < xa + pw && xw > L ? xa : xb;
+    const v = Math.max(t0, Math.min(t1, t0 + Math.max(0, Math.min(pw, xw - px)) / pw * (t1 - t0)));
+    const b = Math.max(0, Math.min(nb - 1, Math.floor((v - t0) / 10)));
+    showTip(ev, kv([[`T_f`, `${t0 + b * 10}–${t0 + (b + 1) * 10} K`], ["f(T_f)", `${cnt[b]} of ${ft.n} grains`], ["switched to intended", `${wn[b]} of ${nn[b] || 0}`]])); };
+  svg.onmouseleave = hideTip;
 }
 // what 'hamrvis verify' stored in the manifest, for run id
 function verifyText(v, id) {
@@ -1386,6 +1520,7 @@ function drawDetails() {
   if (e.hamr) run.push(["bits", bitsText(e.hamr)]);
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
   if (e.analysis) run.push(["freezing T", `${fmt(e.Tc, 0)} K (${tcKind(e)}${e.Tc_n != null ? `, from ${e.Tc_n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
+  if (e.analysis?.freeze_t?.t_sw != null) run.push(["switching T (fit)", `T_sw ${fmt(e.analysis.freeze_t.t_sw)} K (50 % of intended grains switched), σ_T ${fmt(e.analysis.freeze_t.sigma_t)} K`]);
   for (const n of e.notes || []) run.push(["note", n]);
   if (e.grain_time_note) run.push(["note", e.grain_time_note]);
 
@@ -1424,7 +1559,11 @@ function showTip(ev, html) {
 function hideTip() { $("tip").hidden = true; _tip.html = ""; }
 
 // ------------------------------------------------------------------------------------------------ controls
-function seek(f) { const d = cur(); S.f = Math.max(0, Math.min(d.nF - 1, f)); S.fa = S.f; redraw(); }
+function seek(f) {
+  const d = cur(); S.f = Math.max(0, Math.min(d.nF - 1, f)); S.fa = S.f;
+  if (d.g && d.g.failed) d.g.failed.delete(Math.floor(S.f / d.g.frames));   // a frame the film is sent to re-asks a failed block
+  redraw();
+}
 function syncControls() {
   const d = cur();
   for (const [id, v] of [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"]]) {
@@ -1473,7 +1612,7 @@ function bindControls() {
   sc.addEventListener("pointermove", ev => { if (ev.buttons) scrubTo(ev); });
   const st = $("st");
   st.addEventListener("mousemove", ev => { const { g, f } = stPick(ev), d = cur(); S.hov = g;
-    showTip(ev, g >= 0 ? kv([["grain", d.e.grains.id[g]], ["x", `${fmt(d.e.grains.x[g])} nm`], ["t", timeText(d, d.time[f])], ["m<sub>z</sub>", fmt(gmz(d, f, g), 3)]]) : ""); redraw(); });
+    showTip(ev, g >= 0 ? kv([["grain", d.e.grains.id[g]], ["x", `${fmt(d.e.grains.x[g])} nm`], ["t", timeText(d, d.time[f])], ["m<sub>z</sub>", fmt(stMz(d, f, g), 3)]]) : ""); redraw(); });
   st.addEventListener("mouseleave", () => { S.hov = -1; hideTip(); redraw(); });
   st.addEventListener("click", ev => { const { g, f } = stPick(ev); if (g >= 0) { S.sel = g; S.ysec = cur().e.grains.y[g]; } seek(f); });
   document.addEventListener("keydown", ev => {
@@ -1508,13 +1647,38 @@ function togglePlay() {
   S.playing = !S.playing; $("play").textContent = S.playing ? "❚❚" : "▶"; $("play").setAttribute("aria-label", S.playing ? "Pause" : "Play");
   if (S.playing) { if (S.f >= cur().nF - 1) S.f = S.fa = 0; _last = 0; requestAnimationFrame(tick); }
 }
+// the last frame the film can show now: the end of the run of in-hand grain-series blocks from the current frame's
+// block on. The timeline must not get past it — past it the film waits for its block while the clock runs on alone.
+function playLimit(d) {
+  if (!d.ov) return d.nF - 1;
+  const G = d.g, last = Math.ceil(d.nF / G.frames) - 1;
+  let limit = S.f;
+  for (let b = Math.floor(S.f / G.frames); b <= last; b++) {
+    if (!G.blocks.get(b)) break;                                     // a block not in hand yet (still being asked, or failed)
+    limit = Math.min(d.nF - 1, (b + 1) * G.frames - 1);
+  }
+  return limit;
+}
+// keep the next blocks a long series will need on their way, so playback has frames in hand when it comes to them
+function prefetchBlocks(d, b0) {
+  if (!d.ov) return;
+  const G = d.g, last = Math.ceil(d.nF / G.frames) - 1;
+  for (let b = b0; b <= Math.min(last, b0 + PREFETCH_BLOCKS - 1); b++)
+    if (G.blocks.get(b) === undefined && !(G.failed && G.failed.has(b))) frameBlock(d, Math.min(d.nF - 1, b * G.frames));
+}
 function tick(ts) {
   if (!S.playing) return;
   if (ts - _last > 33) {    // ~30 updates per second; speed = frames per update (fractions play in slow motion)
     _last = ts; const d = cur();
-    S.fa += +$("speed").value; const f = Math.min(d.nF - 1, Math.floor(S.fa));
+    S.fa += +$("speed").value; let f = Math.min(d.nF - 1, Math.floor(S.fa));
+    if (d.ov) {
+      frameBlock(d, S.f);                                       // the block the film shows (asked again if the cache let it go)
+      const lim = playLimit(d);
+      if (f > lim) S.fa = lim;                           // the film cannot show f yet: hold with it, so no gap opens
+      f = Math.min(d.nF - 1, Math.floor(S.fa));
+    }
     if (f !== S.f) { S.f = f; prefetch(d); redraw(); }
-    if (d.ov) frameBlock(d, Math.min(d.nF - 1, f + d.g.frames));   // the next block of a long series before playback reaches it
+    if (d.ov) prefetchBlocks(d, Math.floor(S.f / d.g.frames) + 1);
     if (S.f >= d.nF - 1) togglePlay();
   }
   requestAnimationFrame(tick);

@@ -142,6 +142,9 @@ button, select, input { font: inherit; color: inherit; }
 .figkey { display: flex; gap: 16px; font-size: 12.5px; color: var(--muted); padding-top: 6px; }
 .figkey i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
 .figkey i.line { width: 16px; height: 0; border-radius: 0; border-top: 2px dashed var(--ink); vertical-align: 3px; }
+.figkey i.dist { border-radius: 0; background: var(--ink); opacity: .4; }
+.figkey i.band { border-radius: 0; background: var(--focus); opacity: .45; }
+.figkey i.line.solid { border-top-style: solid; }
 .detail-facts { max-width: 760px; margin-bottom: 14px; }
 .detail-facts .facts dd { text-align: left; }
 .detail-facts h3 { margin: 14px 0 0; font-size: 15px; font-weight: 650; }
