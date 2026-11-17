@@ -565,7 +565,8 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
     jobs = [(i, files, out_dir, lay_of[i]) for i, _, files, _ in snaps if i not in done]
     windowed = any(w for *_, w in all_snaps)
     if windowed:
-        log("  window snapshots (hamr:active-window): read in order, each updating the previous one")
+        log("  window snapshots (hamr:active-window): read in order, each updating the previous one" if jobs
+            else "  every window snapshot is already done, nothing to read")
         _init_worker(state)
         pool = contextlib.nullcontext()
     else:
@@ -575,8 +576,14 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
         pool = ProcessPoolExecutor(n, multiprocessing.get_context("spawn"), _init_worker, (state,))
     saved = time.time()
     with pool as P:
-        results = _window_series([(sn, lay_of[sn[0]]) for sn in all_snaps], out_dir, {j[0] for j in jobs}) if windowed else \
-            (f.result() for f in as_completed([P.submit(_bin_snapshot, j) for j in jobs]))
+        if windowed and not jobs:
+            # a window series is a delta chain it cannot skip ahead in, so a run interrupted after its last snapshot
+            # would re-read every file to write nothing: the saved progress already holds everything the loop would add
+            results = iter(())
+        elif windowed:
+            results = _window_series([(sn, lay_of[sn[0]]) for sn in all_snaps], out_dir, {j[0] for j in jobs})
+        else:
+            results = (f.result() for f in as_completed([P.submit(_bin_snapshot, j) for j in jobs]))
         for n, (idx, m, gs, q_err) in enumerate(_until_worker_lost(results), 1):
             if m is None:
                 log(f"  WARNING: snapshot {idx} skipped: {q_err}")
@@ -808,6 +815,26 @@ def reduce_dipole(run_dir, out_dir, entry):
 
 
 # ------------------------------------------------------------------------------------------------ write analysis
+def _norm_cdf(x):
+    """Standard-normal CDF, so that P = _norm_cdf((T_f - T_sw) / sigma_T) needs no scipy."""
+    return 0.5 * (1.0 + np.vectorize(math.erf)(x / math.sqrt(2.0)))
+
+
+def _fit_switch(t, y, t_lo, t_hi):
+    """Least squares (mu, sig) of P(correct) = Phi((t - mu) / sig) on a 2-D grid, deterministic without optimizers:
+    mu is the switching temperature (where the curve is at 50 %), sig its width; the fraction of grains that switch
+    to the intended polarity rises to 100 % as the freezing temperature is raised."""
+    mu = np.arange(np.ceil(t_lo / 2.5) * 2.5, np.floor(t_hi / 2.5) * 2.5 + 1, 2.5)
+    sig = np.geomspace(5.0, 300.0, 32)
+    best, best_err = None, np.inf
+    for m in mu:
+        err = ((_norm_cdf((t[None, :] - m) / sig[:, None]) - y[None, :]) ** 2).sum(1)
+        i = int(err.argmin())
+        if err[i] < best_err:
+            best, best_err = (float(m), float(sig[i])), float(err[i])
+    return best
+
+
 def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
     """Per-grain outcome of the write: intended polarity, final state, decision moment and its circumstances."""
     th = dict(THRESHOLDS, **(thresholds or {}))
@@ -877,6 +904,30 @@ def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
         res.append(r)
     entry["analysis"] = dict(grains=res, thresholds=dict(decision=DECISION, heated=HEATED, settled=SETTLED,
                                                          full_field=FULL_FIELD))
+    # freezing-temperature distribution: the laser temperature at each settled on-track grain's centre at its
+    # decision moment (the per-grain T_f, of which the median is the T_c above), and the switching curve of the
+    # intended grains of that population, P(correct) = Phi((T_f - T_sw) / sigma_T)
+    t_cut = h.Tmin + 0.05 * (h.Tmax - h.Tmin)
+    on_track = np.array([abs(gy[i] - h.track_y(int(h.track_of(gy[i])))) <= h.TW / 2 for i in range(len(gy))])
+    ft_m = heated & (np.abs(final) >= SETTLED) & on_track & (Tdec > t_cut)
+    Tfs = Tdec[ft_m]
+    ft = dict(n=int(len(Tfs)), values=np.round(Tfs, 1).tolist(), median=None, std=None, min=None, max=None,
+              t_sw=None, sigma_t=None, n_wrong=0, n_correct=0)
+    if len(Tfs):
+        ft.update(median=round(float(np.median(Tfs)), 1), std=round(float(np.std(Tfs)), 1),
+                  min=round(float(Tfs.min()), 1), max=round(float(Tfs.max()), 1))
+        ind = np.array([r["intended"] for r in res])
+        im = ind[ft_m] != 0                          # within the Tfs subset: grains the write addressed
+        y = (sgn[ft_m] == ind[ft_m])[im].astype(np.float64)             # 1 = switched to the intended polarity
+        tf = Tfs[im]
+        ft.update(n_correct=int(y.sum()), n_wrong=int(len(y) - y.sum()))
+        if len(y) >= 30 and 0 < y.sum() < len(y):
+            f = _fit_switch(tf, y, float(tf.min()) - 20, float(tf.max()) + 20)
+            if f:
+                ft["t_sw"], ft["sigma_t"] = round(f[0], 1), round(f[1], 1)
+                log(f"  freezing T: {ft['n']} settled on-track grains (median {ft['median']} K); "
+                    f"P(correct | T_f) = Phi((T_f - {f[0]:.0f})/{f[1]:.0f}): {int(y.sum())} of {len(y)} intended grains switched")
+    entry["analysis"]["freeze_t"] = ft
     cats = {}
     for r in res:
         cats[r["category"]] = cats.get(r["category"], 0) + 1

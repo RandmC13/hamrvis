@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The viewer's playback keeps the film and the timeline in lockstep on a long grain
+  series: when the frame a block holds is not in hand, the clock and the scrubber
+  pause with the film instead of running on while it waits, and a few blocks ahead of
+  the playhead are kept fetched, so playback has frames in buffer.
+- The viewer no longer sets off long strings of parallel byte-range requests to the
+  grain series (they back the browser up and fail with `net::ERR_INSUFFICIENT_RESOURCES`):
+  a grain's life story fetches a few values at a time and fills in as they arrive, a
+  mousemove over the space-time panel reads the overview rather than fetching a block,
+  and a block whose fetch failed is not re-asked for until the film is sent to it again.
+
 - `hamrvis view` binds an interface with `--host` (default 127.0.0.1: local only; 0.0.0.0 makes the viewer reachable at the
   machine's IP, with no authentication). With 0.0.0.0 the printed URL is the machine's IP, so a colleague can type it.
 - `hamrvis view` answers conditional requests (ETag, `If-None-Match` → a 304 without a body) and reads files through a small
