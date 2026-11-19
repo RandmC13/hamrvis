@@ -19,6 +19,7 @@ Empty pixels hold -128 (int8), -32768 (int16) or NaN (float32); grains.f32 repla
 """
 import contextlib
 import gzip
+import io
 import json
 import math
 import multiprocessing
@@ -816,7 +817,7 @@ def reduce_dipole(run_dir, out_dir, entry):
 
 # ------------------------------------------------------------------------------------------------ write analysis
 def _norm_cdf(x):
-    """Standard-normal CDF, so that P = _norm_cdf((T_f - T_sw) / sigma_T) needs no scipy."""
+    """Standard-normal CDF, so that P = _norm_cdf((T_dec - T_sw) / sigma_sw) needs no scipy."""
     return 0.5 * (1.0 + np.vectorize(math.erf)(x / math.sqrt(2.0)))
 
 
@@ -833,6 +834,43 @@ def _fit_switch(t, y, t_lo, t_hi):
         if err[i] < best_err:
             best, best_err = (float(m), float(sig[i])), float(err[i])
     return best
+
+
+TF_SOURCE = "median grain-centre laser temperature at the decision moment of heated, settled on-track grains"
+
+
+def on_track_mask(h, grain_y):
+    """Which grains lie within half a track width of the centre of their track: the part of the film the drive aims
+    at. h is the head model (vampire.Hamr)."""
+    grain_y = np.asarray(grain_y, float)
+    tracks = h.track_of(grain_y)
+    track_centres = np.array([h.track_y(int(track)) for track in np.atleast_1d(tracks)]).reshape(grain_y.shape)
+    return np.abs(grain_y - track_centres) <= h.TW / 2
+
+
+def curved_lag(h, lag, dy):
+    """The freeze lag at a distance dy from the track centre, for the freeze lag `lag` on the centre line.
+
+    Off the centre the laser is cooler, so a grain cools through the same temperature nearer the laser: the lag
+    follows the isotherm through (-lag, 0), dx^2 / sigma_x^2 + dy^2 / sigma_y^2 = lag^2 / sigma_x^2, i.e.
+    sqrt(lag^2 - (sigma_x / sigma_y)^2 dy^2), and is 0 beyond the isotherm's reach (grains there never get that hot
+    and freeze nearest the laser). The bit cells curve like it."""
+    under_root = lag ** 2 - (h.sigma_x / h.sigma_y) ** 2 * np.asarray(dy, float) ** 2
+    return np.sqrt(np.maximum(under_root, 0.0))
+
+
+def intended_bit(h, x, y, lag):
+    """(track, bit, intended z direction) of a grain at (x, y) for a freeze lag on the track centre.
+
+    Bit b of a track covers b BL - lag(dy) <= x < (b + 1) BL - lag(dy), lag(dy) = curved_lag at the grain's distance
+    dy from the track centre, so the cells curve like the T_f isotherm. The direction is 0 outside the track's bits
+    or where the head field was off."""
+    track = int(h.track_of(y))
+    lag_here = float(curved_lag(h, lag, y - h.track_y(track))) if lag else 0.0
+    bit = int(math.floor((x + lag_here) / h.BL))
+    cell = track * h.bits_per_track + bit                   # index into the per-cell sequence
+    polarity = h.sequence[cell] if 0 <= bit < h.bits_per_track and cell < len(h.sequence) else 0
+    return track, bit, int(np.sign(polarity * h.field_uz))
 
 
 def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
@@ -857,13 +895,17 @@ def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
     for a in range(0, len(steps), 4096):
         np.maximum(peak, h.temperature(gx[None, :], gy[None, :], steps[a:a + 4096, None]).max(0), out=peak)
 
-    if Tc is None:   # effective freezing temperature: median centre temperature at the decision of heated grains
-        sel = heated & (np.abs(final) >= SETTLED)
-        Td = Tdec[sel]
-        Td = Td[Td > h.Tmin + 0.05 * (h.Tmax - h.Tmin)]     # decisions under the laser, not thermal flips far from it
-        Tc = float(np.median(Td)) if len(Td) else None
-        entry["Tc_source"] = "median grain-centre laser temperature at the decision moment of heated grains"
-        entry["Tc_kind"], entry["Tc_n"] = "inferred", int(len(Td))
+    # the freezing population: heated, settled, on-track (|y - track centre| <= TW / 2, what the drive aims at) grains
+    # decided under the laser (above Tmin + 5 % of the rise, not thermal flips far from it). Its median decision
+    # temperature is the freezing temperature T_f (manifest key "Tc"), and its spread the freeze_t distribution below
+    min_decision_T = h.Tmin + 0.05 * (h.Tmax - h.Tmin)
+    on_track = on_track_mask(h, gy)
+    freezing_population = heated & (np.abs(final) >= SETTLED) & on_track & (Tdec > min_decision_T)
+    if Tc is None:
+        decision_temperatures = Tdec[freezing_population]
+        Tc = float(np.median(decision_temperatures)) if len(decision_temperatures) else None
+        entry["Tc_source"] = TF_SOURCE
+        entry["Tc_kind"], entry["Tc_n"] = "inferred", int(len(decision_temperatures))
     else:
         entry["Tc_source"] = "given on the command line"
         entry["Tc_kind"] = "given"
@@ -877,11 +919,7 @@ def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
 
     res = []
     for i in range(len(gx)):
-        t = int(h.track_of(gy[i]))
-        b = int(math.floor((gx[i] + lag) / h.BL))
-        seq = h.sequence
-        pol = seq[t * h.bits_per_track + b] if 0 <= b < h.bits_per_track and t * h.bits_per_track + b < len(seq) else 0
-        want = int(np.sign(pol * h.field_uz))                         # the z direction the field asked for
+        t, b, want = intended_bit(h, gx[i], gy[i], lag)
         r = dict(track=t, bit=b, intended=want, final=round(float(final[i]), 4),
                  peakT=round(float(peak[i]), 1), minM=round(float(minM[i]), 4))
         if empty[i]:
@@ -904,36 +942,61 @@ def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
         res.append(r)
     entry["analysis"] = dict(grains=res, thresholds=dict(decision=DECISION, heated=HEATED, settled=SETTLED,
                                                          full_field=FULL_FIELD))
-    # freezing-temperature distribution: the laser temperature at each settled on-track grain's centre at its
-    # decision moment (the per-grain T_f, of which the median is the T_c above), and the switching curve of the
-    # intended grains of that population, P(correct) = Phi((T_f - T_sw) / sigma_T)
-    t_cut = h.Tmin + 0.05 * (h.Tmax - h.Tmin)
-    on_track = np.array([abs(gy[i] - h.track_y(int(h.track_of(gy[i])))) <= h.TW / 2 for i in range(len(gy))])
-    ft_m = heated & (np.abs(final) >= SETTLED) & on_track & (Tdec > t_cut)
-    Tfs = Tdec[ft_m]
+    # freezing-temperature distribution: the laser temperature at each grain of the freezing population at its
+    # decision moment (the per-grain T_f, of which the median is the T_f above), and the switching curve of the
+    # intended grains of that population, P(correct) = Phi((T_dec - T_sw) / sigma_sw) (manifest key sigma_t)
+    Tfs = Tdec[freezing_population]
     ft = dict(n=int(len(Tfs)), values=np.round(Tfs, 1).tolist(), median=None, std=None, min=None, max=None,
               t_sw=None, sigma_t=None, n_wrong=0, n_correct=0)
     if len(Tfs):
         ft.update(median=round(float(np.median(Tfs)), 1), std=round(float(np.std(Tfs)), 1),
                   min=round(float(Tfs.min()), 1), max=round(float(Tfs.max()), 1))
         ind = np.array([r["intended"] for r in res])
-        im = ind[ft_m] != 0                          # within the Tfs subset: grains the write addressed
-        y = (sgn[ft_m] == ind[ft_m])[im].astype(np.float64)             # 1 = switched to the intended polarity
+        im = ind[freezing_population] != 0           # within the Tfs subset: grains the write addressed
+        y = (sgn[freezing_population] == ind[freezing_population])[im].astype(np.float64)   # 1 = switched to intended
         tf = Tfs[im]
         ft.update(n_correct=int(y.sum()), n_wrong=int(len(y) - y.sum()))
         if len(y) >= 30 and 0 < y.sum() < len(y):
             f = _fit_switch(tf, y, float(tf.min()) - 20, float(tf.max()) + 20)
             if f:
                 ft["t_sw"], ft["sigma_t"] = round(f[0], 1), round(f[1], 1)
-                log(f"  freezing T: {ft['n']} settled on-track grains (median {ft['median']} K); "
-                    f"P(correct | T_f) = Phi((T_f - {f[0]:.0f})/{f[1]:.0f}): {int(y.sum())} of {len(y)} intended grains switched")
+                log(f"  freezing: {ft['n']} settled on-track grains, T_f (median T_dec) {ft['median']} K; "
+                    f"P(correct | T_dec) = Phi((T_dec - T_sw {f[0]:.0f})/sigma_sw {f[1]:.0f}): {int(y.sum())} of {len(y)} intended grains switched")
     entry["analysis"]["freeze_t"] = ft
     cats = {}
     for r in res:
         cats[r["category"]] = cats.get(r["category"], 0) + 1
     written = [r for r in res if r["intended"] != 0 and r["category"] not in ("unheated", "empty")]
-    log(f"  Tc {Tc or 0:.0f} K, lag {lag:.2f} nm; categories {cats}; correct {sum(r['correct'] for r in res)}"
+    log(f"  T_f {Tc or 0:.0f} K, lag {lag:.2f} nm; categories {cats}; correct {sum(r['correct'] for r in res)}"
         f" of {len(written)} heated grains inside the bit windows")
+
+
+def jitter_stage(out, manifest, lag="measured"):
+    """Transition jitter, curvature and side-track erasure of every HAMR write (hamrvis/jitter.py), from the finished
+    bundle, stored under the run's "jitter" key as `hamrvis jitter` would. lag: "measured" (the isotherm the transitions
+    lie on, the T_f lag if too few are found), "tf" or a number (nm). A failure is noted on the run, not raised: the
+    bundle is complete without it, and `hamrvis jitter` can be run on it later."""
+    from . import jitter
+    for run in manifest["runs"]:
+        if not (run.get("hamr") and run.get("analysis")):
+            continue
+        log(f"{run['id']}: jitter and side-track erasure")
+        try:
+            result, _ = jitter.analyse(out, run["id"], run, lag=None if lag == "tf" else lag)
+        except Exception as error:                   # noqa: BLE001  (the bundle stands without it)
+            message = f"{type(error).__name__}: {error}"
+            run["notes"] = run.get("notes", []) + [f"jitter not computed ({message}); run hamrvis jitter"]
+            log(f"  WARNING: jitter not computed: {message}")
+            continue
+        result.pop("date", None)                     # the bundle's own "created" dates it: reduces stay reproducible
+        result["computed_by"] = "hamrvis reduce"
+        run["jitter"] = result
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            jitter.report(run["id"], run, result, None)
+        for line in printed.getvalue().splitlines()[1:]:   # the first line repeats the run's name
+            log(line)
+    _write_manifest(out, manifest)
 
 
 def share_grain_map(out, manifest):
@@ -1046,7 +1109,7 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
     dirs = [os.path.abspath(d) for r in runs for d in r.dirs]
     # anything that changes the bundle; the same request again carries on from where an interrupted reduce stopped
     request = dict(version=FORMAT_VERSION, hamrvis_version=__version__, dirs=dirs, every=every, volume=volume, Tc=Tc, name=name, layer_factor=layer_factor,
-                   opts={k: v for k, v in opts.items() if k not in ("workers", "mem")},
+                   opts={k: v for k, v in opts.items() if k not in ("workers", "mem", "jitter", "jitter_lag")},
                    inputs=[[os.path.getsize(f), int(os.path.getmtime(f))] for f in
                            (os.path.join(d, vp.input_name(d)) for d in dirs)])
     resuming = _prepare_out(out, request)
@@ -1118,6 +1181,8 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
         _write_manifest(out, manifest)                 # after each run, so a partial bundle opens
         shutil.rmtree(work)
     share_grain_map(out, manifest)
+    if opts.get("jitter", True):
+        jitter_stage(out, manifest, opts.get("jitter_lag", "measured"))
     shutil.rmtree(os.path.join(out, WORK))
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
     log(f"bundle {out}: {size / 1e6:.1f} MB")

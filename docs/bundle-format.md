@@ -61,7 +61,23 @@ runs: [ {                 in run order (the order the runs started), one per tab
                          skipped: [indices], dtype: "i16" | "f32" (if not int8)}
    notes                [text] what was left out and why (no grain-coordinates.txt, unreadable grain.txt)
    hamr (hamr runs)         head model parameters (see docs/how-it-works.md), including Hpeak, field_uz, rise, fall
-   Tc, Tc_source, freeze_lag_nm, analysis {grains: [...], thresholds} (hamr runs)
+   Tc, Tc_source, freeze_lag_nm, analysis {grains: [...], thresholds} (hamr runs); Tc is the freezing temperature
+                        T_f (median decision temperature of the heated, settled on-track grains; the key keeps its old name)
+   jitter               written by hamrvis reduce or hamrvis jitter (hamr runs): {hamrvis_version, computed_by,
+                        date (hamrvis jitter only: a reduce stays reproducible), T_f, lag_nm, lag_source,
+                        skip_first, transitions: [{track, bit, direction, run_before, run_after, x_intended,
+                        window [lo, hi], x_detected, x_centroid, levels [a, b], step, x_erf, residual, width,
+                        amplitude, level, rms, left_out}],
+                        profiles: [{track, x0, dx, m: [mean m_z per pixel column, null where none]}], summary {detector, window_shift_nm, transitions, detected,
+                        left_out, jitter_nm, relative_uncertainty, offset_nm, median_width_nm, by_run_before,
+                        by_run_after, curvature {slices: [{dy_lo, dy_hi, dy, n, mean_nm, sem_nm, model_nm}],
+                        a_nm, c_per_nm, bow_nm, radius_nm, model_bow_nm, model_radius_nm, model_mean_position_nm}},
+                        measured_lag {lag_nm, err_nm, T_write_K, T_write_err_K, bands, chi2, weights, T_f_lag_nm,
+                        T_f} (with --lag measured), note,
+                        thermal_model {sigma_T_K, n, at_lag_nm, at_K, gradient_K_per_nm, predicted_nm,
+                        difference_pct}, erasure {bin_nm, profile (|dy| bins) and profile_signed (dy bins): [{lo_nm, hi_nm, grains,
+                        n_erased, erased, n_written, written}], not_passed, erase_half_width_nm, written_half_width_nm, erased_beyond_edge_nm, on_track,
+                        adjacent_track, far, ordered_before, not_ordered_before, settled, pre_rise, n_tracks}}
    dipole               {nx, ny, nz, cell_nm, cell_nm_xyz [x, y, z] (if the cells are not cubes)}
                         (runs that wrote dipole-field.txt)
 } ]

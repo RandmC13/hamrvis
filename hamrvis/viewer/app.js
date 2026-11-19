@@ -36,7 +36,7 @@ async function tryBuf(path) { try { return await getBuf(path); } catch (e) { ret
 const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", layer: 0, smooth: 1, sel: -1, hov: -1, ysec: 0,
             z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
             win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, follow: true,
-            lag: { mode: "inferred", custom: 0, centres: "" } };   // freeze lag used to score the write (viewer state only)
+            lag: { mode: "measured", custom: 0, centres: "" } };   // freeze lag used to score the write (viewer state only)
 const D = {};                                                    // per-stage data, filled by loadStage
 const REC = {};                                                  // the values each chart last drew, read back by the tests
 const $ = id => document.getElementById(id);
@@ -86,16 +86,22 @@ function Model(p) {
     return p.Tmin + (p.Tmax - p.Tmin) * best;
   };
   const passStep = (x, track) => p.eq + track * p.nt + Math.round((x + p.BL / 2 + p.NPS) / p.step_nm) - 1;
-  return { p, head, field, T, inBox, bit, peakT, passStep };
+  return { p, head, field, T, inBox, bit, peakT, passStep, trackY };
 }
 
 // ------------------------------------------------------------------------------------------------ write scoring
-// Port of reduce.write_analysis's grain-to-bit assignment: grain g lies in bit floor((x + lag) / BL) of its track and
-// is intended to point along that bit's field. Category, decision and final state do not depend on the lag.
+// the freeze lag at a distance dy from the track centre (reduce.curved_lag): the T_f isotherm through the lag on the
+// centre line, sqrt(lag^2 - (sigma_x / sigma_y)^2 dy^2), 0 beyond its reach. Bit cells curve like it.
+const curvedLag = (p, lag, dy) => Math.sqrt(Math.max(0, lag * lag - (p.sigma_x / p.sigma_y) ** 2 * dy * dy));
+const trackCentre = (p, t) => p.TW * (Math.floor(t * (p.written ?? p.bits_per_track) / Math.max(p.bits_per_track, 1)) + 0.5) + p.pad;
+// Port of reduce.write_analysis's grain-to-bit assignment (reduce.intended_bit): grain g lies in bit
+// floor((x + lag(dy)) / BL) of its track and is intended to point along that bit's field. Category, decision and final
+// state do not depend on the lag.
 function scoreGrains(e, lag) {
   const p = e.hamr, seq = p.sequence, n = p.bits_per_track;
   return e.analysis.grains.map((a, g) => {
-    const b = Math.floor((e.grains.x[g] + lag) / p.BL), k = a.track * n + b;
+    const cl = lag ? curvedLag(p, lag, e.grains.y[g] - trackCentre(p, a.track)) : 0;
+    const b = Math.floor((e.grains.x[g] + cl) / p.BL), k = a.track * n + b;
     const intended = Math.sign((b >= 0 && b < n && k < seq.length ? seq[k] : 0) * p.field_uz) || 0;
     const scored = a.category !== "unheated" && a.category !== "undecided" && a.category !== "empty";
     return { ...a, bit: b, intended, correct: scored && intended !== 0 && Math.sign(a.final) === intended };
@@ -279,6 +285,7 @@ const wantOf = (d, g) => {                                        // intended z 
 function lagOf(W) {
   const L = S.lag, given = W.Tc_kind === "given" || W.Tc_source === "given on the command line";
   if (L.mode === "none") return { lag: 0, src: "none" };
+  if (L.mode === "measured" && W.jitter && W.jitter.measured_lag) return { lag: W.jitter.measured_lag.lag_nm, src: `measured isotherm, ${fmt(W.jitter.measured_lag.T_write_K, 0)} K` };
   if (L.mode === "custom") return { lag: L.custom, src: "custom" };
   if (L.mode === "centres") {   // bit b's cell is centred at (b + 0.5) BL - lag: the mean over the centres given
     const c = L.centres.split(/[\s,;]+/).filter(Boolean).map(Number).filter(isFinite);
@@ -527,7 +534,7 @@ function drawFilm(ctx, w, h) {
   }
   setNote("map", [note, `section y ${fmt(S.ysec)} nm`, scrollNote(V)]);
 }
-// bit cells: each bit's region (shifted upstream by the freeze lag) on every track; the band hotter than Tc
+// bit cells: each bit's region (shifted upstream by the freeze lag) on every track; the band hotter than T_f
 function cellGeom(d = cur()) {
   const W = d.e.hamr ? d.e : d.e.ref && S.M.byId[d.e.ref]; if (!W || !W.hamr) return null;
   const p = W.hamr, lag = lagOf(W).lag, Tc = W.Tc;
@@ -535,21 +542,23 @@ function cellGeom(d = cur()) {
   return { p, lag, Tc, half };
 }
 // atom-weighted grain shares of every bit cell, inside the writable band (|y - track centre| <= half, or the
-// whole track without a Tc): [{t, b, want, parts: [[grain, weight], ...]}], from the grain map when there is one
+// whole track without a T_f): [{t, b, want, parts: [[grain, weight], ...]}], from the grain map when there is one
 const _cells = {};
 function cellParts(d) {
   if (_cells[d.st]) return _cells[d.st];
   const C = cellGeom(d), p = C.p, out = [], M = d.e.grain_map, e = d.e;
   for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {
-    const yc = p.pad + (t + .5) * p.TW, hw = C.half || p.TW / 2, x0 = b * p.BL - C.lag, x1 = x0 + p.BL;
+    const yc = p.pad + (t + .5) * p.TW, hw = C.half || p.TW / 2, cl = dy => C.lag ? curvedLag(p, C.lag, dy) : 0;
     const w = new Map();
     if (M && d.gmap) {
       const gg = aGeo(d, M.pitch_nm), cx = pixC(d, M.pitch_nm);
-      for (let iy = Math.max(0, pixOf(gg, yc - hw)); iy < Math.min(M.ny, pixOf(gg, yc + hw) + 1); iy++) if (Math.abs(cx(iy) - yc) <= hw)
+      for (let iy = Math.max(0, pixOf(gg, yc - hw)); iy < Math.min(M.ny, pixOf(gg, yc + hw) + 1); iy++) if (Math.abs(cx(iy) - yc) <= hw) {
+        const x0 = b * p.BL - cl(cx(iy) - yc), x1 = x0 + p.BL;
         for (let ix = Math.max(0, pixOf(gg, x0)); ix < Math.min(M.nx, pixOf(gg, x1) + 1); ix++) if (cx(ix) >= x0 && cx(ix) < x1) {
           const g = d.gmap[iy * M.nx + ix]; if (g >= 0) w.set(g, (w.get(g) || 0) + 1);
         }
-    } else e.grains.x.forEach((x, g) => { const y = e.grains.y[g]; if (x >= x0 && x < x1 && Math.abs(y - yc) <= hw) w.set(g, e.grains.atoms[g]); });
+      }
+    } else e.grains.x.forEach((x, g) => { const y = e.grains.y[g], x0 = b * p.BL - cl(y - yc); if (x >= x0 && x < x0 + p.BL && Math.abs(y - yc) <= hw) w.set(g, e.grains.atoms[g]); });
     out.push({ t, b, want: Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), parts: [...w] });
   }
   return (_cells[d.st] = out);
@@ -559,11 +568,14 @@ const bitOk = (d, c, f) => c.want !== 0 && c.parts.length > 0 && Math.sign(cellM
 function drawCells(ctx, sx, sy, h) {
   const C = cellGeom(); if (!C) return "";
   const { p, lag, Tc, half } = C;
+  // bit b's border on a track centred at yc, from dy0 to dy1 (curved like the T_f isotherm), as one path
+  const border = (b, yc, dy0, dy1, first = true) => { for (let i = 0; i <= 24; i++) { const dy = dy0 + (dy1 - dy0) * i / 24, X = (b * p.BL - curvedLag(p, lag, dy)) * sx, Y = h - (yc + dy) * sy;
+    if (i === 0 && first) ctx.moveTo(X, Y); else ctx.lineTo(X, Y); } };
   ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "center";
   for (let t = 0; t < p.n_tracks; t++) {
     const y0 = p.pad + t * p.TW, y1 = y0 + p.TW, yc = y0 + p.TW / 2;
     ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1; ctx.globalAlpha = .7; ctx.setLineDash([3, 3]);
-    for (let b = 0; b <= p.bits_per_track; b++) { const x = (b * p.BL - lag) * sx; ctx.beginPath(); ctx.moveTo(x, h - y1 * sy); ctx.lineTo(x, h - y0 * sy); ctx.stroke(); }
+    for (let b = 0; b <= p.bits_per_track; b++) { ctx.beginPath(); border(b, yc, y0 - yc, y1 - yc); ctx.stroke(); }
     ctx.setLineDash([]); ctx.strokeRect(-lag * sx, h - y1 * sy, p.bits_per_track * p.BL * sx, p.TW * sy);
     if (half) { ctx.lineWidth = 1.6; ctx.globalAlpha = .9;
       for (const yy of [yc - half, yc + half]) { ctx.beginPath(); ctx.moveTo(-lag * sx, h - yy * sy); ctx.lineTo((p.bits_per_track * p.BL - lag) * sx, h - yy * sy); ctx.stroke(); } }
@@ -574,18 +586,18 @@ function drawCells(ctx, sx, sy, h) {
   if (S.pol && d.g) {   // outline each cell's writable part in the colour of its mean m_z; mark it against the bit
     const hw = half || p.TW / 2;
     for (const c of cellParts(d)) {
-      const v = cellMz(d, c, S.f), yc = p.pad + (c.t + .5) * p.TW, x0 = (c.b * p.BL - lag) * sx;
-      const rx = x0 + 2, ry = h - (yc + hw) * sy + 2, rw = p.BL * sx - 4, rh = 2 * hw * sy - 4;
-      ctx.strokeStyle = css("--ink"); ctx.lineWidth = 5; ctx.strokeRect(rx, ry, rw, rh);              // halo
-      ctx.strokeStyle = Math.abs(v) < .05 ? css("--mid") : css(v > 0 ? "--up" : "--down"); ctx.lineWidth = 3; ctx.strokeRect(rx, ry, rw, rh);
+      const v = cellMz(d, c, S.f), yc = p.pad + (c.t + .5) * p.TW;
+      const outline = () => { ctx.beginPath(); border(c.b, yc, -hw, hw); border(c.b + 1, yc, hw, -hw, false); ctx.closePath(); };
+      ctx.strokeStyle = css("--ink"); ctx.lineWidth = 5; outline(); ctx.stroke();              // halo
+      ctx.strokeStyle = Math.abs(v) < .05 ? css("--mid") : css(v > 0 ? "--up" : "--down"); ctx.lineWidth = 3; outline(); ctx.stroke();
       if (c.want && p.BL * sx > 10) {
-        const ok = bitOk(d, c, S.f), tx = x0 + p.BL * sx / 2, ty = h - (yc - hw) * sy + 16;
+        const ok = bitOk(d, c, S.f), tx = ((c.b + .5) * p.BL - curvedLag(p, lag, hw)) * sx, ty = h - (yc - hw) * sy + 16;
         ctx.font = `800 14px ${css("--font")}`; ctx.lineWidth = 3; ctx.strokeStyle = css("--lane");
         ctx.strokeText(ok ? "✓" : "✗", tx, ty); ctx.fillStyle = css(ok ? "--ok" : "--bad"); ctx.fillText(ok ? "✓" : "✗", tx, ty);
       }
     }
   }
-  return `bit cells shifted ${fmt(lag)} nm upstream (${lagOf(writeOf(cur())).src}); solid: ${fmt(Tc, 0)} K band, ±${fmt(half)} nm` +
+  return `bit cells shifted ${fmt(lag)} nm upstream on the track centre (${lagOf(writeOf(cur())).src}), curved like the T_f isotherm; solid: ${fmt(Tc, 0)} K band, ±${fmt(half)} nm` +
     (S.pol ? "; outline: sign of the cell's mean m_z inside the band (grey: |m_z| < 0.05)" : "");
 }
 // laser isotherms drawn on the film and keyed in the legend: freezing T solid, then dashed, dash-dot, dotted with falling T
@@ -698,7 +710,8 @@ function filmTip(x, y) {
   }
   if (d.model) rows.push([mk("laser T now", "c"), `${fmt(d.model.T(x, y, d.steps[S.f]), 0)} K`], [mk("peak laser T", "c"), `${fmt(d.model.peakT(x, y), 0)} K`]);
   if (S.cells && S.pol && d.g && cellGeom(d)) {
-    const C = cellGeom(d), p = C.p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW))), b = Math.floor((x + C.lag) / p.BL);
+    const C = cellGeom(d), p = C.p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW)));
+    const b = Math.floor((x + (C.lag ? curvedLag(p, C.lag, y - (p.pad + (t + .5) * p.TW)) : 0)) / p.BL);
     const c = b >= 0 && b < p.bits_per_track ? cellParts(d)[t * p.bits_per_track + b] : null;
     if (c) rows.push([mk(`bit ${b + 1} mean m<sub>z</sub>`, "i"), `${fmt(cellMz(d, c, S.f), 3)} ${c.want ? (bitOk(d, c, S.f) ? "✓" : "✗") : ""}`]);
   }
@@ -1211,7 +1224,7 @@ function stageFacts(st) {
       ...(() => { const cs = cellParts(d).filter(c => c.want && c.parts.length); if (!cs.length) return [];
         const n = f => cs.filter(c => bitOk(d, c, f)).length;
         return [[mk("bits correct now", "i"), `${n(S.f)} / ${cs.length}`], [mk("bits correct at end", "i"), `${n(d.nF - 1)} / ${cs.length}`]]; })(),
-      [mk("freeze lag", "i"), `${fmt(lagOf(e).lag, 2)} nm`], [mk("freezing T", "i"), `${fmt(e.Tc, 0)} K`],
+      [mk("freeze lag", "i"), `${fmt(lagOf(e).lag, 2)} nm`], [mk("freezing T<sub>f</sub>", "i"), `${fmt(e.Tc, 0)} K`],
       ["head field", `${fmt(e.hamr.Hpeak, 2)} T`], ["head speed", `${fmt(e.hamr.v, 0)} m/s`],
       ["bits written", bitsText(e.hamr, true)], ["bit length", `${fmt(e.hamr.BL)} nm`], ["laser T", `${fmt(e.hamr.Tmin, 0)}–${fmt(e.hamr.Tmax, 0)} K`]];
   }
@@ -1228,7 +1241,7 @@ function stageFacts(st) {
 }
 function legendHtml() {
   const d = cur(), iso = isotherms(d).sort((a, b) => b.T - a.T).map(({ T, w, dash }) =>
-    `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${fmt(T, 0)} K${T === d.e.Tc ? " (freezing T)" : ""}</span>`).join("");
+    `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${fmt(T, 0)} K${T === d.e.Tc ? " (T<sub>f</sub>)" : ""}</span>`).join("");
   return `<div class="legend-mini"><b>laser isotherms</b>${iso}<span><i class="box"></i>head-field box: red ↑, blue ↓, dashed 0 T</span></div>`;
 }
 
@@ -1307,20 +1320,22 @@ function drawAnalysis() {
   const an = d.an, sc = scoreOf(an), L = lagOf(e), p = e.hamr;
   const cats = {}; an.forEach(a => { const k = a.category; cats[k] = cats[k] || { n: 0, ok: 0 }; cats[k].n++; if (a.correct) cats[k].ok++; });
   const th = e.analysis.thresholds, given = tcKind(e) !== "inferred", ft = e.analysis.freeze_t;
-  const opt = (m, label, extra = "") => `<label><input type="radio" name="lag" value="${m}" ${S.lag.mode === m ? "checked" : ""}> ${label}</label>${extra}`;
+  const hasMeasured = !!(e.jitter && e.jitter.measured_lag), mode = S.lag.mode === "measured" && !hasMeasured ? "inferred" : S.lag.mode;
+  const opt = (m, label, extra = "") => `<label><input type="radio" name="lag" value="${m}" ${mode === m ? "checked" : ""}> ${label}</label>${extra}`;
   const sub = x => `<sub>${x}</sub>`;
   sec.innerHTML = `<h2>Write analysis</h2>
     ${older(S.M.hamrvis_version) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "older than 0.9"}, before the current analysis model (${ANALYSIS_MODEL}):
       its grain outcomes and freezing temperature may differ from what this version computes. Reduce the run again for current numbers.</p>` : ""}
     <div class="stats">
       <div class="stat"><b>${sc.ok} / ${sc.n} (${fmt(100 * sc.ok / sc.n, 0)} %)</b><span>${mk("melted grains correct", "i")}${sc.out ? ` · ${sc.out} outside the bits not counted` : ""}</span></div>
-      <div class="stat"><b>${fmt(e.Tc, 0)} K</b><span>${mk(given ? "freezing T (--tc)" : "freezing T", "i")}</span></div>
+      <div class="stat"><b>${fmt(e.Tc, 0)} K</b><span>${mk(given ? "freezing T<sub>f</sub> (--tc)" : "freezing T<sub>f</sub>", "i")}</span></div>
       <div class="stat"><b>${fmt(e.freeze_lag_nm, 2)} nm</b><span>${mk("freeze lag", "i")}</span></div>
       <div class="stat"><b>${fmt(p.Hpeak, 2)} T</b><span>${mk("head field", "c")}</span></div>
     </div>
     <div class="lagctl" role="radiogroup" aria-label="Freeze lag">
       <b>Freeze lag</b>
       ${opt("inferred", `${given ? "from --tc" : "inferred"} (${fmt(e.freeze_lag_nm, 2)} nm)`)}
+      ${e.jitter && e.jitter.measured_lag ? opt("measured", `measured (${fmt(e.jitter.measured_lag.lag_nm, 2)} nm, T<sub>write</sub> ${fmt(e.jitter.measured_lag.T_write_K, 0)} K)`) : ""}
       ${opt("none", "none (0 nm)")}
       ${opt("custom", "custom", ` <input type="number" id="lag-custom" step="0.1" value="${S.lag.custom}" aria-label="custom lag (nm)"> nm`)}
       ${opt("centres", "from bit centres", ` <input type="text" id="lag-centres" value="${S.lag.centres}" placeholder="x of bit 1, 2, … (nm)" aria-label="bit centre positions (nm)">`)}
@@ -1328,30 +1343,38 @@ function drawAnalysis() {
     </div>
     <div class="figs">
       <div class="fig wide"><h3>Decision positions</h3><svg id="scatter" role="img" aria-label="Decision positions"></svg>
-        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span>${ft && ft.values && ft.values.length >= 8 ? `<span><i class="band"></i>decision T spread, median T_dec ± 1σ</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>median decision T</span><span><i class="line" style="border-top-color:var(--bad)"></i>T_sw (50 % switched)</span>` : ""}<span><i class="line"></i>${fmt(e.Tc, 0)} K isotherm</span></div></div>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span>${swGood(switchFit(d)) ? `<span><i class="line" style="border-top-color:var(--bad)"></i>T_sw (50 % switched, at the lag in use)</span>` : ""}<span><i class="line"></i>T_f ${fmt(e.Tc, 0)} K isotherm</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${fmt(e.jitter.measured_lag.T_write_K, 0)} K isotherm (where the transitions lie)</span>` : ""}</div></div>
       ${ft && ft.n ? `<div class="fig wide"><h3>Freezing temperature</h3><svg id="freet" role="img" aria-label="Freezing temperature distribution"></svg>
-        <div class="figkey"><span><i class="dist"></i>f(T_f), settled on-track grains</span><span><i class="line solid"></i>P(correct | T_f) = Φ((T_f − T_sw)/σ_T)${ft.t_sw ? `, T_sw ${fmt(ft.t_sw)} K, σ_T ${fmt(ft.sigma_t)} K` : ""}</span><span><i class="line"></i>T_c ${fmt(e.Tc, 0)} K</span></div></div>` : ""}
+        <div class="figkey"><span><i class="dist"></i>f(T_dec), settled on-track grains</span><span><i class="line solid"></i>P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw) fitted at the lag in use${swGood(switchFit(d)) ? "" : " (dotted: a poor description)"}</span><span><i style="background:var(--ok)"></i>share switched to intended per 10 K (faint: under 5 grains)</span><span><i class="line"></i>T_f ${fmt(e.Tc, 0)} K</span></div></div>` : ""}
       <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Melted grains matching their intended bit against the freeze lag"></svg>
-        <div class="figkey"><span><i class="line solid"></i>lag in use</span><span><i class="line"></i>${given ? "from --tc" : "inferred"}</span></div></div>
+        <div class="figkey"><span><i class="line solid"></i>lag in use</span><span><i class="line"></i>${given ? "from --tf" : "inferred from T<sub>f</sub>"}</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>measured from the transitions (± error)</span>` : ""}</div></div>
       <div class="fig"><h3>Outcome by head field at decision</h3><div class="tablewrap"><table>
         <thead><tr><th>Head field</th><th class="num">Grains</th><th class="num">✓</th></tr></thead><tbody>
         ${Object.entries(cats).map(([k, v]) => `<tr><td>${CAT[k]}</td><td class="num">${v.n}</td><td class="num">${k === "unheated" || k === "undecided" || k === "empty" ? "–" : v.ok}</td></tr>`).join("")}
         </tbody></table></div></div>
     </div>
+    ${jitterBlock(e, L)}
     <details class="how"><summary>How these are worked out</summary><ul>
-      <li><b>Bit cells</b>: bit b of a track covers b·BL − lag ≤ x &lt; (b + 1)·BL − lag.</li>
+      <li><b>Bit cells</b>: bit b of a track covers b·BL − lag(dy) ≤ x &lt; (b + 1)·BL − lag(dy), lag(dy) = √(lag² − (σ${sub("x")}/σ${sub("y")})² dy²): curved like the T${sub("f")} isotherm (dy: distance from the track centre).</li>
       <li><b>Freeze lag</b>: the distance behind the laser centre at which the track centre cools to the freezing temperature,
-        <div class="formula">lag = σ${sub("x")} √( 2 ln[ (T${sub("max")} − T${sub("min")}) / (T${sub("c")} − T${sub("min")}) ] )</div></li>
+        <div class="formula">lag = σ${sub("x")} √( 2 ln[ (T${sub("max")} − T${sub("min")}) / (T${sub("f")} − T${sub("min")}) ] )</div></li>
       <li><b>Freezing T</b>: ${given ? "given with <code>--tc</code> when the run was reduced."
-        : `the median laser temperature at the grain centre when the melted grains are decided${e.Tc_n != null ? ` (${e.Tc_n} grains)` : ""}; an effective value for this head speed, not the Curie temperature.`}</li>
-      ${ft && ft.n ? `<li><b>Freezing temperature distribution</b>: f(T_f), each settled on-track grain's laser temperature at the decision moment
-        (T_c = median). Right: the share of intended settled on-track grains that switched to the intended polarity in each T_f bin, with the fit
-        P(correct | T_f) = Φ((T_f − T_sw)/σ_T)${ft.t_sw ? ` — switching temperature T_sw = ${fmt(ft.t_sw, 0)} K (50 %, the T_f where half the grains have switched) and width σ_T = ${fmt(ft.sigma_t, 0)} K; ${ft.n_correct} of ${ft.n_wrong + ft.n_correct} intended grains switched` : ", not fitted (no both-polarity sample)"}:
-        the structure P(−z) = Φ((T_sw − T_f)/σ_T) with T_f drawn from this distribution.</li>` : ""}
+        : `T${sub("f")}, the median laser temperature at the grain centre when the melted, settled on-track grains (|y − track centre| ≤ TW/2) are decided${e.Tc_n != null ? ` (${e.Tc_n} grains)` : ""}; an effective value for this head speed.`}</li>
+      ${ft && ft.n ? `<li><b>Freezing temperature distribution</b>: f(T_dec), each settled on-track grain's laser temperature at the decision moment
+        (T_f = median). Right: the share of intended settled on-track grains that switched to the intended polarity in each T_dec bin, with the fit
+        P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw), refitted to the grains as scored at the lag in use (${lagText(e)}): ${swText(switchFit(d))};
+        ${(() => { const q = switchFit(d); return q ? `${q.n_ok} of ${q.n} intended grains switched` : ""; })()}. Whether a grain is right depends on which bit cell it is in, so on the lag: with cells where
+        the transitions really are, grains that decided late (cold) are no longer counted wrong, and the curve can lose its step.</li>` : ""}
       <li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Melted</b>: |m| &lt; ${th.heated} and lost direction.
         <b>Undecided</b>: |final m${sub("z")}| &lt; ${th.settled}. <b>Reversal</b>: |B| &lt; ${th.full_field} B${sub("peak")}.</li>
       <li><b>Head field</b> is the field at the head at the decision moment, so a grain decided outside the field box counts by it too.</li>
+      ${e.jitter ? `<li><b>Jitter</b> (<code>hamrvis jitter</code>): each transition's detected position is the centre x${sub("0")} of the fit
+        m(x) = B + A erf((x − x${sub("0")}) / (√2 w)) to the cross-track mean m${sub("z")} of the on-track pixels (|y − track centre| ≤ TW/2) at the last frame,
+        between the middles of the runs either side; intended position b·BL − lag. Jitter = std of detected − intended; their mean is the offset.</li>
+      <li><b>Side-track erasure</b>: for grains ordered (|m${sub("z")}| ≥ ${th.settled}) before the laser came near them and at the end, erased = 1 − mean(sign before × sign after)
+        in each |dy| bin: 0 kept, about 1 randomised or rewritten. Written = mean(sign after × intended). Half-widths: where each falls through 0.5.</li>` : ""}
     </ul></details>
+    ${termsBlock(e)}
 `;
   sec.querySelectorAll('input[name="lag"]').forEach(r => r.onchange = () => { S.lag.mode = r.value; applyLag(); });
   $("lag-custom").onchange = ev => { S.lag.custom = +ev.target.value || 0; S.lag.mode = "custom"; applyLag(); };
@@ -1359,6 +1382,7 @@ function drawAnalysis() {
   drawLagScan(d, L.lag);
   drawScatter(d, an);
   drawFreezeT(d);
+  drawJitter(d);
 }
 // share of melted grains matching their bit at each lag from 0 to 3 bits (or twice the inferred lag)
 function drawLagScan(d, now) {
@@ -1376,6 +1400,9 @@ function drawLagScan(d, now) {
   el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "matching their bit (%)");
   el("path", { d: pts.map(([l, v], i) => (i ? "L" : "M") + sx(l).toFixed(1) + " " + sy(v).toFixed(1)).join(""), fill: "none", stroke: css("--ink"), "stroke-width": 1.6 });
   el("line", { x1: sx(inf), x2: sx(inf), y1: T, y2: h - B, stroke: css("--muted"), "stroke-width": 1.2, "stroke-dasharray": "4 3" });
+  const mlag = e.jitter && e.jitter.measured_lag;                                       // the lag the transitions were found on
+  if (mlag && mlag.lag_nm <= xmax) { el("rect", { x: sx(Math.max(0, mlag.lag_nm - mlag.err_nm)), y: T, width: Math.max(1.5, sx(mlag.lag_nm + mlag.err_nm) - sx(Math.max(0, mlag.lag_nm - mlag.err_nm))), height: h - T - B, fill: css("--ok"), "fill-opacity": .18 });
+    el("line", { x1: sx(mlag.lag_nm), x2: sx(mlag.lag_nm), y1: T, y2: h - B, stroke: css("--ok"), "stroke-width": 1.6, "stroke-dasharray": "1 3", "stroke-linecap": "round" }); }
   el("line", { x1: sx(now), x2: sx(now), y1: T, y2: h - B, stroke: css("--ink"), "stroke-width": 1.6 });
   const s = scoreOf(d.an);
   el("circle", { cx: sx(now), cy: sy(s.n ? s.ok / s.n : 0), r: 4, fill: css("--ink") });
@@ -1388,6 +1415,7 @@ function drawScatter(d, an) {
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
   const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
   const pts = an.filter(a => a.lag_dec != null && a.intended);
+  const trackY = d.model ? d.model.trackY : Model(p).trackY, onTrack = g => Math.abs(e.grains.y[g] - trackY(an[g].track)) <= p.TW / 2;
   const k = e.Tc > p.Tmin && e.Tc < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (e.Tc - p.Tmin)) : -1;   // no isotherm without a Tc
   const xmax = Math.max(5, ...pts.map(a => a.lag_dec)) * 1.1, ymax = Math.max(5, k > 0 ? p.sigma_y * Math.sqrt(k) : 0, ...pts.map(a => Math.abs(a.dy))) * 1.15;   // fit the points and the isotherm
   // the head crosses the film to the right (Hamr.head's x grows with the step), so lag 0, the laser centre, sits at
@@ -1399,47 +1427,414 @@ function drawScatter(d, an) {
   el("text", { x: (L + w - R) / 2, y: h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "behind laser centre (nm)");
   el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "off track centre (nm)");
   el("text", { x: w - R - 4, y: T + 12, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, "laser →");
-  const ftr = e.analysis?.freeze_t;
   const kOf = T => (T > p.Tmin && T < p.Tmax) ? 2 * Math.log((p.Tmax - p.Tmin) / (T - p.Tmin)) : -1;                 // the isotherm of T: lag²/σx² + dy²/σy² = kOf(T)
   const frontOf = kk => { let d = ""; for (let i = 0; i <= 120; i++) { const yy = -p.sigma_y * Math.sqrt(kk) + i / 120 * 2 * p.sigma_y * Math.sqrt(kk), r = kk - yy * yy / p.sigma_y ** 2; if (!(r >= 0)) continue; d += (d ? "L" : "M") + sx(p.sigma_x * Math.sqrt(r)).toFixed(1) + " " + sy(yy).toFixed(1); } return d; };                                          // open (stroked) half-ellipse
-  const regionOf = kk => { const h = p.sigma_y * Math.sqrt(kk); if (!(h > 0)) return ""; let d = ""; for (let i = 0; i <= 120; i++) { const yy = h - i / 120 * 2 * h; d += (i ? "L" : "M") + sx(p.sigma_x * Math.sqrt(Math.max(0, kk - yy * yy / p.sigma_y ** 2))).toFixed(1) + " " + sy(yy).toFixed(1); } return d + "Z"; };   // closed isotherm region (half-ellipse + the laser-centre line), for even-odd fills
-  // the band matches the plotted decision points, not just the fitted response width: it is the median of their
-  // decision T_f and ±1 σ of that population (their real spread), so it is centred on the cloud and wide enough to
-  // hold it. The green front sits on that median; T_sw, the 50 % switching crossover, is kept as a separate dotted line.
-  let bandD = "", frontD = "", swD = "";
-  if (ftr && ftr.values && ftr.values.length >= 8) {
-    const sv = [...ftr.values].sort((a, b) => a - b);
-    const mean = sv.reduce((a, b) => a + b, 0) / sv.length;
-    const sd = Math.sqrt(sv.reduce((a, b) => a + (b - mean) ** 2, 0) / sv.length);
-    const mid = sv.length >> 1;
-    const med = sv.length % 2 ? sv[mid] : (sv[mid] + sv[mid - 1]) / 2;
-    let kLo = kOf(med - sd); if (kLo < 0) kLo = Math.max((2.5 * xmax / p.sigma_x) ** 2, (2.5 * ymax / p.sigma_y) ** 2);   // colder edge off the plot: push out
-    let kHi = kOf(med + sd); if (kHi < 0) kHi = 0;                                                                    // T ≥ Tmax: inner edge collapses onto the laser
-    const dLo = regionOf(kLo);
-    if (dLo) bandD = dLo + ((kHi > 1e-9 && regionOf(kHi)) ? " " + regionOf(kHi) : "");
-    if (med > p.Tmin && med < p.Tmax) frontD = frontOf(kOf(med));
-    if (ftr.t_sw != null) { const ksw = kOf(ftr.t_sw); if (ksw >= 0) swD = frontOf(ksw); }
-  }
-  let dd = "";                                                                                                               // the T_c isotherm
+  // the T_sw front, from the switching curve refitted at the lag in use (none when a step does not describe it)
+  let swD = "";
+  const swl = switchFit(d); if (swGood(swl)) { const ksw = kOf(swl.t_sw); if (ksw >= 0) swD = frontOf(ksw); }
+  let dd = "";                                                                                                               // the T_f isotherm
   for (let i = 0; i <= 120; i++) { const yy = -p.sigma_y * Math.sqrt(k) + i / 120 * 2 * p.sigma_y * Math.sqrt(k), r = k - yy * yy / p.sigma_y ** 2; if (!(r >= 0) || Math.abs(yy) > ymax) continue; dd += (dd ? "L" : "M") + sx(p.sigma_x * Math.sqrt(r)) + " " + sy(yy); }
   for (const a of pts) {
-    const c = el("circle", { cx: sx(a.lag_dec), cy: sy(a.dy), r: 3.6, fill: css(a.correct ? "--ok" : "--bad"), "fill-opacity": .85, stroke: css("--lane"), "stroke-width": .8 });
-    const g = an.indexOf(a);
+    const g = an.indexOf(a), on = onTrack(g), col = css(a.correct ? "--ok" : "--bad");      // off-track grains hollow
+    const c = el("circle", on ? { cx: sx(a.lag_dec), cy: sy(a.dy), r: 3.6, fill: col, "fill-opacity": .85, stroke: css("--lane"), "stroke-width": .8 }
+      : { cx: sx(a.lag_dec), cy: sy(a.dy), r: 3.2, fill: "none", stroke: col, "stroke-width": 1.3, "stroke-opacity": .85 });
     c.style.cursor = "pointer";
-    c.addEventListener("mouseenter", ev => showTip(ev, kv([["grain", e.grains.id[g]], ["outcome", outcome(a)], ["behind laser", `${fmt(a.lag_dec)} nm`], ["off centre", `${fmt(a.dy)} nm`], ["T", `${fmt(a.T_dec, 0)} K`]])));
+    c.addEventListener("mouseenter", ev => showTip(ev, kv([["grain", e.grains.id[g]], ["outcome", outcome(a)], ["behind laser", `${fmt(a.lag_dec)} nm`], ["off centre", `${fmt(a.dy)} nm`], ["track", on ? "on (|y − track centre| ≤ TW/2)" : "off"], ["T", `${fmt(a.T_dec, 0)} K`]])));
     c.addEventListener("mouseleave", hideTip);
     c.addEventListener("click", () => { S.sel = g; S.ysec = e.grains.y[g]; if (a.decision_step != null) seek(frameAt(d, a.decision_step)); window.scrollTo({ top: 0, behavior: "smooth" }); });
   }
-  if (bandD) el("path", { d: bandD, fill: css("--focus"), "fill-opacity": .2, stroke: "none", "fill-rule": "evenodd" });   // the decision-T band, then the lines, all over the points
   if (swD) el("path", { d: swD, fill: "none", stroke: css("--bad"), "stroke-width": 1.2, "stroke-dasharray": "2 3" });   // T_sw: the 50 % switching crossover
-  if (frontD) el("path", { d: frontD, fill: "none", stroke: css("--focus"), "stroke-width": 1.6 });                          // median decision T
   if (dd) el("path", { d: dd, fill: "none", stroke: css("--ink"), "stroke-width": 1.3, "stroke-dasharray": "5 3" });
+  const mlw = e.jitter && e.jitter.measured_lag;                                        // the isotherm the transitions lie on
+  if (mlw && kOf(mlw.T_write_K) >= 0) el("path", { d: frontOf(kOf(mlw.T_write_K)), fill: "none", stroke: css("--ok"), "stroke-width": 1.6, "stroke-dasharray": "1 3", "stroke-linecap": "round" });
+}
+// what every term and metric of the write analysis means (collapsed), in groups
+function termsBlock(e) {
+  const sb = x => `<sub>${x}</sub>`, groups = [
+    ["Freezing", [
+      [`T${sb("dec")}`, `A grain's decision temperature: the laser temperature at its centre at the moment it settles into the direction it ends in.`],
+      [`T${sb("f")}`, `The freezing temperature: the median T${sb("dec")} of the melted, settled grains on the track (|y − track centre| ≤ TW/2). It marks when a typical grain starts to order. It is not the Curie temperature.`],
+      [`σ${sb("T")}`, `How much T${sb("dec")} varies from grain to grain (its standard deviation over the same grains).`],
+      ["Freeze lag", `How far behind the laser centre the track centre cools to T${sb("f")}: σ${sb("x")} √(2 ln[(T${sb("max")} − T${sb("min")}) / (T${sb("f")} − T${sb("min")})]).`],
+      [`T${sb("write")}, measured lag`, `The isotherm the transitions actually lie on, fitted to where they are found across the track, and the laser temperature on it. Transitions form colder than T${sb("f")}: a grain that has started to order can still be turned by the next bit's field until it cools further.`],
+    ]],
+    ["Bit cells and scoring", [
+      ["Bit cells", `Bit b of a track covers b·BL − lag(dy) ≤ x &lt; (b + 1)·BL − lag(dy), where dy is the distance from the track centre. Away from the centre the laser is cooler, so grains freeze nearer to it: lag(dy) = √(lag² − (σ${sb("x")}/σ${sb("y")})² dy²). The cells curve like the isotherm.`],
+      ["Lag in use", `Set by the freeze-lag control: the measured lag when the bundle has one (the default), else the one from T${sb("f")}; or none, a custom value, or one worked out from bit centres. Every score, bit cell and switching fit in the viewer follows it.`],
+      [`T${sb("sw")}, σ${sb("sw")}`, `From the fit P(correct | T${sb("dec")}) = Φ((T${sb("dec")} − T${sb("sw")}) / σ${sb("sw")}). T${sb("sw")} is the decision temperature at which half the grains end in their intended direction. σ${sb("sw")} is how sharply that changes: from 16 % to 84 % over T${sb("sw")} ± σ${sb("sw")}. Both depend on the lag, because a grain's intended direction is that of the bit cell it falls in.`],
+      ["R²", `How much better the fit does than a flat line. Below 0.2 the curve is dotted and no T${sb("sw")} is marked: no single switching temperature describes the grains at this lag. Expect this at the measured lag, where few grains are wrong.`],
+    ]],
+  ];
+  if (e.jitter) groups.push(
+    ["Jitter", [
+      ["Detected position", `Where a transition is: the centre of the change in mean m${sb("z")} across the on-track pixels at the last frame, within a window running from the middle of the run before it to the middle of the run after.`],
+      ["Intended position", `Where the bit cells put it: the curved boundary averaged across the track, b·BL − ⟨lag(dy)⟩.`],
+      ["Jitter", `The standard deviation of detected − intended over the detected transitions. The shaded band in the chart is ±1σ, so about a third of the points lie outside it; every filled point counts. Hollow points were left out: hover one for the reason.`],
+      ["Mean position", `The mean of detected − intended, removed before the jitter. It is 0 when the transitions lie on the isotherm of the lag in use, so it is only shown when that is not the measured lag.`],
+      ["Thermal model", `σ${sb("T")} / |dT/dx|: how far apart single grains freeze along the track, from σ${sb("T")} and the laser's temperature gradient at the lag. The measured jitter is usually smaller, because a transition averages the few grains across the track, while grain boundaries add a little. The % compares the two (green within 25 %).`],
+      ["Transition curvature", `How far a transition's edges, at ±TW/2, lead its centre (the bow), and its radius at the centre. Measured by finding each transition again in bands across the track, and compared with the isotherm of the lag.`],
+    ]],
+    ["Side-track erasure", [
+      ["Erased", `For grains that had a definite sign before the laser came near: 1 − mean(sign before × sign after). 0: every grain kept its old bit. 1: nothing of the old data is left, whether scrambled or overwritten. Half of it is the share of grains that flipped.`],
+      ["Overwritten", `mean(sign after × the written track's bit at that place): how much of a region now carries the track being written. Off the track this is erasure by writing; on the track it is the write itself.`],
+      ["Past the track edge", `How far beyond the track edge the erased share stays above 0.5. A half-way point, not a hard edge.`],
+      ["Adjacent track", `The erased share over the neighbouring track's band, TW/2 &lt; |dy| ≤ 3TW/2: how much of its data is lost, on the same 0 to 1 scale. Not a width.`],
+    ]]);
+  return `<details class="how terms"><summary>Terms and metrics</summary>${groups.map(([g, rows]) =>
+    `<h4>${g}</h4><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`).join("")}</details>`;
+}
+// ------------------------------------------------------------------------------------------------ jitter (hamrvis jitter)
+// The "Jitter and side-track erasure" part of Write analysis, drawn from the run's "jitter" result
+// (hamrvis/jitter.py; its fields are listed in docs/bundle-format.md).
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// Clear an <svg> and size it: the width follows the page (or defaultWidth before layout). Returns
+// { w, h, add(tag, attributes, text) }, add() appending one SVG element and returning it.
+function svgChart(svg, height, defaultWidth) {
+  const width = svg.clientWidth || defaultWidth;
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`); svg.style.height = height + "px"; svg.innerHTML = "";
+  const add = (tag, attributes, text) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const name in attributes) node.setAttribute(name, attributes[name]);
+    if (text != null) node.textContent = text;
+    svg.appendChild(node);
+    return node;
+  };
+  return { w: width, h: height, add };
+}
+
+// Grid lines, tick labels and axis titles for x in [xMin, xMax] and y in [yMin, yMax] inside the margins. Returns the
+// data-to-pixel maps { toX, toY }.
+function drawAxes(chart, margin, xMin, xMax, yMin, yMax, xTitle, yTitle) {
+  const { left, right, top, bottom } = margin;
+  const toX = v => left + (v - xMin) / (xMax - xMin || 1) * (chart.w - left - right);
+  const toY = v => top + (1 - (v - yMin) / (yMax - yMin || 1)) * (chart.h - top - bottom);
+  const ticks = (lo, hi) => {                      // about six ticks at a round spacing
+    const spacing = [0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100, 200].find(v => (hi - lo) / v <= 6) || 500;
+    return { spacing, first: Math.ceil(lo / spacing) * spacing };
+  };
+  const xTicks = ticks(xMin, xMax), yTicks = ticks(yMin, yMax);
+  for (let v = xTicks.first; v <= xMax + 1e-9; v += xTicks.spacing) {
+    chart.add("line", { x1: toX(v), x2: toX(v), y1: top, y2: chart.h - bottom, stroke: css("--rule") });
+    chart.add("text", { x: toX(v), y: chart.h - bottom + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, +v.toFixed(3));
+  }
+  for (let v = yTicks.first; v <= yMax + 1e-9; v += yTicks.spacing) {
+    chart.add("line", { x1: left, x2: chart.w - right, y1: toY(v), y2: toY(v), stroke: css("--rule") });
+    chart.add("text", { x: left - 6, y: toY(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, +v.toFixed(3));
+  }
+  chart.add("text", { x: (left + chart.w - right) / 2, y: chart.h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, xTitle);
+  const yMiddle = (top + chart.h - bottom) / 2;
+  chart.add("text", { x: 12, y: yMiddle, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${yMiddle})` }, yTitle);
+  return { toX, toY };
+}
+
+// SVG path through [x, y] points ("M" then "L"), with pixel maps toX, toY; a null y lifts the pen.
+function svgPath(points, toX, toY) {
+  let d = "", penDown = false;
+  for (const [x, y] of points) {
+    if (y == null) { penDown = false; continue; }
+    d += (penDown ? "L" : "M") + toX(x).toFixed(1) + " " + toY(y).toFixed(1);
+    penDown = true;
+  }
+  return d;
+}
+
+// The section's HTML: where the numbers come from, the headline stats, and the empty charts drawJitter() fills.
+// lagInUse is lagOf(run): the viewer's freeze lag, which may differ from the one the results were computed at.
+function jitterBlock(run, lagInUse) {
+  const result = run.jitter;
+  if (!result) return "";
+  const summary = result.summary || {}, erasure = result.erasure || {}, thermal = result.thermal_model;
+  const curvature = summary.curvature, measured = result.measured_lag, hamr = run.hamr;
+  const nm = (value, digits = 2) => value == null ? "–" : `${fmt(value, digits)} nm`;
+  const withSign = (value, digits) => `${value >= 0 ? "+" : ""}${fmt(value, digits)}`;
+
+  const lagDescription = result.lag_source === "T_f" ? `T<sub>f</sub> ${fmt(result.T_f, 0)} K`
+    : result.lag_source === "measured" ? `measured: the isotherm the transitions lie on, T<sub>write</sub> ${fmt(measured.T_write_K, 0)} K`
+    : "given with --lag";
+  const lagNote = Math.abs((lagInUse.lag || 0) - result.lag_nm) > 0.005
+    ? ` The lag in use above (${fmt(lagInUse.lag, 2)} nm) differs: these numbers are at ${fmt(result.lag_nm, 2)} nm (hamrvis jitter --lag changes it).` : "";
+  const source = `<p class="jit-src">From <code>${result.computed_by || "hamrvis jitter"}</code>
+    (hamrvis ${result.hamrvis_version}${result.date ? `, ${result.date}` : ""}), at freeze lag ${fmt(result.lag_nm, 2)} nm (${lagDescription})${result.skip_first ? `, first ${result.skip_first} transition(s) of each track left out` : ""}.${lagNote}</p>`;
+
+  const stat = (value, label) => `<div class="stat"><b>${value}</b><span>${label}</span></div>`;
+  const stats = [];
+  if (measured) stats.push(stat(`${fmt(measured.T_write_K, 0)} ± ${fmt(measured.T_write_err_K, 0)} K`,
+    `write temperature T<sub>write</sub>: the transitions lie on this isotherm (measured lag ${fmt(measured.lag_nm, 2)} ± ${fmt(measured.err_nm, 2)} nm against ${fmt(measured.T_f_lag_nm, 2)} nm at T<sub>f</sub> ${fmt(measured.T_f, 0)} K)`));
+  stats.push(stat(summary.jitter_nm != null ? `${fmt(summary.jitter_nm, 2)} nm` : "–",
+    `jitter: σ of the transition positions about their mean${summary.relative_uncertainty != null ? ` (± ${fmt(100 * summary.relative_uncertainty, 0)} %)` : ""} · ${summary.detected ?? 0} of ${summary.transitions ?? 0} transitions`));
+  if (thermal) {
+    const difference = thermal.difference_pct != null   // green within 25 % of the prediction
+      ? ` <span class="${Math.abs(thermal.difference_pct) <= 25 ? "ok" : "bad"}">(measured ${withSign(thermal.difference_pct, 0)} %)</span>` : "";
+    stats.push(stat(`${fmt(thermal.predicted_nm, 2)} nm${difference}`,
+      `thermal model σ<sub>T</sub>/|dT/dx| = ${fmt(thermal.sigma_T_K, 1)} K / ${fmt(thermal.gradient_K_per_nm, 2)} K/nm (σ<sub>T</sub> of ${thermal.n} grains' T<sub>dec</sub>, gradient at ${fmt(thermal.at_K, 0)} K)`));
+  }
+  if (result.lag_source !== "measured")              // at the measured lag the mean position is 0 by construction
+    stats.push(stat(summary.offset_nm != null ? `${withSign(summary.offset_nm, 2)} nm` : "–",
+      "mean position − intended: how far the transitions sit from the bit boundaries of this lag (not jitter)"));
+  stats.push(stat(nm(erasure.erased_beyond_edge_nm),
+    `erasure past the track edge (erased to |dy| ${nm(erasure.erase_half_width_nm, 1)}; edge ${fmt(hamr.TW / 2, 1)} nm)`));
+  const adjacent = erasure.adjacent_track;
+  stats.push(stat(adjacent && adjacent.erased != null ? fmt(adjacent.erased, 2) : "–",
+    `erased in the adjacent track (TW/2 &lt; |dy| ≤ 3TW/2, ${adjacent ? adjacent.n : 0} grains)${erasure.not_passed ? ` · ${erasure.not_passed} grains the laser had not passed left out` : ""}`));
+
+  const hasTransitions = (result.transitions || []).length > 0;
+  const residualChart = hasTransitions ? `<div class="fig"><h3>Transitions: detected − intended</h3>
+      <svg id="jit-res" role="img" aria-label="Transition position residuals"></svg>
+      <div class="figkey"><span><i style="background:var(--ink)"></i>detected</span><span><i class="hollow"></i>left out (hover for why)</span><span><i class="line solid"></i>mean position</span><span><i class="band"></i>mean ± 1σ (the jitter): about 68 % of the points lie inside; every filled point counts</span></div></div>` : "";
+  const erasureChart = `<div class="fig"><h3>Erasure across the track</h3>
+      <svg id="jit-er" role="img" aria-label="Erased and overwritten share against the distance from the track centre"></svg>
+      <div class="figkey"><span><i class="line solid"></i>erased: old sign lost, 1 − mean(sign before × after)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>overwritten: follows the track's bit, mean(sign × bit), bit cells curved like the T<sub>f</sub> isotherm</span><span><i class="band"></i>the track, written on purpose</span><span><i class="line"></i>track edges ±TW/2, adjacent tracks to ±3TW/2</span></div></div>`;
+  const curvatureChart = curvature ? `<div class="figs"><div class="fig wide"><h3>Transition shape across the track</h3>
+      <div class="stats compact">${stat(nm(curvature.bow_nm), `bow: the track edges lead the centre by this (isotherm ${nm(curvature.model_bow_nm)})`)}
+        ${stat(nm(curvature.radius_nm, 1), `radius of curvature at the centre (isotherm ${nm(curvature.model_radius_nm, 1)})`)}</div>
+      <svg id="jit-curv" role="img" aria-label="Mean transition position against the distance from the track centre"></svg>
+      <div class="figkey"><span><i style="background:var(--ink)"></i>measured: mean position in each band of dy, relative to the whole track's (± standard error)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>parabola fit</span><span><i class="line"></i>model: the T<sub>f</sub> isotherm</span></div></div></div>` : "";
+  const detectedBy = summary.detector === "erf" ? "centre of the erf fit" : "centre of the change between the end levels (dotted)";
+  const fitCharts = (result.profiles || []).length && hasTransitions ? `<div class="figs"><div class="fig wide"><h3>How each transition is found</h3>
+      <svg id="jit-prof" role="img" aria-label="Cross-track mean m_z along the track with the transitions"></svg>
+      <div class="figkey"><span><i class="line solid"></i>mean m<sub>z</sub> across the on-track pixels, last frame</span><span><i class="line solid"></i>top ticks: intended transitions (grey: left out)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>bottom ticks: detected</span><span><i class="band"></i>fit window of the selected transition</span></div>
+      <svg id="jit-fit" role="img" aria-label="The selected transition's profile and fitted erf"></svg>
+      <div class="figkey"><span><i style="background:var(--muted)"></i>mean m<sub>z</sub> of each pixel column</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>detected: ${detectedBy}</span><span><i class="line solid" style="border-top-color:var(--muted)"></i>erf fit B + A erf((x − x<sub>0</sub>)/(√2 w)), for its width</span><span><i class="line"></i>intended: the curved boundary b·BL − lag(dy) averaged across the track</span></div>
+      <p class="jit-src" id="jit-fit-note"></p></div></div>` : "";
+
+  return `<h3>Jitter and side-track erasure</h3>
+    ${source}
+    ${result.note ? `<p class="jit-src">${result.note}</p>` : ""}
+    <div class="stats">${stats.join("\n")}</div>
+    ${summary.note ? `<p class="jit-src">${summary.note}</p>` : ""}
+    <div class="figs">${residualChart}${erasureChart}</div>
+    ${curvatureChart}
+    ${fitCharts}`;
+}
+
+// Fill the charts of jitterBlock(): residuals, erasure across the track, curvature, and (drawJitterFit) the fits.
+// loaded is the loaded run (cur()): loaded.e its manifest entry.
+function drawJitter(loaded) {
+  const result = loaded.e.jitter;
+  if (!result) return;
+  const hamr = loaded.e.hamr, margin = { left: 48, right: 12, top: 10, bottom: 32 };
+  const chartFor = id => { const svg = $(id); return svg ? svgChart(svg, 260, 480) : null; };
+
+  // 1. each transition's detected position against its intended one, with the mean and ±1σ band
+  const residualChart = chartFor("jit-res"), transitions = result.transitions || [];
+  if (residualChart && transitions.length) {
+    const summary = result.summary || {}, intendedX = transitions.map(t => t.x_intended);
+    const residuals = transitions.filter(t => t.residual != null).map(t => t.residual);
+    const hasBand = summary.offset_nm != null && summary.jitter_nm != null;
+    const extent = Math.max(0.5, ...residuals.map(Math.abs), hasBand ? Math.abs(summary.offset_nm) + summary.jitter_nm : 0) * 1.15;
+    const { toX, toY } = drawAxes(residualChart, margin, Math.min(0, ...intendedX), Math.max(hamr.Lx || 0, ...intendedX), -extent, extent,
+      "intended position x (nm)", "detected − intended (nm)");
+    if (hasBand) {
+      const top = toY(summary.offset_nm + summary.jitter_nm), bottom = toY(summary.offset_nm - summary.jitter_nm);
+      residualChart.add("rect", { x: margin.left, width: residualChart.w - margin.left - margin.right, y: top, height: bottom - top, fill: css("--focus"), "fill-opacity": .2 });
+    }
+    if (summary.offset_nm != null)
+      residualChart.add("line", { x1: margin.left, x2: residualChart.w - margin.right, y1: toY(summary.offset_nm), y2: toY(summary.offset_nm), stroke: css("--ink"), "stroke-width": 1.4 });
+    for (const t of transitions) {
+      const y = t.residual != null ? Math.max(-extent, Math.min(extent, t.residual)) : 0;    // left-out ones on the axis
+      const dot = residualChart.add("circle", !t.left_out ? { cx: toX(t.x_intended), cy: toY(y), r: 3.4, fill: css("--ink") }
+        : { cx: toX(t.x_intended), cy: toY(y), r: 3, fill: "none", stroke: css("--muted"), "stroke-width": 1.2 });
+      dot.addEventListener("mouseenter", ev => showTip(ev, kv([
+        ["transition", `track ${t.track + 1}, bit ${t.bit} → ${t.bit + 1} (${t.direction > 0 ? "↓ to ↑" : "↑ to ↓"})`],
+        ["runs either side", `${t.run_before} | ${t.run_after} bits`], ["intended", `${fmt(t.x_intended, 2)} nm`],
+        ["detected", t.x_detected != null ? `${fmt(t.x_detected, 2)} nm` : "–"],
+        ["detected − intended", t.residual != null ? `${fmt(t.residual, 2)} nm` : "–"],
+        ["width w", t.width != null ? `${fmt(t.width, 2)} nm` : "–"], ["half-step A", t.amplitude != null ? fmt(t.amplitude, 2) : "–"],
+        t.left_out ? ["left out", t.left_out] : null])));
+      dot.addEventListener("mouseleave", hideTip);
+      dot.style.cursor = "pointer";
+      dot.addEventListener("click", () => { S.jitSel = transitions.indexOf(t); drawJitterFit(loaded); });
+    }
+  }
+
+  // 2. erased and overwritten share (x) against the distance from the track centre (y), laid out as on the film
+  const erasureChart = chartFor("jit-er"), erasure = result.erasure;
+  const bins = erasure && ((erasure.profile_signed && erasure.profile_signed.length) ? erasure.profile_signed : erasure.profile);
+  if (erasureChart && bins && bins.length) {
+    const signed = bins === erasure.profile_signed, halfWidth = hamr.TW / 2;   // older results have |dy| bins only
+    const yMax = Math.max(1.6 * hamr.TW, ...bins.map(b => Math.max(Math.abs(b.lo_nm), Math.abs(b.hi_nm))));
+    const xMin = Math.min(-0.1, ...bins.map(b => b.written ?? 0)), xMax = Math.max(1.1, ...bins.map(b => b.erased ?? 0));
+    const { toX, toY } = drawAxes(erasureChart, margin, xMin, xMax, signed ? -yMax : 0, yMax, "share of the grains",
+      signed ? "y − track centre (nm)" : "|y − track centre| (nm)");
+    erasureChart.add("rect", { x: margin.left, width: erasureChart.w - margin.left - margin.right, y: toY(halfWidth), height: toY(signed ? -halfWidth : 0) - toY(halfWidth), fill: css("--focus"), "fill-opacity": .12 });
+    erasureChart.add("text", { x: erasureChart.w - margin.right - 4, y: toY(signed ? 0 : halfWidth / 2) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, "track");
+    const edges = signed ? [-1.5 * hamr.TW, -halfWidth, halfWidth, 1.5 * hamr.TW] : [halfWidth, 1.5 * hamr.TW];   // track and adjacent-track edges
+    for (const dy of edges) if (Math.abs(dy) <= yMax)
+      erasureChart.add("line", { x1: margin.left, x2: erasureChart.w - margin.right, y1: toY(dy), y2: toY(dy), stroke: css("--muted"), "stroke-width": 1.2, "stroke-dasharray": "4 3" });
+    const drawShare = (key, colour) => {           // key: "erased" or "written" (the overwritten share)
+      const points = bins.filter(b => b[key] != null).map(b => [b[key], (b.lo_nm + b.hi_nm) / 2, b]);
+      if (!points.length) return;
+      erasureChart.add("path", { d: points.map(([share, dy], i) => (i ? "L" : "M") + toX(share).toFixed(1) + " " + toY(dy).toFixed(1)).join(""), fill: "none", stroke: colour, "stroke-width": 1.6 });
+      for (const [share, dy, bin] of points) {
+        const dot = erasureChart.add("circle", { cx: toX(share), cy: toY(dy), r: 3.2, fill: colour });
+        const onTrack = Math.max(Math.abs(bin.lo_nm), Math.abs(bin.hi_nm)) <= halfWidth + 1e-9;
+        dot.addEventListener("mouseenter", ev => showTip(ev, kv([
+          [signed ? "dy" : "|dy|", `${fmt(bin.lo_nm, 2)} to ${fmt(bin.hi_nm, 2)} nm${onTrack ? " (on the track)" : ""}`],
+          ["grains the laser passed", bin.grains],
+          ["erased (old sign lost)", bin.erased != null ? `${fmt(bin.erased, 2)} of ${bin.n_erased} ordered before` : "–"],
+          [onTrack ? "written as intended" : "overwritten with the track's bit", bin.written != null ? `${fmt(bin.written, 2)} (mean sign × bit, ${bin.n_written} grains)` : "–"]])));
+        dot.addEventListener("mouseleave", hideTip);
+      }
+    };
+    drawShare("written", css("--focus"));
+    drawShare("erased", css("--ink"));
+  }
+
+  // 3. the transitions' shape across the track: position (x) against dy (up), with the parabola fit and the isotherm
+  const curvature = (result.summary || {}).curvature, curvatureChart = curvature && chartFor("jit-curv");
+  if (curvatureChart) {
+    const halfWidth = hamr.TW / 2, bands = curvature.slices.filter(b => b.mean_nm != null);
+    const lag = result.lag_nm, aspect = (hamr.sigma_x / hamr.sigma_y) ** 2;
+    const meanCurvedLag = lag - (curvature.model_mean_position_nm || 0);
+    const isotherm = dy => meanCurvedLag - Math.sqrt(Math.max(0, lag * lag - aspect * dy * dy));   // relative to the track average
+    const dys = Array.from({ length: 81 }, (_, i) => -halfWidth + i / 80 * 2 * halfWidth);
+    const allX = [...bands.map(b => b.mean_nm - (b.sem_nm || 0)), ...bands.map(b => b.mean_nm + (b.sem_nm || 0)), ...dys.map(isotherm), 0];
+    const extent = Math.max(0.5, ...allX.map(Math.abs)) * 1.2;
+    const { toX, toY } = drawAxes(curvatureChart, margin, -extent, extent, -halfWidth, halfWidth,
+      "position relative to the whole track's transition (nm); the head moves right →", "y − track centre (nm)");
+    curvatureChart.add("path", { d: dys.map((dy, i) => (i ? "L" : "M") + toX(isotherm(dy)).toFixed(1) + " " + toY(dy).toFixed(1)).join(""), fill: "none", stroke: css("--ink"), "stroke-width": 1.3, "stroke-dasharray": "5 3" });
+    if (curvature.c_per_nm != null)
+      curvatureChart.add("path", { d: dys.map((dy, i) => (i ? "L" : "M") + toX(curvature.a_nm + curvature.c_per_nm * dy * dy).toFixed(1) + " " + toY(dy).toFixed(1)).join(""), fill: "none", stroke: css("--focus"), "stroke-width": 1.6 });
+    for (const band of bands) {
+      if (band.sem_nm)
+        curvatureChart.add("line", { x1: toX(band.mean_nm - band.sem_nm), x2: toX(band.mean_nm + band.sem_nm), y1: toY(band.dy), y2: toY(band.dy), stroke: css("--ink"), "stroke-width": 1.2 });
+      const dot = curvatureChart.add("circle", { cx: toX(band.mean_nm), cy: toY(band.dy), r: 3.6, fill: css("--ink") });
+      dot.addEventListener("mouseenter", ev => showTip(ev, kv([["dy", `${fmt(band.dy_lo, 1)} to ${fmt(band.dy_hi, 1)} nm`], ["transitions found", band.n],
+        ["mean position", `${fmt(band.mean_nm, 2)} nm${band.sem_nm != null ? ` ± ${fmt(band.sem_nm, 2)}` : ""}`], ["model", `${fmt(band.model_nm, 2)} nm`]])));
+      dot.addEventListener("mouseleave", hideTip);
+    }
+  }
+  drawJitterFit(loaded);
+}
+
+// "How each transition is found": the track's cross-track mean m_z profile with every intended and detected
+// transition, and below it the selected transition (S.jitSel) close up with its window, levels and fit.
+function drawJitterFit(loaded) {
+  const result = loaded.e.jitter;
+  const transitions = (result && result.transitions) || [], profiles = (result && result.profiles) || [];
+  const trackSvg = $("jit-prof"), closeUpSvg = $("jit-fit");
+  if (!trackSvg || !closeUpSvg || !transitions.length || !profiles.length) return;
+  if (S.jitSel == null || !transitions[S.jitSel]) S.jitSel = Math.max(0, transitions.findIndex(t => !t.left_out));
+  const selected = transitions[S.jitSel];
+  const profile = profiles.find(p => p.track === selected.track) || profiles[0];
+  const columnX = profile.m.map((_, i) => profile.x0 + profile.dx * i);
+  const erf = u => 2 * normCdf(u * Math.SQRT2) - 1;
+  const erfFitAt = (t, x) => t.level + t.amplitude * erf((x - (t.x_erf ?? t.x_detected)) / (Math.SQRT2 * t.width));   // older results: no x_erf
+  const margin = { left: 48, right: 12, top: 12, bottom: 30 };
+  const drawProfileAxes = (chart, xMin, xMax, xTitle) => {    // mean m_z from -1 to 1 against film x
+    const { left, right, top, bottom } = margin;
+    const toX = v => left + (v - xMin) / (xMax - xMin || 1) * (chart.w - left - right);
+    const toY = v => top + (1 - (v + 1.05) / 2.1) * (chart.h - top - bottom);
+    const spacing = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500].find(v => (xMax - xMin) / v <= 10) || 1000;
+    for (let v = Math.ceil(xMin / spacing) * spacing; v <= xMax + 1e-9; v += spacing) {
+      chart.add("line", { x1: toX(v), x2: toX(v), y1: top, y2: chart.h - bottom, stroke: css("--rule") });
+      chart.add("text", { x: toX(v), y: chart.h - bottom + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, +v.toFixed(2));
+    }
+    for (const v of [-1, -0.5, 0, 0.5, 1]) {
+      chart.add("line", { x1: left, x2: chart.w - right, y1: toY(v), y2: toY(v), stroke: css("--rule"), "stroke-width": v === 0 ? 1.4 : 1 });
+      chart.add("text", { x: left - 6, y: toY(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, v);
+    }
+    chart.add("text", { x: (left + chart.w - right) / 2, y: chart.h - 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, xTitle);
+    const yMiddle = (top + chart.h - bottom) / 2;
+    chart.add("text", { x: 12, y: yMiddle, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${yMiddle})` }, "mean m_z");
+    return { toX, toY };
+  };
+
+  // the whole track: the profile, intended transitions (top ticks, grey if left out), detected ones (bottom ticks),
+  // and the selected transition's window shaded
+  const trackChart = svgChart(trackSvg, 200, 960);
+  const track = drawProfileAxes(trackChart, columnX[0], columnX[columnX.length - 1],
+    `film x (nm), track ${profile.track + 1}: mean m_z across |y − track centre| ≤ TW/2 at the last frame`);
+  trackChart.add("rect", { x: track.toX(selected.window[0]), y: margin.top, width: track.toX(selected.window[1]) - track.toX(selected.window[0]), height: trackChart.h - margin.top - margin.bottom, fill: css("--focus"), "fill-opacity": .18 });
+  trackChart.add("path", { d: svgPath(columnX.map((x, i) => [x, profile.m[i]]), track.toX, track.toY), fill: "none", stroke: css("--ink"), "stroke-width": 1 });
+  for (const t of transitions.filter(t => t.track === profile.track)) {
+    trackChart.add("line", { x1: track.toX(t.x_intended), x2: track.toX(t.x_intended), y1: margin.top, y2: margin.top + 10, stroke: css(t.left_out ? "--muted" : "--ink"), "stroke-width": 1.4 });
+    if (t.x_detected != null && !t.left_out)
+      trackChart.add("line", { x1: track.toX(t.x_detected), x2: track.toX(t.x_detected), y1: trackChart.h - margin.bottom - 10, y2: trackChart.h - margin.bottom, stroke: css("--focus"), "stroke-width": 1.6 });
+  }
+  trackSvg.onclick = ev => {                        // select the transition nearest the click
+    const box = trackSvg.getBoundingClientRect();
+    const x = columnX[0] + ((ev.clientX - box.left) / box.width * trackChart.w - margin.left) / (trackChart.w - margin.left - margin.right) * (columnX[columnX.length - 1] - columnX[0]);
+    let nearest = -1, nearestDistance = Infinity;
+    transitions.forEach((t, i) => { if (t.track === profile.track && Math.abs(t.x_intended - x) < nearestDistance) { nearestDistance = Math.abs(t.x_intended - x); nearest = i; } });
+    if (nearest >= 0) { S.jitSel = nearest; drawJitterFit(loaded); }
+  };
+
+  // the selected transition: its window, each pixel column, the end levels, the erf fit, intended and detected
+  const closeUp = svgChart(closeUpSvg, 240, 960), [windowStart, windowEnd] = selected.window;
+  const padding = (windowEnd - windowStart) * 0.08;
+  const view = drawProfileAxes(closeUp, windowStart - padding, windowEnd + padding, "film x (nm)");
+  closeUp.add("rect", { x: view.toX(windowStart), y: margin.top, width: view.toX(windowEnd) - view.toX(windowStart), height: closeUp.h - margin.top - margin.bottom, fill: css("--focus"), "fill-opacity": .08 });
+  const columnsInView = columnX.map((x, i) => [x, profile.m[i]]).filter(([x]) => x >= windowStart - padding && x <= windowEnd + padding);
+  for (const [x, mz] of columnsInView) if (mz != null) closeUp.add("circle", { cx: view.toX(x), cy: view.toY(mz), r: 1.8, fill: css("--muted") });
+  if (selected.amplitude != null) {
+    const n = 200, fitPoints = Array.from({ length: n + 1 }, (_, i) => { const x = windowStart + (windowEnd - windowStart) * i / n; return [x, erfFitAt(selected, x)]; });
+    closeUp.add("path", { d: svgPath(fitPoints, view.toX, view.toY), fill: "none", stroke: css("--muted"), "stroke-width": 1.6 });
+  }
+  if (selected.levels) {                            // level before over the first half of the window, level after over the second
+    const middle = (windowStart + windowEnd) / 2;
+    for (const [level, from, to] of [[selected.levels[0], windowStart, middle], [selected.levels[1], middle, windowEnd]])
+      closeUp.add("line", { x1: view.toX(from), x2: view.toX(to), y1: view.toY(level), y2: view.toY(level), stroke: css("--focus"), "stroke-width": 1.2, "stroke-dasharray": "2 3" });
+  }
+  const markX = (x, colour, dash, label, labelRight) => {
+    if (x == null) return;
+    closeUp.add("line", { x1: view.toX(x), x2: view.toX(x), y1: margin.top, y2: closeUp.h - margin.bottom, stroke: colour, "stroke-width": 1.4, "stroke-dasharray": dash });
+    closeUp.add("text", { x: view.toX(x) + (labelRight ? 4 : -4), y: margin.top + 11, "text-anchor": labelRight ? "start" : "end", fill: colour, "font-size": 11 }, label);
+  };
+  const detectedOnRight = selected.x_detected == null || selected.x_detected >= selected.x_intended;   // labels point apart
+  markX(selected.x_intended, css("--ink"), "5 3", "intended", !detectedOnRight);
+  if (selected.x_detected != null) markX(selected.x_detected, css("--focus"), "", "detected", detectedOnRight);
+  $("jit-fit-note").innerHTML =
+    `track ${selected.track + 1}, bit ${selected.bit} → ${selected.bit + 1} (${selected.direction > 0 ? "↓ to ↑" : "↑ to ↓"}), runs ${selected.run_before} | ${selected.run_after} bits; window ${fmt(windowStart, 1)}–${fmt(windowEnd, 1)} nm` +
+    (selected.levels ? `; end levels ${fmt(selected.levels[0], 2)} → ${fmt(selected.levels[1], 2)}, centre of the change ${fmt(selected.x_centroid, 2)} nm` : "") +
+    (selected.amplitude != null ? `; erf fit: x0 ${fmt(selected.x_erf ?? selected.x_detected, 2)} nm, width w ${fmt(selected.width, 2)} nm, rms ${fmt(selected.rms, 2)}` : "") +
+    (selected.residual != null ? `; detected − intended ${fmt(selected.residual, 2)} nm` : "") +
+    (selected.left_out ? `; <b>left out: ${selected.left_out}</b>` : "") + ". Click a point in the residual chart or a place on the track to choose another.";
 }
 const normCdf = x => {                                          // Phi(x), Abramowitz-Stegun 26.2.17, error < 1e-7
   const p = 0.3275911, s = x < 0 ? -1 : 1, a = Math.abs(x) / Math.SQRT2, t = 1 / (1 + p * a);
   return .5 * (1 + s * (1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * Math.exp(-a * a)));
 };
-// f(T_f): the saved per-grain decision temperatures, with the wrong-polarity share and the fitted Phi in each bin
+// The switching curve P(correct | T_dec) = Phi((T_dec - T_sw) / sigma_sw), fitted to the freezing population as
+// scored at the lag in use (a port of reduce._fit_switch: least squares over the grains on a grid of T_sw, 2.5 K, and
+// sigma_sw, 5-300 K). The reducer stores the fit at its own lag; scoring changes with the lag, so the viewer refits.
+// r2: 1 - SSE / (SSE of a constant): near 0, a step in T_dec does not describe whether grains are right.
+const _sw = new WeakMap();
+const DECIDED = ["full-field", "zero-field", "reversal"];
+function switchPop(d) {          // [T_dec, right?] of the decided, settled, on-track grains with an intended bit
+  const e = d.e, p = e.hamr, th = e.analysis.thresholds, cut = p.Tmin + 0.05 * (p.Tmax - p.Tmin), out = [];
+  d.an.forEach((a, g) => {
+    if (a.T_dec == null || !a.intended || !DECIDED.includes(a.category) || Math.abs(a.final) < th.settled || a.T_dec <= cut) return;
+    if (Math.abs(e.grains.y[g] - trackCentre(p, a.track)) > p.TW / 2) return;
+    out.push([a.T_dec, Math.sign(a.final) === a.intended ? 1 : 0]);
+  });
+  return out;
+}
+function switchFit(d) {
+  if (!d.an || !d.e.analysis) return null;
+  if (_sw.has(d.an)) return _sw.get(d.an);
+  const pop = switchPop(d), n = pop.length, ok = pop.reduce((s, q) => s + q[1], 0);
+  const r = { n, n_ok: ok, t_sw: null, sigma: null, r2: null, lag: lagOf(d.e).lag };
+  if (n >= 30 && ok > 0 && ok < n) {
+    const ts = pop.map(q => q[0]), lo = Math.min(...ts) - 20, hi = Math.max(...ts) + 20;
+    const sig = Array.from({ length: 32 }, (_, i) => 5 * Math.pow(60, i / 31));
+    let best = Infinity;
+    for (let m = Math.ceil(lo / 2.5) * 2.5; m <= Math.floor(hi / 2.5) * 2.5 + 1e-9; m += 2.5) for (const sg of sig) {
+      let e2 = 0; for (const [t, y] of pop) { const f = normCdf((t - m) / sg) - y; e2 += f * f; }
+      if (e2 < best) { best = e2; r.t_sw = m; r.sigma = sg; }
+    }
+    const mean = ok / n, sst = pop.reduce((s, q) => s + (q[1] - mean) ** 2, 0);
+    r.r2 = sst > 0 ? 1 - best / sst : null;
+  }
+  _sw.set(d.an, r);
+  return r;
+}
+const swGood = sw => sw && sw.t_sw != null && sw.r2 != null && sw.r2 >= 0.2;
+const swText = sw => !sw ? "" : sw.t_sw == null ? (sw.n < 30 ? `not fitted: ${sw.n} grains (30 needed)` : `not fitted: ${sw.n_ok} of ${sw.n} intended grains switched`)
+  : `T_sw ${fmt(sw.t_sw, 1)} K, σ_sw ${fmt(sw.sigma, 1)} K, R² ${fmt(sw.r2, 2)}${swGood(sw) ? "" : ": a single switching temperature does not describe these grains at this lag"}`;
+// f(T_dec): the saved per-grain decision temperatures, with the wrong-polarity share and the fitted Phi in each bin
 function drawFreezeT(d) {
   const ft = d.e.analysis.freeze_t, svg = $("freet");
   if (!ft || !ft.n || !ft.values.length || !svg) return;
@@ -1452,11 +1847,12 @@ function drawFreezeT(d) {
   const binOf = v => Math.min(nb - 1, Math.max(0, Math.floor((v - t0) / 10)));   // bins [t0 + 10 b, t0 + 10 (b + 1))
   const cnt = new Array(nb).fill(0), nn = new Array(nb).fill(0), wn = new Array(nb).fill(0);
   for (const t of T) cnt[binOf(t)]++;
-  for (const a of d.an) {                                            // the right panel is re-binned from the per-grain records
-    if (a.T_dec == null || !a.intended || Math.abs(a.final) < th.settled || Math.abs(a.dy) > p.TW / 2 || a.T_dec < t0 || a.T_dec >= t1) continue;
-    const b = binOf(a.T_dec);
-    nn[b]++; if (Math.sign(a.final) === a.intended) wn[b]++;
+  for (const [tq, yq] of switchPop(d)) {                           // the right panel: the grains as scored at the lag in use
+    if (tq < t0 || tq >= t1) continue;
+    const b = binOf(tq);
+    nn[b]++; wn[b] += yq;
   }
+  const sw = switchFit(d);
   const L = 40, R = 10, Tp = 10, B = 30, GAP = 56, xa = L, xb = L + (w - L - R - GAP) / 2 + GAP;
   const pw = (w - L - R - GAP) / 2, sx = (x, v) => x + (v - t0) / (t1 - t0) * pw, cmax = Math.max(1, ...cnt);
   const syL = v => Tp + (1 - v / (cmax * 1.15)) * (h - Tp - B), syR = v => Tp + (1 - v / 1.08) * (h - Tp - B);
@@ -1469,18 +1865,18 @@ function drawFreezeT(d) {
       el("circle", { cx: sx(xb, lo + 5), cy: syR(wn[b] / nn[b]), r: 2.8, fill: css("--ok"), "fill-opacity": nn[b] >= 5 ? .85 : .4 }); }
   }
   if (pts.length > 1) el("path", { d: pts.map(([v, f], i) => (i ? "L" : "M") + sx(xb, v).toFixed(1) + " " + syR(f).toFixed(1)).join(""), fill: "none", stroke: css("--rule"), "stroke-width": 1 });
-  if (ft.t_sw != null) {
-    let dd = ""; for (let i = 0; i <= 120; i++) { const v = t0 + i / 120 * (t1 - t0), f = normCdf((v - ft.t_sw) / ft.sigma_t); dd += (i ? "L" : "M") + sx(xb, v).toFixed(1) + " " + syR(Math.max(0, Math.min(1, f))).toFixed(1); }
-    el("path", { d: dd, fill: "none", stroke: css("--ink"), "stroke-width": 1.5 });
-    if (t0 <= ft.t_sw && ft.t_sw < t1) { const x = sx(xb, ft.t_sw);
+  if (sw && sw.t_sw != null) {
+    let dd = ""; for (let i = 0; i <= 120; i++) { const v = t0 + i / 120 * (t1 - t0), f = normCdf((v - sw.t_sw) / sw.sigma); dd += (i ? "L" : "M") + sx(xb, v).toFixed(1) + " " + syR(Math.max(0, Math.min(1, f))).toFixed(1); }
+    el("path", swGood(sw) ? { d: dd, fill: "none", stroke: css("--ink"), "stroke-width": 1.5 } : { d: dd, fill: "none", stroke: css("--muted"), "stroke-width": 1.2, "stroke-dasharray": "2 4" });
+    if (swGood(sw) && t0 <= sw.t_sw && sw.t_sw < t1) { const x = sx(xb, sw.t_sw);
       el("line", { x1: x, x2: x, y1: Tp, y2: h - B, stroke: css("--ink"), "stroke-width": 1.2, "stroke-dasharray": "3 3" });
-      el("text", { x: x + 4, y: Tp + 6, fill: css("--ink"), "font-size": 11 }, `switching T ${fmt(ft.t_sw, 0)} K`); }
-    el("text", { x: xb + pw - 4, y: h - B - 5, "text-anchor": "end", fill: css("--muted"), "font-size": 11 },
-       `T_sw ${fmt(ft.t_sw)} K, σ_T ${fmt(ft.sigma_t)} K`);
+      el("text", { x: x + 4, y: Tp + 6, fill: css("--ink"), "font-size": 11 }, `switching T ${fmt(sw.t_sw, 0)} K`); }
   }
+  if (sw) el("text", { x: xb + pw - 4, y: h - B - 5, "text-anchor": "end", fill: css("--muted"), "font-size": 11 },
+     `${swGood(sw) ? `T_sw ${fmt(sw.t_sw, 1)} K, σ_sw ${fmt(sw.sigma, 1)} K, R² ${fmt(sw.r2, 2)}` : sw.t_sw == null ? swText(sw) : `no single switching T (R² ${fmt(sw.r2, 2)})`} · lag ${fmt(sw.lag, 2)} nm`);
   if (e.Tc >= t0 && e.Tc < t1) { const x = sx(xa, e.Tc);
     el("line", { x1: x, x2: x, y1: Tp, y2: h - B, stroke: css("--muted"), "stroke-width": 1.2, "stroke-dasharray": "4 3" });
-    el("text", { x: x - 3, y: Tp + 9, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, `T_c ${fmt(e.Tc, 0)} K`); }
+    el("text", { x: x - 3, y: Tp + 9, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, `T_f ${fmt(e.Tc, 0)} K`); }
   const ts = [5, 10, 25, 50].find(v => (t1 - t0) / v <= 8) || 50;
   for (let v = t0; v <= t1 + 1e-9; v += ts) {
     el("line", { x1: sx(xa, v), x2: sx(xa, v), y1: Tp, y2: h - B, stroke: css("--rule") });
@@ -1493,17 +1889,17 @@ function drawFreezeT(d) {
     el("text", { x: L - 6, y: syL(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, Math.round(v));
     el("line", { x1: xb, x2: xb + pw, y1: syR(f), y2: syR(f), stroke: css("--rule") });
     el("text", { x: xb - 6, y: syR(f) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, `${f * 100}`); }
-  el("text", { x: (xa + xb + pw) / 2, y: h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "laser temperature T_f at the decision (K)");
+  el("text", { x: (xa + xb + pw) / 2, y: h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "laser temperature T_dec at the decision (K)");
   el("text", { x: 12, y: (Tp + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11, transform: `rotate(-90 12 ${(Tp + h - B) / 2})` }, "settled on-track grains / bin");
   el("text", { x: xb - 12, y: (Tp + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11, transform: `rotate(-90 ${xb - 12} ${(Tp + h - B) / 2})` }, "switched to intended, of intended");
-  REC.freet = { t_sw: ft.t_sw, sigma_t: ft.sigma_t, tc: e.Tc, n: ft.n, n_wrong: wn.reduce((a, b) => a + b, 0), n_intended: nn.reduce((a, b) => a + b, 0),
+  REC.freet = { t_sw: sw && sw.t_sw, sigma_t: sw && sw.sigma, r2: sw && sw.r2, stored_t_sw: ft.t_sw, stored_sigma_t: ft.sigma_t, tc: e.Tc, n: ft.n, n_wrong: wn.reduce((a, b) => a + b, 0), n_intended: nn.reduce((a, b) => a + b, 0),
                 bins: [] };
   for (let b = 0; b < nb; b++) REC.freet.bins.push([t0 + b * 10, t0 + (b + 1) * 10, cnt[b], wn[b], nn[b]]);
   svg.onmousemove = ev => { const r = svg.getBoundingClientRect(), xw = (ev.clientX - r.left) / r.width * w;
     const px = xw < xa + pw && xw > L ? xa : xb;
     const v = Math.max(t0, Math.min(t1, t0 + Math.max(0, Math.min(pw, xw - px)) / pw * (t1 - t0)));
     const b = Math.max(0, Math.min(nb - 1, Math.floor((v - t0) / 10)));
-    showTip(ev, kv([[`T_f`, `${t0 + b * 10}–${t0 + (b + 1) * 10} K`], ["f(T_f)", `${cnt[b]} of ${ft.n} grains`], ["switched to intended", `${wn[b]} of ${nn[b] || 0}`]])); };
+    showTip(ev, kv([[`T_dec`, `${t0 + b * 10}–${t0 + (b + 1) * 10} K`], ["f(T_dec)", `${cnt[b]} of ${ft.n} grains`], ["switched to intended", `${wn[b]} of ${nn[b] || 0}${nn[b] && nn[b] < 5 ? " (few grains)" : ""}`]])); };
   svg.onmouseleave = hideTip;
 }
 // what 'hamrvis verify' stored in the manifest, for run id
@@ -1519,8 +1915,8 @@ function drawDetails() {
   if (older(S.M.hamrvis_version) && S.M.runs.some(r => r.analysis)) run.push(["warning", `reduced before the current analysis model (hamrvis ${ANALYSIS_MODEL}): reduce again for current write analysis numbers`]);
   if (e.hamr) run.push(["bits", bitsText(e.hamr)]);
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
-  if (e.analysis) run.push(["freezing T", `${fmt(e.Tc, 0)} K (${tcKind(e)}${e.Tc_n != null ? `, from ${e.Tc_n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
-  if (e.analysis?.freeze_t?.t_sw != null) run.push(["switching T (fit)", `T_sw ${fmt(e.analysis.freeze_t.t_sw)} K (50 % of intended grains switched), σ_T ${fmt(e.analysis.freeze_t.sigma_t)} K`]);
+  if (e.analysis) run.push(["freezing T<sub>f</sub>", `${fmt(e.Tc, 0)} K (${tcKind(e)}${e.Tc_n != null ? `, from ${e.Tc_n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
+  if (e.analysis && cur().an) run.push(["switching T (fit at the lag in use)", swText(switchFit(cur()))]);
   for (const n of e.notes || []) run.push(["note", n]);
   if (e.grain_time_note) run.push(["note", e.grain_time_note]);
 
@@ -1541,8 +1937,11 @@ function drawDetails() {
   }
   if (e.grain_map) { const from = e.grain_map.from_run || e.grain_map.from_stage;
     checks.push(["grain outlines", `drawn from the atom positions${from ? ` of the ${from} ${e.grain_map.from_run ? "run" : "stage"}` : ""}; ${e.grain_map.mixed_columns} columns hold atoms of two grains`]); }
-  const rows = Object.entries(e.input).map(([k, v]) => `<div><span>${k}</span><span>${v === "" ? "on" : v}${e.input_units[k] ? " " + e.input_units[k] : ""}</span></div>`).join("");
-  sec.innerHTML = `<h2>Run details</h2><div class="detail-facts">${kv(run)}${checks.length ? `<h3>Checks made when reducing</h3>${kv(checks)}` : ""}</div><div class="params">${rows}</div>`;
+  const val = (k, v) => `${v === "" ? "on" : v}${e.input_units[k] ? " " + e.input_units[k] : ""}`, LONG = 40;
+  const ents = Object.entries(e.input), short = ents.filter(([k, v]) => val(k, v).length <= LONG), long = ents.filter(([k, v]) => val(k, v).length > LONG);
+  const rows = short.map(([k, v]) => `<div><span>${k}</span><span>${val(k, v)}</span></div>`).join("");
+  const longRows = long.map(([k, v]) => `<div><span>${k}</span><span>${val(k, v)}</span></div>`).join("");   // e.g. hamr:bit-sequence
+  sec.innerHTML = `<h2>Run details</h2><div class="detail-facts">${kv(run)}${checks.length ? `<h3>Checks made when reducing</h3>${kv(checks)}` : ""}</div><div class="params">${rows}</div>${longRows ? `<div class="params-long">${longRows}</div>` : ""}`;
 }
 
 // ------------------------------------------------------------------------------------------------ tooltip

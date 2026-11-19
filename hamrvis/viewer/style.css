@@ -139,11 +139,12 @@ button, select, input { font: inherit; color: inherit; }
 .legend-mini i.box { border: 2px solid var(--up); }
 .legend-mini b { color: var(--ink); font-weight: 600; }
 .legend-mini svg { margin-right: 6px; vertical-align: middle; color: var(--ink); }
-.figkey { display: flex; gap: 16px; font-size: 12.5px; color: var(--muted); padding-top: 6px; }
+.figkey { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--muted); padding-top: 6px; }
 .figkey i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
 .figkey i.line { width: 16px; height: 0; border-radius: 0; border-top: 2px dashed var(--ink); vertical-align: 3px; }
 .figkey i.dist { border-radius: 0; background: var(--ink); opacity: .4; }
 .figkey i.band { border-radius: 0; background: var(--focus); opacity: .45; }
+.figkey i.hollow { box-sizing: border-box; border: 1.5px solid var(--muted); }
 .figkey i.line.solid { border-top-style: solid; }
 .detail-facts { max-width: 760px; margin-bottom: 14px; }
 .detail-facts .facts dd { text-align: left; }
@@ -232,3 +233,17 @@ details.how b { color: var(--ink); font-weight: 600; }
 .formula sub { font-size: 70%; }
 .figkey i.line.solid { border-top-style: solid; }
 #inspector .facts dd { white-space: nowrap; }   /* values on one line; the labels wrap instead */
+.jit-src { color: var(--muted); font-size: 13px; margin: 4px 0 10px; }
+.stat b .ok { color: var(--ok); font-size: 60%; } .stat b .bad { color: var(--bad); font-size: 60%; }
+/* Terms and metrics: term on the left, its description beside it, both left-aligned */
+details.terms h4 { margin: 14px 0 4px; font-size: 13px; font-weight: 650; color: var(--ink); }
+details.terms dl { display: grid; grid-template-columns: minmax(8em, max-content) minmax(0, 72ch); gap: 6px 18px; margin: 0; }
+details.terms dt { color: var(--ink); font-weight: 600; }
+details.terms dd { margin: 0; color: var(--muted); text-align: left; line-height: 1.45; }
+/* input values too long for the parameter grid (hamr:bit-sequence): full width below it, wrapped */
+.params-long { font-size: 13px; margin-top: 10px; }
+.params-long div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--rule); }
+.params-long span:first-child { color: var(--muted); }
+.params-long span:last-child { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.params span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+.stats.compact { margin: 2px 0 8px; } .stats.compact .stat b { font-size: 20px; }

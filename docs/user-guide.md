@@ -136,7 +136,9 @@ All are optional; the defaults suit most runs.
 | `--layer-factor N` | 2, more for large systems | Layer cell size in atomic sites; 1 stores every atom (one site per layer can be empty in non-cubic lattices, so 1 can leave holes) |
 | `--top-max P` | 4000000 | Pixels per snapshot before the atom-column map is coarsened |
 | `--layer-max C` | 2500000 | Cells per snapshot before the layer grid is coarsened |
-| `--tc K` | inferred from the data | Freezing temperature for the write analysis; sets the freeze lag through the laser profile |
+| `--tf K` (or `--tc K`) | inferred from the on-track grains | Freezing temperature T_f for the write analysis; sets the freeze lag through the laser profile |
+| `--no-jitter` | jitter computed | Skip the transition jitter, curvature and side-track erasure of HAMR writes (see [jitter](#jitter-transition-jitter-and-side-track-erasure)); `hamrvis jitter` can add them later |
+| `--jitter-lag measured\|tf\|NM` | `measured` | Freeze lag for those results: the isotherm the transitions lie on, the T_f lag, or a lag in nm |
 | `--decision X` | 0.05 | Write analysis: m_z/\|m\| below this in the final direction counts as not yet decided |
 | `--heated X` | 0.1 | \|m\| below this at some point means the grain was melted |
 | `--settled X` | 0.3 | \|final m_z/\|m\|\| below this means still disordered at the end (undecided) |
@@ -215,6 +217,52 @@ bundle and shown under Run details.
 Exit status: 0 if everything agrees, 1 if anything differs, 2 if it cannot check (not a bundle, an unknown `--run`, or
 the run directories are not where they were: a bundle copied away from its runs cannot be verified). It reads every
 snapshot again with a simpler reader, so it takes longer than the reduce: about 285 s against 45 s for the 8.7M-atom write.
+
+## jitter: transition jitter and side-track erasure
+
+```bash
+hamrvis jitter <bundle> [--run ID ...] [--lag NM] [--skip-first N] [--detector centroid|erf] [--bin NM]
+               [--json FILE] [--no-store]
+```
+
+`hamrvis reduce` already does this for every HAMR write, at the measured lag, as its last step (unless
+`--no-jitter`). Run `hamrvis jitter` to add the results to a bundle reduced before that, or to redo them with other
+options (another lag, detector, bands or bins). It reads the bundle only (no raw files, no reduce), for every HAMR
+write in it. It reports:
+
+- **Jitter**: the standard deviation, over the track's transitions, of the detected minus the intended position, with
+  its statistical uncertainty. Each transition is detected as a reader would: an erf fit to the mean m_z across the
+  on-track part of the track (|y − track centre| ≤ TW/2) at the last frame. The intended position is the bit boundary
+  b·BL − lag. The mean of the residuals is printed apart as the offset, with the mean by the run length before and
+  after each transition.
+- **Transition curvature**: each transition located again in bands across the track; how far the track edges lead
+  the centre (the bow) and the radius at the centre, against the T_f isotherm's.
+- **Thermal model**: σ_T / |dT/dx|, the spread σ_T of the grains' decision temperatures divided by the laser's
+  along-track gradient at the freeze lag, and how far the measured jitter is from it (in %).
+- **Side-track erasure**: for grains that were ordered before the laser came near them, the share whose sign was lost
+  (erased = 1 − mean of sign before × sign after) in bins of distance from the track centre; the half-width where that
+  falls through 0.5, how far it reaches past the track edge, and the erased share in the adjacent track's band
+  (TW/2 to 3TW/2). The written share (agreement with the intended bit) is given beside it.
+
+A bundle reduced with hamrvis 1.0.0 or earlier took its freezing temperature T_f over all grains; jitter first brings
+it to the on-track T_f and rescores its grains (it says so), unless T_f was given with `--tf` or `--lag` is given.
+The result is stored in the bundle and shown at the end of the viewer's Write analysis.
+[how-it-works.md](how-it-works.md#jitter-and-side-track-erasure) gives every definition;
+[jitter-explained.md](jitter-explained.md) walks through the methods step by step, with figures.
+
+| Option | Effect |
+|---|---|
+| `--run ID ...` | These runs only |
+| `--lag NM` | Freeze lag for the intended positions (default: from T_f); the bundle's T_f is then left as it is |
+| `--lag measured` | Fit the lag of the isotherm the transitions actually lie on (from their mean position across the track) and report the write temperature T_write it implies; everything lag-dependent is then taken at it, and the viewer's freeze-lag control offers it |
+| `--skip-first N` | Leave out the first N transitions of each track (the turn-on transient) |
+| `--detector centroid\|erf` | Transition position: the centre of the change in the window (default), or the centre of an erf fit |
+| `--slices N` | Bands across the track for the transition curvature (default 6; 0 for none) |
+| `--bin NM` | Bin width in \|dy\| of the erasure profile (default TW / 4) |
+| `--json FILE` | Also write the result as JSON |
+| `--no-store` | Change nothing in the bundle |
+
+Exit status: 0, or 2 if there is no bundle or no HAMR write with a write analysis in it.
 
 ## view: the viewer
 
@@ -338,14 +386,25 @@ or grain that differs most from the pixel before it, so a short event stays visi
 ### Write analysis
 
 For writes: melted grains matching their intended bit (grains outside the bits are not counted), the freezing
-temperature (inferred, or "--tc"), the freeze lag and the head field. The **freeze lag** control rescores everything
-in the viewer only (the bundle is unchanged): *inferred* (or *from --tc*), *none*, *custom* (a number in nm) or *from
+temperature T_f (inferred from the on-track grains, or "--tf"), the freeze lag and the head field. The **freeze lag** control rescores everything
+in the viewer only (the bundle is unchanged): *measured* (the isotherm the transitions lie on; the default when the
+bundle has one), *inferred* (or *from --tf*), *none*, *custom* (a number in nm) or *from
 bit centres* (the x of bit 1, 2, ... as measured elsewhere, in nm); *in use* shows the value. Charts: *Decision
-positions* (where each grain froze relative to the laser, ✓ / ✗, with the freezing isotherm; click a point to select
-that grain), *Score against lag* (the score for every lag, the one in use and the inferred one marked), and *Outcome by
+positions* (where each grain froze relative to the laser, ✓ / ✗, hollow if off the track, with the dashed T_f
+isotherm; click a point to select that grain). Grains are scored against bit cells that curve like the T_f isotherm
+(off the track centre grains cool through T_f nearer the laser); the *Bit cells* overlay draws them so, *Score against lag* (the score for every lag, the one in use and the inferred one marked), and *Outcome by
 head field at decision* (full field, field reversal, field off). *How these are worked out* (collapsed) states the
 rules. A bundle reduced before hamrvis 0.9.1 shows a warning that its outcomes come from the older analysis: reduce it
-again.
+again. *Terms and metrics* (collapsed) explains every symbol and number of the section: T_dec, T_f, the freeze lag,
+σ_T, T_sw, σ_sw, |dT/dx| and, with jitter results, the jitter and erasure metrics. After `hamrvis jitter` has been run on the bundle, *Jitter and side-track erasure* follows: the jitter, the
+offset, the erased half-width and the adjacent track's erased share, a chart of every transition's detected − intended
+position (hover for its runs, fit and why it was left out; click to select it; the shaded band is the mean ± 1σ, so
+about a third of the counted points lie outside it), a chart of the erased and written
+share against y − track centre (upwards, as on the film), *Transition shape across the track* (the mean position in
+each band with the parabola fit and the isotherm), and *How each transition is found*: the mean m_z across the on-track pixels along
+the whole track with the intended (top) and detected (bottom) transitions marked, and below it the selected
+transition's fit window with each pixel column, the fitted erf and the intended and detected positions. Click on the
+track to select the nearest transition.
 
 ### Run details
 
@@ -502,7 +561,7 @@ warnings are printed in the log and the run goes on; notes are stored in the bun
 | note `grain.txt has no time column: frame times assumed from grain:output-rate` | Add `grain:real-time` for exact times |
 | `head model differs from VAMPIRE's record: ...` | hamrvis's head model does not match VAMPIRE's head positions or `B_applied`: report it, with the run's input |
 | note `bits written per track (w of n) taken from VAMPIRE's bit loop, as the log has no whole track` | The log stopped before a track ended; the count follows VAMPIRE's code |
-| note `no freezing temperature between the laser's minimum and maximum` | No settled grain decided under the laser (or `--tc` lies outside it): grains are scored with no freeze lag |
+| note `no freezing temperature between the laser's minimum and maximum` | No settled grain decided under the laser (or `--tf` lies outside it): grains are scored with no freeze lag |
 
 ### In the viewer
 
