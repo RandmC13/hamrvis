@@ -529,9 +529,9 @@ class Bundles(unittest.TestCase):
 def viewer_scores(e, lag):
     """[bit, intended, correct] per grain from the viewer's own scoring code (app.js scoreGrains, run in node)."""
     src = open(APP, encoding="utf-8").read()
-    a = src.index("function scoreGrains(e, lag)")
+    a = src.index("const curvedLag = ")
     js = src[a:src.index("// ---", a)] + f"""
-        const e = {json.dumps(dict(hamr=e["hamr"], grains=dict(x=e["grains"]["x"]), analysis=e["analysis"]))};
+        const e = {json.dumps(dict(hamr=e["hamr"], grains=dict(x=e["grains"]["x"], y=e["grains"]["y"]), analysis=e["analysis"]))};
         console.log(JSON.stringify(scoreGrains(e, {json.dumps(lag)}).map(a => [a.bit, a.intended, a.correct])));"""
     return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
 

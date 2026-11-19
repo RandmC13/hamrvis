@@ -98,8 +98,8 @@ snapshots and a film cut by a geometry file (1.6M atoms).
 ## Bit polarity
 
 - A better measure of a write than single grains. A bit's polarity = mean m_z over the bit cell (x shifted by the
-  freeze lag, one bit length) inside the band hotter than Tc (|y - track centre| <= sigma_y sqrt(2 ln((Tmax - Tmin)/(Tc
-  - Tmin))); the whole track if there is no Tc), weighted by the grain-map pixels each grain has in that region
+  freeze lag, one bit length) inside the band hotter than T_f (|y - track centre| <= sigma_y sqrt(2 ln((Tmax - Tmin)/(T_f
+  - Tmin))); the whole track if there is no T_f), weighted by the grain-map pixels each grain has in that region
   (pixels ~ atom columns), using the grain magnetisation of the current frame. Without a grain map: grains whose centre
   lies in the region, weighted by atom count. A bit is correct when the sign matches the intended field direction.
 - Large run: 29 of 31 bits correct at the end (the first bit cell lies off the film once shifted by the lag, and
@@ -139,6 +139,17 @@ snapshots and a film cut by a geometry file (1.6M atoms).
 - Correctness uses the signed z field (`bit polarity x unit-vector z`), since a run may write with (0, 0, -1).
 - The freezing temperature is inferred from the data (median centre temperature at the decision moments), 588 K for the
   large run, instead of requiring a Curie temperature on the command line.
+- T_f, not T_c: it is an effective freezing temperature read from the run, not the Curie temperature, so its symbol is
+  T_f (the manifest key stays `Tc` so older bundles open). After 1.0.0 it became the median over **on-track** grains only
+  (|y − track centre| ≤ TW/2, what the drive aims at): grains in the cooler cross-track wings of the laser pulled the
+  all-grains median down (PRBS-7 write: 573.4 K over 818 grains against 577.0 K over the 432 on-track ones), and the
+  freezing-temperature distribution already used the on-track population, so the lag and the plotted band disagreed.
+- Jitter is measured as a reader would (an erf fit to the cross-track mean of the on-track pixels at each transition),
+  not from per-grain switching statistics: a transition's position is an aggregate over the grains across the track,
+  so a per-grain spread does not turn into a position spread 1:1 (see `docs/jitter-from-freezing-temperature.md`).
+  `hamrvis jitter` reads the bundle alone, so large runs need not be reduced again.
+- Side-track erasure compares each grain with itself just before the laser approached, not with the first frame: a
+  write onto a randomised, non-equilibrated film starts with disordered grains, whose first-frame sign means nothing.
 
 ## Visual design
 

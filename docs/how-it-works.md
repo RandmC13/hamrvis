@@ -44,7 +44,7 @@ dipole-field.txt                 centres, per-atom bin indices        vol/*.i8.g
                                snapshot workers: column and layer     top_count, vol_count,
                                  means, lowest |m|, checks            min_m
                                Hamr: head model and its check         dipole.f32,
-                               write_analysis: Tc, lag, outcomes      dipole_atoms.u16
+                               write_analysis: T_f, lag, outcomes     dipole_atoms.u16
                                reduce_dipole: cells by ID
 ```
 
@@ -491,35 +491,46 @@ grain 1 is full field (head −1.5 T) with 0 T at the grain.
 ### Freezing temperature
 
 ```
-Tc = median laser temperature at the grain centre at the decision moment,
-     over melted grains with |final m_z| ≥ settled whose temperature then was above Tmin + 5 % (Tmax − Tmin)
-     (decisions under the laser, not thermal flips far from it);   Tc_n = number of those grains
---tc T replaces it ("given with --tc")
+T_dec = laser temperature at a grain's centre at its decision moment
+T_f   = median T_dec over the freezing population: melted grains with |final m_z| ≥ settled, on-track
+        (|y_g − track centre| ≤ TW/2, the part of the film the drive aims at), whose T_dec was above
+        Tmin + 5 % (Tmax − Tmin) (decisions under the laser, not thermal flips far from it)
+        Tc_n = number of those grains
+--tf T (or --tc T) replaces it ("given with --tf")
 ```
 
-It is an effective value for this head speed and thermal profile, read from the run, not the equilibrium Curie
+T_f is stored under the manifest key `Tc` (and `Tc_n`, `Tc_source`, `Tc_kind`), kept so that older bundles still
+open. It is an effective value for this head speed and thermal profile, read from the run, not the equilibrium Curie
 temperature. If it does not lie between Tmin and Tmax, the grains are scored with no lag and the run gets a note.
+
+In hamrvis 1.0.0 and earlier the median was taken over every track and every dy. Grains off the track sit in the
+cooler wings of the laser and pulled it down (in the PRBS-7 write of `docs/jitter-from-freezing-temperature.md`: 573.4 K over 818 grains,
+577.0 K over the 432 on-track ones). `hamrvis jitter` brings such a bundle to the on-track T_f (section 7, "Jitter and
+side-track erasure"). The numbers in the table below were measured with the old, all-grains definition.
 
 | | Large run | Scale, window | Scale, full | chain |
 |---|---|---|---|---|
-| Tc | 587.9 K | 590.3 K | 592.4 K | 488.9 K |
+| T_f (all grains) | 587.9 K | 590.3 K | 592.4 K | 488.9 K |
 | Tc_n | 155 | 151 | 153 | 1 |
 | freeze lag | 10.334 nm | 10.202 nm | 10.085 nm | 2.749 nm |
 
-A Tc from one grain (chain) is a weak estimate, which is why Run details gives the number of grains.
+A T_f from one grain (chain) is a weak estimate, which is why Run details gives the number of grains.
 
 ### Freeze lag and the intended bit
 
-A grain freezes where the laser has cooled it through Tc, a distance behind the laser centre. On the track centre:
+A grain freezes where the laser has cooled it through T_f, a distance behind the laser centre. On the track centre:
 
 ```
-lag = σx · √(2 ln((Tmax − Tmin) / (Tc − Tmin)))         0 if Tc is not between Tmin and Tmax (with a note)
-bit of grain g      b = floor((x_g + lag) / BL)       on its track t = floor((y_g − pad) / TW), clipped
+lag = σx · √(2 ln((Tmax − Tmin) / (T_f − Tmin)))        0 if T_f is not between Tmin and Tmax (with a note)
+lag(dy)             √(lag² − (σx/σy)² dy²), 0 beyond the isotherm's reach   (dy = y_g − centre of the grain's track)
+bit of grain g      b = floor((x_g + lag(dy)) / BL)   on its track t = floor((y_g − pad) / TW), clipped
 intended direction  = sign(sequence[t · bits_per_track + b] · u_z),   0 outside 0 ≤ b < bits_per_track
 ```
 
-So bit b's cell covers [b·BL − lag, (b + 1)·BL − lag): the cells sit a lag upstream of where the laser was when the
-bit's field was on.
+So bit b's cell covers [b·BL − lag(dy), (b + 1)·BL − lag(dy)): the cells sit a lag upstream of where the laser was
+when the bit's field was on, and curve like the T_f isotherm, because off the track centre a grain is cooler and cools
+through T_f nearer the laser. In hamrvis 1.0.0 the cells were straight (lag(dy) = lag); a bundle reduced then is
+rescored by the viewer, and `hamrvis jitter` stores the curved scores in it.
 
 *Large run, grain 0*: lag = 12.740 · √(2 ln(400 / 287.86)) = 10.334 nm. Grain 0 at x = 126.203 nm:
 b = floor(136.537 / 6) = 22 (bit 23). sequence[22] = −1 and u_z = −1, so intended +z. At its decision the head was on
@@ -549,7 +560,8 @@ from the same relaxed state and differ only by thermal noise; their scores and l
 
 The viewer scores the write again at the lag chosen in the Write analysis section (`scoreGrains`, a port of the
 reducer's assignment): category, decision and final sign do not depend on the lag; only the bit, the intended
-direction and "correct" change. Options: *inferred* (the bundle's lag, or *from --tc*), *none* (0 nm), *custom*,
+direction and "correct" change. Options: *measured* (`jitter.measured_lag`, the default when the bundle has one),
+*inferred* (the bundle's lag, or *from --tf*), *none* (0 nm), *custom*,
 *from bit centres*: bit b is centred at (b + 0.5)·BL − lag, so given centres x_b the lag is the mean of
 (b + 0.5)·BL − x_b. This is viewer state only; the bundle never changes. Every lag-dependent view follows it (grain
 outcomes, "m_z vs intended", bit cells, bit polarity, the bits lane, the read-back's intended transitions, Save PNG) and
@@ -558,7 +570,7 @@ states the lag and its source.
 The chart evaluates 151 lags from 0 to max(3 BL, 2 × inferred lag). *Large run*: highest 117 / 142 at 9.64 nm; the
 inferred 10.33 nm gives 116 / 142. The denominator moves with the lag because cells move over the film's ends. An
 alternating sequence repeats every 2 BL (12 nm here), so the curve does too: a high score cannot tell lag L from
-L + 2 BL. The inferred lag comes from Tc, not from the curve, so it is not affected; a custom or bit-centre lag can
+L + 2 BL. The inferred lag comes from T_f, not from the curve, so it is not affected; a custom or bit-centre lag can
 land on the wrong peak.
 
 Checked by `Bundles.test_viewer_scores_grains_as_the_reducer` (every grain's bit, intended direction and outcome at
@@ -570,8 +582,8 @@ recomputed in Python) and `ViewerReadouts` (the chart's series).
 Bit polarity measures a bit, not a grain: the mean m_z over the bit cell inside the band hot enough to be written.
 
 ```
-band half-width  h = σy · √(2 ln((Tmax − Tmin) / (Tc − Tmin)))       (whole track width TW if there is no Tc)
-cell (t, b)      x in [b·BL − lag, (b + 1)·BL − lag),   |y − (pad + (t + 0.5) TW)| ≤ h
+band half-width  h = σy · √(2 ln((Tmax − Tmin) / (T_f − Tmin)))      (whole track width TW if there is no T_f)
+cell (t, b)      x in [b·BL − lag(dy), (b + 1)·BL − lag(dy)),   dy = y − (pad + (t + 0.5) TW),   |dy| ≤ h
 parts            grain-map pixels whose centre lies in the cell, counted per grain: on the film only
 cell m_z         Σ pixels_g · m_z,g / Σ pixels_g                     at the current grain frame
 bit matches      intended ≠ 0, the cell has pixels, sign(cell m_z) = intended
@@ -602,8 +614,165 @@ equal a Python recomputation from the bundle at both lags.
   along the top are the bit windows. Above 16,384 frames or 64M cells it is resampled: each image pixel holds the
   extreme of its frames and grains furthest from the pixel before it.
 - **Decision positions**: each decided grain in a cell at (distance behind the laser, offset from the track centre),
-  ✓ or ✗, with the Tc isotherm x = σx √(2 ln((Tmax − Tmin)/(Tc − Tmin)) − y²/σy²). Grains decide a little inside it on
-  average, which is why the median measured distance (8.37 nm in the large run) is below the lag.
+  ✓ or ✗ (hollow: off the track, |y − track centre| > TW/2, so not in T_f), with the T_f isotherm (dashed)
+  x = σx √(2 ln((Tmax − Tmin)/(T_f − Tmin)) − y²/σy²): where the laser model puts T = T_f, so where a typical grain
+  decides. Grains decide a little inside it on average, which is why the median measured distance (8.37 nm in the large
+  run) is below the lag. With a measured lag it also shows the T_write isotherm (dotted green), where the transitions
+  lie, and with a switching curve that fits at the lag in use (R² ≥ 0.2) the T_sw isotherm. The band of median T_dec
+  ± 1σ shown before was dropped: its median front was the T_f isotherm itself, and the spread of T_dec is in the
+  freezing-temperature histogram and the thermal model's σ_T.
+
+### Jitter and side-track erasure
+
+`hamrvis/jitter.py` works on a finished bundle alone. `hamrvis reduce` runs it as its last step for every HAMR write
+(`reduce.jitter_stage`, at `--jitter-lag`, measured by default; a failure there is noted on the run and leaves the
+bundle complete), and `hamrvis jitter <bundle>` runs it on an existing bundle, so a run need not be reduced again. The
+result is stored under the run's `jitter` key, and the viewer shows it at the end of the Write analysis section. It first
+brings a bundle reduced by hamrvis 1.0.0 or earlier to the on-track T_f: T_f, the lag and every grain's bit, intended
+direction and outcome are recomputed from the stored analysis, as the reducer now does (not when T_f was given with
+--tf, or with --lag).
+
+**Transition jitter.** Jitter is the scatter of where the transitions are written, about their mean position. Each
+transition is located as a reader sees it: from the cross-track mean of the track's on-track pixels, not grain by grain.
+
+```
+profile m(x)        mean m_z of the grain-map pixels with |y − track centre| ≤ TW/2 in column x, last frame
+transition          bit b − 1 → bit b of a track, both written (intended ≠ 0) with opposite polarity
+intended x_b        b·BL − ⟨lag(dy)⟩: the curved boundary b·BL − lag(dy) averaged over |dy| ≤ TW/2, as a detected
+                    transition is (a cross-track mean). The edges of a curved boundary lead its centre, so this lies
+                    ahead of b·BL − lag by lag − ⟨lag(dy)⟩ (`intended_lag_nm` is ⟨lag(dy)⟩)
+window              x_b + δ − r_before·BL/2 … x_b + δ + r_after·BL/2   (middles of the runs either side; runs in
+                    bits). δ = median (detected − intended) of a first pass with δ = 0, so the windows are centred on
+                    where the transitions are written, not where the T_f lag puts them
+detected x0         --detector centroid (default): the centre of the change between the window's end levels a, b
+                    (means of its outer tenth): x0 = x_first + ∫ (m − b)/(a − b) dx. A sharp step gives the step, an
+                    erf its centre, a staircase of grain-sized steps the mean of the steps weighted by their heights
+                    --detector erf: the centre of the least-squares fit m = B + A erf((x − x0)/(√2 w)); with a few
+                    grains across the track the profile is a staircase and the fit is a compromise. The fit is made
+                    either way, for the transition width w
+left out            window off the film; the laser had not passed the window by σx √(2 ln 20) at the last frame (a
+                    partly written track); |a − b|/2 < 0.1 (no transition written); the change the wrong way; x0
+                    within a pixel of the window's end; the first --skip-first of the track
+residual            x0 − x_b (positive: downstream, the head's direction)
+jitter              std(residual) (n − 1), with relative statistical uncertainty 1/√(2(n − 1))
+mean position       mean(residual): 0 when the transitions lie on the isotherm of the lag in use. It is subtracted
+                    from the jitter; a nonzero value says that isotherm puts the boundaries in the wrong place
+pattern             mean residual by the run before and by the run after (NLTS-like shifts)
+```
+
+Both detectors resolve half a grain-map pixel (a sharp step lies anywhere between two pixel centres). Checked by
+`tests/test_jitter.py`: an erf's centre and width, a staircase's weighted centre, transitions moved by known amounts
+(each within half a pixel, the jitter within a quarter pixel), transitions all 3 nm upstream on 1-bit runs (found by
+both detectors once the windows follow them), and transitions past the laser's reach left out.
+
+**Transition curvature.** The laser is round, so off the track centre a grain is cooler and cools through T_f nearer
+the laser: the freeze lag at a distance dy from the centre is where the T_f isotherm lies,
+
+```
+lag(dy)             √(lag² − (σx/σy)² dy²)     (0 beyond the isotherm's reach)
+```
+
+and a transition's edges lead its centre. It is measured, not assumed:
+
+```
+bands               --slices N (default 6) bands of dy across the track, |dy| ≤ TW/2
+per band            every detected transition located again (centre of the change) in the band's own cross-track
+                    mean, same window, centred on the whole track's detected position; position − that position
+shape               mean and standard error per band over the transitions
+fit                 a + c dy² (least squares weighted by the number found): bow c (TW/2)² (how far the track edges
+                    lead the centre), radius 1/(2c) at the centre
+model               −lag(dy) + its mean across the track: bow lag(0) − lag(TW/2), radius σy² lag / σx²
+```
+
+Curvature also moves the track-averaged transition forward of the centre-line lag, by lag − mean lag(dy) over the
+track (`model_mean_position_nm`); the intended positions include it. Checked by
+`test_jitter.CurvedTransitions`: transitions drawn on the isotherm come out on it in every band (within a pixel), with
+the model's bow and mean position.
+
+**Measured lag and write temperature (`--lag measured`).** T_f is when a typical grain starts to order in its final
+direction; the boundary between bits is set later, when grains are cold enough that the reversed field no longer moves
+them. So the transitions need not lie on the T_f isotherm. `--lag measured` finds the isotherm they do lie on:
+
+```
+first pass          everything at the T_f lag; per band of dy the transitions' mean position against b·BL − lag_Tf,
+                    P_i = mean position + band mean (the curvature bands above)
+model               the isotherm with centre-line lag L: lag_Tf − mean over the band of √(L² − (σx/σy)² dy²)
+fit                 L minimising Σ w_i (P_i − model_i(L))², w = 1/sem² (the number found without a sem), on a 0.005 nm
+                    grid; error where χ² rises by max(1, χ²_min/(bands − 1))
+write temperature   T_write = Tmin + (Tmax − Tmin) exp(−L²/2σx²), its error from dT/dL
+then                every lag-dependent result at L: intended positions, windows, curvature model, overwritten
+                    (curved cells), thermal model gradient. The bundle's T_f, lag and stored scores are not changed;
+                    the viewer's freeze-lag control offers the measured lag, and Score against lag and Decision
+                    positions mark it and its isotherm
+```
+
+The mean position fixes where the transitions sit and the band-to-band shape how they curve, so both enter. Windows
+first try the intended positions; if fewer than half the transitions are found, the window shift across ±1 bit that
+finds the most is used, so a lag that is off by most of a bit is still recovered. Checked by
+`test_jitter.CurvedTransitions.test_measured_lag_is_the_isotherm_drawn` (transitions drawn on a 6 nm isotherm found
+from 4, 6 and 8 nm) and `ShiftedTransitions` (transitions 7 nm upstream of their intended places found).
+
+**The switching curve depends on the lag.** P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw) is fitted to whether each
+grain of the freezing population ended in its intended direction, and the intended direction is that of the bit cell
+the grain is in, so of the lag. The reducer stores the fit at its own lag (`freeze_t.t_sw`, `sigma_t`); the viewer
+refits it (`switchFit`, the same least squares on the same grid) at the lag in use, on the same grains it plots, and
+gives R² against a constant. Below R² 0.2 the curve is drawn dotted and no T_sw is marked: no single switching
+temperature describes the grains at that lag. Checked by `test_jitter.ViewerSwitchFit` (at the bundle's own lag the
+viewer's fit is the reducer's). A step at the T_f lag that disappears at the measured lag says the grains counted wrong
+were those between the two boundaries: still soft when the field reversed, they followed the next bit, decided late
+(cold) and sit where the transitions really are.
+
+**Thermal model.** The usual model of this jitter is σ_x ≈ σ_T / |dT/dx|: the spread of the temperatures at which
+grains freeze divided by the thermal gradient where they freeze. hamrvis jitter computes it and compares it with the
+measured jitter (`thermal_model` in the result):
+
+```
+σ_T                 standard deviation of T_dec over the freezing population (the grains T_f is the median of)
+|dT/dx|             (Tmax − Tmin) exp(−lag²/2σx²) lag/σx²: the laser profile's gradient on the track centre at the
+                    freeze lag (where T = T_f)
+predicted σ_x       σ_T / |dT/dx|
+difference          100 (measured jitter − predicted) / predicted %   (the viewer shows it green within ±25 %)
+```
+
+The prediction is the spread of a single grain's freezing position along the track. A transition is the cross-track
+mean over the few grains across the track, which narrows that spread, while grain boundaries add their own (about the
+grain size / √12 per grain row); the measured jitter is the test of the model. σ_T is not the width σ_sw of the
+switching curve P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw): σ_sw says how sharply a grain's outcome depends on when it
+decides, not how far apart grains freeze. Checked by `test_jitter.Bundles.test_thermal_model` (the gradient against a finite
+difference of the profile).
+
+**Side-track erasure.** Data in the neighbouring tracks is lost wherever a grain's sign after the write no longer
+follows its sign before the laser came: whether it was randomised or overwritten with the bits of the track being
+written, the old bit cannot be read back. So "erased" counts both; "overwritten" is the part of it that follows the
+written track's bits. Comparing with the first frame would not work for a randomised, non-equilibrated start (grains
+are disordered then), so each grain is compared with itself just before the laser approached:
+
+```
+before frame        last frame with the laser centre ≥ σx √(2 ln 20) upstream of the grain on its track's pass
+                    (the track centre at 5 % of the rise there)
+passed              the laser centre went ≥ σx √(2 ln 20) past the grain by the last frame (otherwise left out:
+                    not_passed, for a partly written track)
+ordered             |m_z| ≥ settled at the before frame (the sign at the last frame is then compared)
+dy                  y − track centre; bins of dy and of |dy| (default TW/4, --bin). The viewer plots dy upwards, as
+                    the film and Decision positions do
+erased (per bin)    1 − mean(sign before × sign after) over ordered grains. 0: every grain kept its sign; 1: no trace
+                    of the old signs is left (half the grains flipped, as for a randomised or rewritten film); the
+                    share of grains that flipped is erased / 2
+overwritten         mean(sign after × the track's bit) over grains in a bit cell: 1 all follow the written track, 0
+                    no relation to it. A grain's bit is the cell its own freeze lag lag(dy) puts it in (the cells
+                    curve like the T_f isotherm; with the centre-line lag, off-track grains written coherently would
+                    be compared with the wrong bit). On the track itself this is the write (written on purpose)
+half-widths         |dy| where erased (overwritten) falls through 0.5 going out, interpolated between bin centres,
+                    from bins of 3 or more grains
+erased beyond edge  erased half-width − TW/2: how far into the neighbouring track data is lost
+adjacent track      erased (and overwritten) over TW/2 < |dy| ≤ 3TW/2;  far: |dy| > 3TW/2 (thermal background)
+```
+
+Where erased is high and overwritten low, the neighbour's grains were heated enough to lose their order but not written
+coherently; where both are high, the head wrote its bits into the neighbouring track. Both lose the neighbour's data.
+With several tracks, grains off one track lie on the next and are rewritten on purpose; the numbers then mix both.
+Grains near the start of the film whose before frame is before the laser starts, or which were not yet ordered then,
+are counted as not_ordered_before.
 
 ## 8. Read-back runs (recorded)
 
@@ -663,13 +832,13 @@ stray-field map's pixels).
 | | life story: T, \|m\|, m_z, B_z | recorded / reconstructed | around the hottest frame (−3σx/v to +6σx/v) or the whole run, ≤ 300 points | chart | ViewerReadouts |
 | Inspector (run) | grains correct now / at end | interpreted | now: current sign; at end: outcome | exact | ViewerFidelity |
 | | bits correct now / at end | interpreted | bit polarity over cells with pixels and intended ≠ 0 | exact | ViewerFidelity |
-| | freeze lag, freezing T | interpreted | lag in use; Tc and its source | 0.01 nm, 1 K | ViewerFidelity |
+| | freeze lag, freezing T | interpreted | lag in use; T_f and its source | 0.01 nm, 1 K | ViewerFidelity |
 | | head field, speed, bits written, bit length, laser T | reconstructed | head parameters | as printed | bundle tests |
 | Clock | t / end; laser x; bit; B_z head | reconstructed | frame time; head position, bit and field · u_z | ps or ns, 0.1 nm, 0.01 T | ViewerReadouts |
 | Time bar | M_z, M_l, bit windows | recorded / reconstructed | the output table's `M_norm_z × M_norm_l` and `M_norm_l` placed by `Real_time`; bit windows from the head model | chart | ViewerReadouts |
 | Space–time | grain, t, m_z | recorded | grain series (or its overview) | chart | ViewerReadouts |
 | Read-back lanes | B_x, B_y, B_z, waveform | recorded | dipole cells (section 8) | 0.1 mT | ViewerReadouts |
-| Write analysis | score, Tc, lag, head field; outcome table; charts | interpreted | section 7 | exact counts | ViewerFidelity, ViewerReadouts |
+| Write analysis | score, T_f, lag, head field; outcome table; charts | interpreted | section 7 | exact counts | ViewerFidelity, ViewerReadouts |
 | Run details | source, versions, bits, checks, notes, input | recorded | the manifest; a warning when the bundle's hamrvis is older than the current analysis model (0.9.1) | as stored | `test_viewer_reads_version_1_manifests` |
 | Film, section, stray map | every pixel | as its value | the colour map applied to the bundle's value at that film position | one colour step, one screen pixel | ViewerPixels |
 
@@ -711,7 +880,7 @@ scale bundles (relax, write and read each) passed every one of their 48 `hamrvis
 | head parameters | input values in VAMPIRE's units, relative 1e-12 |
 
 Printed numbers in the viewer tests: the reference value rounded to the digits shown (half a unit of the last digit).
-Derived quantities (head, Tc, lag, outcomes, bit polarity): recomputed from their definitions; the head also against
+Derived quantities (head, T_f, lag, outcomes, bit polarity): recomputed from their definitions; the head also against
 VAMPIRE's `B_applied` and logged positions.
 
 ### Known limits
