@@ -126,6 +126,11 @@ class Expect:
                 low = np.minimum(1.0, R.g[:, :, 3].min(0) / R.gs)
                 return "s", np.where(g >= 0, idx_seq(1 - low[gg]), VOID)
         G = R.grid
+        if view == "cap":       # the cap's own columns, coloured like the atom columns
+            ix, iy, a, k = self.cols(x, y, G["pitch_nm"])
+            ok = (ix >= 0) & (ix < G["nx"]) & (iy >= 0) & (iy < G["ny"])
+            v = self.snapshot(f, "cap").reshape(3, G["ny"], G["nx"])[2, np.clip(iy, 0, G["ny"] - 1), np.clip(ix, 0, G["nx"] - 1)]
+            return "m", np.where(ok & (v == v), idx_div(np.nan_to_num(v)), VOID)
         if view == "atoms":
             ix, iy, a, k = self.cols(x, y, G["pitch_nm"])
             ok = (ix >= 0) & (ix < G["nx"]) & (iy >= 0) & (iy < G["ny"])
@@ -219,6 +224,10 @@ class ViewerPixels(unittest.TestCase):
             F = Film(cap, R.e["size_nm"])
             x = F.xy(q, r)[0]
             iz = np.floor((cap["H"] - (r + 0.5)) / cap["H"] * G["nz"]).astype(int)
+            if R.e.get("cap") and R.e["cap"].get("layers"):    # the dashed line at the bottom of the cap and its labels
+                yc = cap["H"] * (1 - R.e["cap"]["layers"][0] / G["nz"])
+                keep = (np.abs(r + 0.5 - yc) > 3) & ~((q > q.max() - 60) & (np.abs(r + 0.5 - yc) < 20))
+                q, r, px = q[keep], r[keep], px[keep]
             ok = np.zeros(len(q), bool)
             for dq, dr in OFFSETS:
                 xx = F.xy(q + dq, r)[0]
@@ -320,7 +329,7 @@ class ViewerPixels(unittest.TestCase):
 
     def test_scenarios(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ("chain", "two-tracks", "continuous"):
+            for name in ("chain", "two-tracks", "continuous", "capped", "capped-grains"):
                 out = os.path.join(tmp, name)
                 reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
                 self.check_bundle(out)

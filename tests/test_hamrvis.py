@@ -6,8 +6,8 @@ lead-in (half a bit + NPS) longer than a bit and two tracks, made by VAMPIRE bef
 6 bits but writes 4 (see its log). fixture-leadin-fixed is the same input run by the fixed VAMPIRE: all 6 bits.
 scenarios/ holds folders of chained runs (MC relax, writes, reads, a write split over two jobs, ...) made by
 tests/make_scenarios.py; the tests reduce each folder as a whole. They also cover two tracks with field-free bits,
-a continuous (grain-less) film, text snapshots, one data file per MPI process, and custom file names with other
-units. tests/fidelity/ checks bundles against an independent reader of the raw files.
+a continuous (grain-less) film, text snapshots, one data file per MPI process, custom file names with other
+units, and caps over the grains (continuous, or in each grain's column) with tracks written in another order. tests/fidelity/ checks bundles against an independent reader of the raw files.
 """
 import contextlib
 import functools
@@ -686,6 +686,158 @@ class Parsing(unittest.TestCase):
         self.assertEqual(e["dipole"], dict(nx=13, ny=7, nz=2, cell_nm=1.0))
 
 
+class CappedFilm(unittest.TestCase):
+    """A continuous cap (material:continuous) over the grains and the gaps, tracks written in the order 2, 1 with the state saved
+    after each (scenarios/capped)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.src = os.path.join(SCEN, "capped", "write")
+        cls.out = os.path.join(cls.tmp, "b")
+        reduce.reduce([os.path.join(SCEN, "capped")], cls.out, workers=1)
+        cls.e = json.load(open(os.path.join(cls.out, "manifest.json")))["runs"][0]
+        cls.t, cls.xyz, cls.g = read_coords(os.path.join(cls.src, "atoms-coords.data"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_cap_binned_apart_from_the_grains(self):
+        e, cap = self.e, self.t == 2
+        self.assertEqual(e["cap_types"], [2])
+        self.assertEqual(e["cap"]["materials"], ["cap"])
+        self.assertEqual(e["cap"]["atoms"], int(cap.sum()))
+        self.assertEqual(e["cap"]["layers"], [4, 5])
+        G = e["snapshots"]["grid"]
+        top = np.fromfile(os.path.join(self.out, "write", "top_count.u8"), np.uint8)
+        capc = np.fromfile(os.path.join(self.out, "write", "cap_count.u8"), np.uint8)
+        self.assertEqual((int(top.sum()), int(capc.sum())), (int((self.t == 0).sum()), int(cap.sum())))
+        self.assertEqual(len(os.listdir(os.path.join(self.out, "write", "cap"))), len(e["snapshots"]["frames"]))
+        # the grain map holds the grains only: columns with cap atoms alone (the gaps) are empty
+        gm = np.fromfile(os.path.join(self.out, "write", "grain_map.i16"), np.int16)
+        self.assertTrue(((gm < 0) == (top == 0)).all())
+        self.assertEqual(G["nz"], 6)
+
+    def test_cap_over_the_gaps_is_no_grain(self):
+        e = self.e
+        G, a = e["grains"], e["analysis"]["grains"]
+        only = [g for g in range(len(G["id"])) if G["magnetic_atoms"][g] == 0]
+        self.assertEqual(only, [16])
+        self.assertEqual(G["cap_atoms"][16], int(((self.t == 2) & (self.g == 16)).sum()))
+        self.assertEqual(G["cap_atoms"][:16], np.bincount(self.g[self.t == 2], minlength=17)[:16].tolist())
+        self.assertEqual(a[16]["category"], "empty")
+        self.assertNotIn(16, np.fromfile(os.path.join(self.out, "write", "grain_map.i16"), np.int16))
+
+    def test_grains_shown_without_the_cap(self):
+        # moment-weighted grain magnetisation of the FePt atoms alone, from the per-material block of grain.txt
+        self.assertEqual(self.e["grain_series"]["cap"], "left out")
+        nG, mu = 17, {0: 2.0, 2: 1.6}
+        rows = np.loadtxt(os.path.join(self.src, "grain.txt"))
+        block = rows[:, 1 + 4 * nG:].reshape(len(rows), nG, 3, 4)
+        n = np.zeros((nG, 3))
+        np.add.at(n, (self.g, self.t), 1)
+        w = n[:, 0] * mu[0]
+        v = (block[:, :, 0, :3] * block[:, :, 0, 3:4] * w[None, :, None]) / np.maximum(w, 1)[None, :, None]
+        got = np.fromfile(os.path.join(self.out, "write", "grains.i16"), np.int16).reshape(len(rows), nG, 4) / 32767
+        mz = v[..., 2]
+        self.assertLess(np.abs(got[..., 2] * got[..., 3] - mz).max(), 1e-4)
+        # with the cap, as grain:magnetisation has it, the grains look less hot
+        with_cap = rows[:, 1:1 + 4 * nG].reshape(len(rows), nG, 4)
+        self.assertGreater(np.abs(with_cap[:, :16, 3] - got[:, :16, 3]).max(), 0.01)
+        self.assertEqual(self.e.get("notes"), None)
+        self.assertGreater(self.e["checks"]["grain_txt_one_step_earlier"]["n"], 0)
+
+    def test_without_material_magnetisation_the_series_includes_the_cap(self):
+        d = copy_run(self.src, os.path.join(self.tmp, "nomat", "write"), lambda t: t.replace("grain:material-magnetisation\n", ""))
+        lines = open(os.path.join(d, "grain.txt")).read().splitlines()
+        open(os.path.join(d, "grain.txt"), "w").write("\n".join(" ".join(l.split()[:1 + 4 * 17]) if l.strip() and not l.startswith("#") else l
+                                                       for l in lines) + "\n")
+        out = os.path.join(self.tmp, "nomat-b")
+        reduce.reduce([os.path.dirname(d)], out, workers=1)
+        e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
+        self.assertEqual(e["grain_series"]["cap"], "included")
+        self.assertTrue(any("cap atoms over each grain" in n for n in e["notes"]))
+        self.assertEqual(e["checks"]["grain_txt_same_step"]["n"] + e["checks"]["grain_txt_one_step_earlier"]["n"], 0)
+        got = np.fromfile(os.path.join(out, "write", "grains.i16"), np.int16).reshape(-1, 17, 4) / 32767
+        self.assertLess(np.abs(got - np.clip(read_grain_file(d, 17)[1], -1, 1)).max(), 1 / 32767)
+
+    def test_tracks_in_the_order_written(self):
+        h = vp.Hamr(self.src)
+        self.assertEqual((h.order, self.e["hamr"]["track_order"]), ([1, 0], [1, 0]))
+        x, y, on = h.head([h.eq + 1, h.eq + h.nt + 1])
+        self.assertEqual(list(y), [h.TW * 1.5 + h.pad, h.TW * 0.5 + h.pad])   # track 2 first
+        hc = self.e["head_check"]
+        self.assertEqual((hc["B_applied"]["bad"], hc["positions"]["bad"]), (0, 0))
+        self.assertEqual(hc["positions"]["lines"], 6)
+
+    def test_verify_passes(self):
+        from hamrvis.verify import check
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(self.out), 0)
+
+    def test_grains_alone(self):
+        # two materials in one grain, each normalised by its own moment: the moment-weighted mean of the two
+        block = np.array([[[0, 0, 1, 0.5], [1, 0, 0, 1.0]]])
+        m = reduce.grains_alone(block, np.array([[3.0, 1.0]]))
+        v = (3 * 0.5 * np.array([0, 0, 1]) + 1 * np.array([1, 0, 0])) / 4
+        self.assertTrue(np.allclose(m[0], [*(v / np.linalg.norm(v)), np.linalg.norm(v)]))
+        self.assertTrue(np.allclose(reduce.grains_alone(block, np.array([[0.0, 0.0]])), 0))   # no atoms: 0, as VAMPIRE
+
+
+class CappedGrains(unittest.TestCase):
+    """A cap made per grain (scenarios/capped-grains): the cap material lies in each grain's column, without
+    material:continuous, so its atoms carry the grain IDs and the gaps hold none."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.src = os.path.join(SCEN, "capped-grains", "write")
+        cls.out = os.path.join(cls.tmp, "b")
+        reduce.reduce([os.path.dirname(cls.src)], cls.out, workers=1)
+        cls.e = json.load(open(os.path.join(cls.out, "manifest.json")))["runs"][0]
+        cls.t, cls.xyz, cls.g = read_coords(os.path.join(cls.src, "atoms-coords.data"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_cap_found_from_the_heights(self):
+        self.assertEqual(reduce.cap_types(self.src), [2])
+        self.assertEqual(self.e["cap"]["atoms"], int((self.t == 2).sum()))
+        self.assertEqual(reduce.cap_types(os.path.join(SCEN, "two-tracks", "write")), [])     # one magnetic layer: no cap
+
+    def test_cap_on_each_grain_and_none_between(self):
+        G = self.e["grains"]
+        self.assertEqual(G["cap_atoms"], np.bincount(self.g[self.t == 2], minlength=len(G["id"])).tolist())
+        self.assertTrue(all(n > 0 for n in G["magnetic_atoms"]))                              # no cap-only grain
+        top = np.fromfile(os.path.join(self.out, "write", "top_count.u8"), np.uint8)
+        capc = np.fromfile(os.path.join(self.out, "write", "cap_count.u8"), np.uint8)
+        self.assertEqual(int(((capc > 0) & (top == 0)).sum()), 0)                             # the cap only over grains
+        self.assertEqual(self.e["grain_series"]["cap"], "left out")
+
+    def test_verify_passes(self):
+        from hamrvis.verify import check
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(self.out), 0)
+
+    def test_snapshots_left_elsewhere(self):
+        # only the .meta files copied (the data stayed on the cluster): no atom views, a note, the rest as usual
+        d = os.path.join(self.tmp, "nodata", "write")
+        shutil.copytree(self.src, d, ignore=shutil.ignore_patterns("*.data"))
+        self.assertTrue(vp.atom_data_missing(d))
+        out = os.path.join(self.tmp, "nodata-b")
+        reduce.reduce([os.path.dirname(d)], out, workers=1)
+        e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
+        self.assertNotIn("snapshots", e)
+        self.assertTrue(any("not the data files" in n for n in e["notes"]))
+        self.assertEqual(e["grain_series"]["cap"], "included")   # no atoms to weigh the materials: the cap stays in
+        self.assertEqual((e["head_check"]["positions"]["bad"], e["cap_types"]), (0, [2]))
+        from hamrvis.verify import check
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(out), 0)
+
+
 class EmptyGrains(unittest.TestCase):
     """A grain with no magnetic atoms: VAMPIRE writes 0 for it in grain.txt, which must not read as a melted grain."""
 
@@ -1034,15 +1186,32 @@ class Scale(unittest.TestCase):
         got = below.any(0)
         np.testing.assert_array_equal(m_dec[got], m[want_dec, np.arange(40), 3][got])
 
-    def test_outlines_match_the_plain_search(self):
-        coords = np.array(vp.read_grain_coordinates(RUN))
-        shapes = vp.read_grain_shapes(RUN)
-        res = vp.grain_outlines(coords, shapes)
-        cen = np.array([s.mean(axis=0) for s in shapes])
+    def test_outlines_hold_their_grains_atoms(self):
+        # VAMPIRE's Voronoi cells in grain order: every atom of a grain lies in its outline (or a periodic image of it),
+        # wrapped edge grains included, and a continuous layer's extra grain gets none
+        for d in (RUN, os.path.join(SCEN, "capped", "write")):
+            coords, shapes = np.array(vp.read_grain_coordinates(d)), vp.read_grain_shapes(d)
+            res = vp.grain_outlines(coords, shapes, continuous=d != RUN)
+            t, xyz, g = read_coords(os.path.join(d, "atoms-coords.data"))
+            L = vp.Input(d).system_size()[:2]
+            for k, o in enumerate(res):
+                if o is None:
+                    self.assertEqual((d, k), (os.path.join(SCEN, "capped", "write"), len(shapes)))   # the cap's grain
+                    continue
+                for x, y in xyz[g == k][::7, :2] / 10:
+                    self.assertTrue(any(vp._contains(o, x + i * L[0], y + j * L[1]) for i in (-1, 0, 1) for j in (-1, 0, 1)), (d, k, x, y))
+
+    def test_outlines_after_a_cut(self):
+        # a cut removed a cell: grains are matched to cells by their centres, each cell to one grain at most
+        coords, shapes = np.array(vp.read_grain_coordinates(RUN)), vp.read_grain_shapes(RUN)
+        cut = shapes[:3] + shapes[4:]
+        res = vp.grain_outlines(coords, cut)
+        used = [id(o) for o in res if o is not None]
+        self.assertEqual(len(used), len(set(used)))
         for (x, y), o in zip(coords[:, 1:3], res):
-            inside = [s for s in shapes if vp._contains(s, x, y)]
-            want = inside[0] if len(inside) == 1 else shapes[int(np.argmin(np.hypot(*(cen - (x, y)).T)))]
-            np.testing.assert_array_equal(o, want)
+            inside = [s for s in cut if vp._contains(s, x, y)]
+            if len(inside) == 1 and o is not None:
+                self.assertIs(o, inside[0])
 
     def test_worker_count_follows_the_memory_budget(self):
         self.assertEqual(reduce.worker_count(100, 1e9, 3, 1e9)[0], 3)              # -j wins

@@ -48,6 +48,7 @@ const STRIDE = 2;
         if (d.model) states.push({ view: "atoms", colour: "peak", f: lastF });
         states.push({ view: "atoms", colour: "minm", f: lastF });
         if (e.snapshots.volume) states.push({ view: "layer", colour: "mz", f: lastF, layer: Math.floor(d.grid.nz / 2) });
+        if (e.snapshots.cap) states.push({ view: "cap", colour: "mz", f: lastF }, { view: "cap", colour: "mz", f: midF });
       }
       for (const st of states) {
         S.view = st.view; S.colour = st.colour; S.layer = st.layer || 0; S.f = S.fa = st.f;

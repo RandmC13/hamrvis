@@ -53,11 +53,14 @@ const kv = rows => `<dl class="facts">${rows.filter(Boolean).map(([k, v]) => `<d
 // the start of the write run; lengths nm.
 function Model(p) {
   const w = p.written ?? p.bits_per_track;                         // bits VAMPIRE's loop writes per track
-  const trackY = t => p.TW * (Math.floor(t * w / Math.max(p.bits_per_track, 1)) + 0.5) + p.pad;
+  // hamr:track-order: the track (by position) written in each time slot; slotOf(track) is when it is written
+  const order = p.track_order || Array.from({ length: p.n_tracks }, (_, t) => t), slotOf = t => order.indexOf(t);
+  const last = Math.max(p.n_tracks - 1, 0);
+  const trackY = s => p.TW * (order[Math.min(Math.floor(s * w / Math.max(p.bits_per_track, 1)), last)] + 0.5) + p.pad;
   const head = step => {
     const k = step - p.eq, on = k >= 1 && k <= p.laser_steps, kk = Math.max(k, 1);
-    const track = Math.floor((kk - 1) / p.nt), j = (kk - 1) % p.nt + 1;
-    return { x: -p.BL / 2 - p.NPS + (j + 1) * p.step_nm, y: trackY(track), on, track, j };
+    const slot = Math.min(Math.floor((kk - 1) / p.nt), last), j = (kk - 1) % p.nt + 1;
+    return { x: -p.BL / 2 - p.NPS + (j + 1) * p.step_nm, y: trackY(slot), on, track: order[slot], j };
   };
   const field = step => {                                         // signed B_applied (T)
     const h = head(step); if (!h.on) return 0;
@@ -85,8 +88,8 @@ function Model(p) {
     }
     return p.Tmin + (p.Tmax - p.Tmin) * best;
   };
-  const passStep = (x, track) => p.eq + track * p.nt + Math.round((x + p.BL / 2 + p.NPS) / p.step_nm) - 1;
-  return { p, head, field, T, inBox, bit, peakT, passStep };
+  const passStep = (x, track) => p.eq + slotOf(track) * p.nt + Math.round((x + p.BL / 2 + p.NPS) / p.step_nm) - 1;
+  return { p, head, field, T, inBox, bit, peakT, passStep, slotOf };
 }
 
 // ------------------------------------------------------------------------------------------------ write scoring
@@ -173,7 +176,8 @@ async function loadStage(st) {
     d.grid = e.snapshots.grid;
     d.topCount = new Uint8Array(await getBuf(`${st}/top_count.u8`));
     d.minm = new Uint8Array(await getBuf(`${st}/min_m.u8`));
-    d.top = new Map(); d.vol = new Map();
+    d.top = new Map(); d.vol = new Map(); d.cap = new Map();
+    if (e.snapshots.cap) d.capCount = new Uint8Array(await getBuf(`${st}/cap_count.u8`));   // the cap atoms' own columns
   }
   if (e.dipole) d.B = new Float32Array(await getBuf(`${st}/dipole.f32`));
   if (e.hamr) d.model = Model(e.hamr);
@@ -473,6 +477,7 @@ function drawFilm(ctx, w, h) {
     if (img) putFilm(ctx, img, w);
     const s = nearestSnap(d, d.steps[S.f]);
     if (s) note = snapLabel(d, s);
+    if (e.cap) note = [note, view === "cap" ? "cap atoms only" : view === "atoms" ? "grain atoms only (the cap has its own view)" : ""].filter(Boolean).join("; ");
   }
   // overlays below are in film coordinates: x * sx, h - y * sy
   world();
@@ -631,10 +636,11 @@ function smoothed(key, val, nx, ny, k) {
 // pixel images (atom columns or one layer) at data resolution
 function pixelImage(d, view, V, w, h) {
   const G = d.grid, vc = LUT.void;
+  const count = view === "cap" ? d.capCount : d.topCount;
   if (S.colour === "peak" && d.model) {
     const p = d.model.p;
     const gg = aGeo(d, G.pitch_nm), cx = pixC(d, G.pitch_nm);
-    return filmImage(V, G.nx, G.ny, i => d.topCount[i] ? rgbOf(LUT.s, idxSeq((d.model.peakT(cx(i % G.nx), cx(Math.floor(i / G.nx))) - p.Tmin) / (p.Tmax - p.Tmin))) : vc, w, h, false, gg);
+    return filmImage(V, G.nx, G.ny, i => count[i] ? rgbOf(LUT.s, idxSeq((d.model.peakT(cx(i % G.nx), cx(Math.floor(i / G.nx))) - p.Tmin) / (p.Tmax - p.Tmin))) : vc, w, h, false, gg);
   }
   if (S.colour === "minm") return filmImage(V, G.nx, G.ny, i => d.topCount[i] ? rgbOf(LUT.s, idxSeq(1 - d.minm[i] / 255)) : vc, w, h, false, aGeo(d, G.pitch_nm));
   const s = nearestSnap(d, d.steps[S.f]);
@@ -646,9 +652,9 @@ function pixelImage(d, view, V, w, h) {
     return rgbOf(LUT.m, idxDiv(v));
   };
   const k = S.smooth, sm = (key, val, nx, ny) => { if (k < 2) return val; const o = smoothed(`${d.st}|${key}|${k}`, val, nx, ny, k); return i => o[i]; };
-  if (view === "atoms") {
-    const a = snapArray(d, "top", s.index); if (!a) return null;
-    const val = sm(`top|${s.index}`, i => snapVal(a, 2 * G.nx * G.ny + i), G.nx, G.ny);
+  if (view === "atoms" || view === "cap") {
+    const kind = view === "cap" ? "cap" : "top", a = snapArray(d, kind, s.index); if (!a) return null;
+    const val = sm(`${kind}|${s.index}`, i => snapVal(a, 2 * G.nx * G.ny + i), G.nx, G.ny);
     return filmImage(V, G.nx, G.ny, i => col(val(i), i), w, h, false, aGeo(d, G.pitch_nm));
   }
   const a = snapArray(d, "vol", s.index); if (!a) return null;
@@ -669,12 +675,14 @@ function filmTip(x, y) {
   if (d.snaps && S.view !== "grains") {
     const G = d.grid, gg = aGeo(d, G.pitch_nm), ix = pixOf(gg, x), iy = pixOf(gg, y);
     const s = nearestSnap(d, d.steps[S.f]);
-    let a = s && snapArray(d, "top", s.index);
-    if (a) d.tipTop = a; else a = d.tipTop;   // while the next snapshot loads (playback), keep the one shown, as the film does
+    const capView = S.view === "cap", kind = capView ? "cap" : "top", tipKey = capView ? "tipCap" : "tipTop";
+    let a = s && snapArray(d, kind, s.index);
+    if (a) d[tipKey] = a; else a = d[tipKey];   // while the next snapshot loads (playback), keep the one shown, as the film does
     if (a && ix >= 0 && ix < G.nx && iy >= 0 && iy < G.ny) {
-      const v = snapVal(a, 2 * G.nx * G.ny + iy * G.nx + ix);
-      rows.push([mk("column m<sub>z</sub>", "r"), v !== v ? "–" : fmt(v, 2)], [mk("atoms in column", "r"), d.topCount[iy * G.nx + ix]],
-                [mk("lowest column |m|", "r"), fmt(d.minm[iy * G.nx + ix] / 255, 2)]);
+      const v = snapVal(a, 2 * G.nx * G.ny + iy * G.nx + ix), i = iy * G.nx + ix;
+      if (capView) rows.push([mk("cap column m<sub>z</sub>", "r"), v !== v ? "–" : fmt(v, 2)], [mk("cap atoms in column", "r"), d.capCount[i]]);
+      else rows.push([mk("column m<sub>z</sub>", "r"), v !== v ? "–" : fmt(v, 2)], [mk(d.capCount ? "grain atoms in column" : "atoms in column", "r"), d.topCount[i]],
+                     [mk("lowest column |m|", "r"), fmt(d.minm[i] / 255, 2)]);
     }
   }
   if (d.model) rows.push([mk("laser T now", "c"), `${fmt(d.model.T(x, y, d.steps[S.f]), 0)} K`], [mk("peak laser T", "c"), `${fmt(d.model.peakT(x, y), 0)} K`]);
@@ -685,6 +693,7 @@ function filmTip(x, y) {
   }
   if (g >= 0) {
     rows.push(["grain", e.grains.id[g]]);
+    if (e.grains.cap_atoms) rows.push(["cap atoms over it", e.grains.cap_atoms[g]]);
     if (d.g) rows.push([mk("m<sub>z</sub>", "r"), fmt(gmz(d, S.f, g), 3)], [mk("|m|", "r"), fmt(gml(d, S.f, g), 3)]);
     if (d.an) rows.push([mk("outcome", "i"), outcome(d.an[g])]);
   }
@@ -713,7 +722,18 @@ function xzLane() {
         return v !== v ? LUT.void : rgbOf(LUT.m, idxDiv(v)); }, aGeo(d, lp(G)), { p: 1, o: 0 }, 0, G.nz, w, h);
       putImage(ctx, img, w, 0, h);
       this._last = { img, s, st: d.st };
-      setNote("xz", [`y ${fmt(S.ysec)} nm`, `atom layers z ${fmt(G.z0_nm || 0, 2)}–${fmt((G.z0_nm || 0) + (G.nz - 1) * G.pitch_z_nm, 2)} nm, ×${+(h / (G.nz * G.pitch_z_nm) / (w / span())).toFixed(1)}`, snapLabel(d, s)]);
+      const cap = d.e.cap && d.e.cap.layers;
+      if (cap) {   // the cap layers above the dashed line, layer 0 at the bottom
+        const yc = h * (1 - cap[0] / G.nz);
+        ctx.setLineDash([5, 4]); ctx.strokeStyle = css("--ink"); ctx.globalAlpha = .8; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(0, yc); ctx.lineTo(w, yc); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+        ctx.font = `600 11px ${css("--font")}`; ctx.textAlign = "right"; ctx.lineJoin = "round";
+        for (const [txt, y] of [["cap", Math.max(11, yc - 4)], ["grains", Math.min(h - 3, yc + 12)]]) {
+          ctx.strokeStyle = css("--lane"); ctx.lineWidth = 3; ctx.strokeText(txt, w - 6, y); ctx.fillStyle = css("--ink"); ctx.fillText(txt, w - 6, y);
+        }
+        ctx.lineJoin = "miter";
+      }
+      setNote("xz", [`y ${fmt(S.ysec)} nm`, cap && "cap above the dashed line", `atom layers z ${fmt(G.z0_nm || 0, 2)}–${fmt((G.z0_nm || 0) + (G.nz - 1) * G.pitch_z_nm, 2)} nm, ×${+(h / (G.nz * G.pitch_z_nm) / (w / span())).toFixed(1)}`, snapLabel(d, s)]);
     },
     hover(x, y, ev, h) { const G = cur().grid; return kv([["x", `${fmt(x)} nm`], ["z", `${fmt((G.z0_nm || 0) + ((1 - y / h) * G.nz - .5) * G.pitch_z_nm)} nm`]]); },
     yMode: "px",
@@ -1009,7 +1029,7 @@ function drawScrub() {
   if (d.model) {
     const p = d.model.p;
     for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {
-      const s0 = p.eq + t * p.nt + p.ne + b * p.nb + 1, x0 = tx(frameAt(d, s0)), x1 = tx(frameAt(d, s0 + p.nb - 1));
+      const s0 = p.eq + d.model.slotOf(t) * p.nt + p.ne + b * p.nb + 1, x0 = tx(frameAt(d, s0)), x1 = tx(frameAt(d, s0 + p.nb - 1));
       ctx.fillStyle = rgb(LUT.m, idxDiv(Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz) * .3)); ctx.fillRect(x0, 0, x1 - x0, h);
     }
   }
@@ -1110,7 +1130,7 @@ function drawSt() {
   if (d.model) {
     const p = d.model.p;
     for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {   // bit windows along the top
-      const s0 = p.eq + t * p.nt + p.ne + b * p.nb, want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz);
+      const s0 = p.eq + d.model.slotOf(t) * p.nt + p.ne + b * p.nb, want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz);
       ctx.fillStyle = css(want > 0 ? "--up" : want < 0 ? "--down" : "--rule"); ctx.fillRect(tx(s0) + .5, 4, tx(s0 + p.nb) - tx(s0) - 1, 6);
     }
     ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.1; ctx.setLineDash([4, 3]); ctx.beginPath();   // laser over each grain
@@ -1384,6 +1404,14 @@ function drawDetails() {
   if (e.segments && e.segments.length > 1) run.splice(1, 0, ["continued in", e.segments.slice(1).join(", ")]);
   if (older(S.M.hamrvis_version) && S.M.runs.some(r => r.analysis)) run.push(["warning", `reduced before the current analysis model (hamrvis ${ANALYSIS_MODEL}): reduce again for current write analysis numbers`]);
   if (e.hamr) run.push(["bits", bitsText(e.hamr)]);
+  if (e.hamr && e.hamr.track_order) run.push(["track order", `written in the order ${e.hamr.track_order.map(t => t + 1).join(", ")} (hamr:track-order; tracks numbered from y = 0)`]);
+  if (e.cap) {
+    const gs = e.grain_series && e.grain_series.cap, only = (e.grains.cap_atoms || []).map((n, g) => n && !e.grains.magnetic_atoms?.[g] ? e.grains.id[g] : null).filter(g => g != null);
+    run.push(["cap", [`${e.cap.materials.join(", ")}`, e.cap.z_nm && `z ${fmt(e.cap.z_nm[0], 2)}–${fmt(e.cap.z_nm[1], 2)} nm`, e.cap.atoms != null && `${e.cap.atoms.toLocaleString()} magnetic atoms`,
+      "shown in the Cap view, the cap layers of One layer and above the dashed line of the x–z section; left out of Grains and Atom columns"].filter(Boolean).join(" · ")]);
+    if (gs) run.push(["grain magnetisation", gs === "left out" ? "the grains alone, without the cap atoms over them (from grain:material-magnetisation)" : "VAMPIRE's grain:magnetisation, which includes the cap atoms over each grain"]);
+    if (only.length) run.push(["cap-only grain IDs", `${only.join(", ")}: cap atoms only (a continuous cap over the gaps, which VAMPIRE numbers as a grain); left out of the analysis`]);
+  }
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
   if (e.analysis) run.push(["freezing T", `${fmt(e.Tc, 0)} K (${tcKind(e)}${e.Tc_n != null ? `, from ${e.Tc_n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
   for (const n of e.notes || []) run.push(["note", n]);
@@ -1427,20 +1455,22 @@ function hideTip() { $("tip").hidden = true; _tip.html = ""; }
 function seek(f) { const d = cur(); S.f = Math.max(0, Math.min(d.nF - 1, f)); S.fa = S.f; redraw(); }
 function syncControls() {
   const d = cur();
-  for (const [id, v] of [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"]]) {
+  for (const [id, v] of [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"], ["v-cap", "cap"]]) {
     $(id).setAttribute("aria-pressed", S.view === v);
-    $(id).disabled = v === "grains" ? !d.nG && !!d.snaps : !(d.snaps && (v === "atoms" || d.e.snapshots.volume));
+    $(id).disabled = v === "grains" ? !d.nG && !!d.snaps : !(d.snaps && (v === "atoms" || v === "cap" || d.e.snapshots.volume));
   }
+  $("v-cap").hidden = !(d.snaps && d.e.snapshots.cap);
   const hasAn = !!(d.an || (refD(d) && refD(d).an));
   for (const [id, v] of [["c-mz", "mz"], ["c-agree", "agree"], ["c-peak", "peak"], ["c-minm", "minm"]]) {
     $(id).setAttribute("aria-pressed", S.colour === v);
     $(id).hidden = v === "agree" && !cellGeom(d);   // nothing written yet
-    $(id).disabled = (v === "peak" && !d.model) || (v === "minm" && !(d.g || d.snaps)) || (v === "agree" && !hasAn);
+    $(id).disabled = (v === "peak" && !d.model) || (v === "minm" && (!(d.g || d.snaps) || S.view === "cap")) || (v === "agree" && !hasAn);
   }
   $("layer-ctl").hidden = S.view !== "layer" || !d.snaps;
   $("smooth-ctl").hidden = S.view === "grains" || !d.snaps || (S.colour !== "mz" && S.colour !== "agree");
   $("smooth").value = S.smooth;
-  if (d.grid) { $("layer").max = d.grid.nz - 1; $("layer-out").textContent = `z ${fmt((S.layer + .5) * d.grid.pitch_z_nm, 2)} nm`; }
+  if (d.grid) { const cap = d.e.cap && d.e.cap.layers, inCap = cap && S.layer >= cap[0] && S.layer <= cap[1];
+    $("layer").max = d.grid.nz - 1; $("layer-out").textContent = `z ${fmt((S.layer + .5) * d.grid.pitch_z_nm, 2)} nm${inCap ? " · cap" : cap ? " · grains" : ""}`; }
   $("z-ctl").hidden = $("w-ctl").hidden = !d.e.dipole;
   if (d.e.dipole) { $("zsel").max = d.e.dipole.nz - 2; $("zsel").value = S.z; $("z-out").textContent = zText(S.z); $("w-out").textContent = `${S.rw} nm`; }
   $("st-all").checked = S.stAll;
@@ -1448,7 +1478,8 @@ function syncControls() {
   $("pol-ctl").hidden = $("cells-ctl").hidden || !S.cells || !d.g;
 }
 function bindControls() {
-  [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"]].forEach(([id, v]) => $(id).onclick = () => { S.view = v; syncControls(); redraw(); });
+  [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"], ["v-cap", "cap"]].forEach(([id, v]) => $(id).onclick = () => {
+    S.view = v; if (v === "cap" && S.colour === "minm") S.colour = "mz"; syncControls(); redraw(); });
   [["c-mz", "mz"], ["c-agree", "agree"], ["c-peak", "peak"], ["c-minm", "minm"]].forEach(([id, v]) => $(id).onclick = () => { S.colour = v; syncControls(); redraw(); });
   $("layer").oninput = ev => { S.layer = +ev.target.value; syncControls(); redraw(); };
   $("smooth").onchange = ev => { S.smooth = +ev.target.value; redraw(); };
@@ -1523,7 +1554,7 @@ function tick(ts) {
 function prefetch(d) {
   if (!d.snaps) return;
   const kinds = [];
-  if (S.view !== "grains") kinds.push("top");   // the layer view's tooltip reads the columns too
+  if (S.view !== "grains") kinds.push(S.view === "cap" ? "cap" : "top");   // the layer view's tooltip reads the columns too
   if (S.view === "layer" || (d.e.snapshots.volume && LANES.some(L => L.id === "xz"))) kinds.push("vol");
   const step = d.steps[S.f];
   for (const s of d.snaps.filter(s => s.step > step).slice(0, 2)) for (const k of kinds) snapArray(d, k, s.index);
@@ -1557,13 +1588,23 @@ async function setStage(st) {
   S.f = S.fa = e.hamr ? 0 : d.nF - 1;
   const C = cellGeom(d);
   S.ysec = C ? C.p.TW * .5 + C.p.pad : e.size_nm[1] / 2;
-  if (e.dipole) S.z = Math.min(e.dipole.nz - 2, Math.round(e.size_nm[2] * .55 / cellNm(e.dipole, 2)));
+  if (e.dipole) S.z = sensorLayer(d);
   if (S.view !== "grains" && !d.snaps) S.view = "grains";
+  if (S.view === "cap" && !d.e.snapshots.cap) S.view = "atoms";
   if (S.view === "grains" && !d.nG && d.snaps) S.view = "atoms";      // no grains (continuous film): atom views only
   if ((S.colour === "peak" && !d.model) || (S.colour === "agree" && !C)) S.colour = "mz";
   document.querySelectorAll("#chain button").forEach(b => b.setAttribute("aria-pressed", b.dataset.stage === st));
   try { history.replaceState(null, "", "#" + st); } catch (err) { /* sandboxed */ }
   buildLanes(); syncControls(); drawAnalysis(); drawDetails(); redraw();
+}
+// starting sensor height: with the field computed in probe cells only (dipole:field-cells = probe) some layers hold no
+// field, so the layer with the most cells holding one; otherwise 55 % of the film height
+function sensorLayer(d) {
+  const P = d.e.dipole, n = P.nx * P.ny, nz = P.nz - 1, filled = new Array(nz).fill(0);
+  for (let z = 0; z < nz; z++) for (let i = 0; i < n; i++)
+    if (d.B[z * n + i] || d.B[(P.nz + z) * n + i] || d.B[(2 * P.nz + z) * n + i]) filled[z]++;
+  if (filled.some(c => c === 0)) return filled.indexOf(Math.max(...filled));
+  return Math.min(P.nz - 2, Math.round(d.e.size_nm[2] * .55 / cellNm(P, 2)));
 }
 // one tab per run, in run order; the line under the title says what the run is
 function runSub(e) {

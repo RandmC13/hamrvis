@@ -73,6 +73,11 @@ atom picture. Snapshots dominate the disk use: one binary snapshot of an 8.7M-at
 choice costs. Keep `hamr:active-window` snapshots as they are: hamrvis reads them (see
 [Runs it adapts to](#runs-it-adapts-to)).
 
+**A cap over the grains.** Magnetic materials above the lowest magnetic layer (a cap, per grain or continuous) are
+shown apart from the grains (see [Runs it adapts to](#runs-it-adapts-to)). Add `grain:material-magnetisation` after `grain:magnetisation` so that the
+grain views and the write analysis use the grains alone: VAMPIRE's `grain:magnetisation` includes the cap atoms over
+each grain, which keep their order while the grain melts.
+
 **Chained runs.** Run each stage (relax, write, read, anneal, ...) in its own folder and chain them with checkpoints as
 usual; hamrvis orders them by the time each started. Keep the same output keywords in jobs that continue one run.
 
@@ -247,11 +252,11 @@ Controls that do not apply to the run or its data are hidden or greyed out.
 
 | Control | Options | Notes |
 |---|---|---|
-| Film view | Grains · Atom columns · One layer | Grains: one colour per grain from `grain.txt`. Atom columns: the mean spin of each column of atoms through the film (about 40 atoms). One layer: one atomic layer, cells of 2 × 2 sites by default. Atom views show the nearest snapshot |
-| Layer | slider, `z <x> nm` | One-layer view only: which atomic layer |
+| Film view | Grains · Atom columns · One layer · Cap | Grains: one colour per grain from `grain.txt`. Atom columns: the mean spin of each column of atoms through the film (about 40 atoms). One layer: one atomic layer, cells of 2 × 2 sites by default. Cap (runs with a continuous layer): the mean spin of each column of cap atoms; Grains and Atom columns then hold the grain atoms only. Atom views show the nearest snapshot |
+| Layer | slider, `z <x> nm` | One-layer view only: which atomic layer; with a cap, `· cap` or `· grains` says which part it is |
 | Smooth | off · 2 × 2 · 4 × 4 · 8 × 8 | Atom views coloured by m_z or m_z vs intended. Averages neighbouring pixels on screen (empty pixels stay empty; the data and the tooltip are unchanged). A column averages only ~40 atoms, so a melted region looks speckled rather than white without it |
 | Colour by | m_z · m_z vs intended · Peak T · Lowest \|m\| | m_z: blue (down) to red (up). m_z vs intended: green where it matches the bit written there, ochre where not, grey for grains never melted (writes only). Peak T: the highest laser temperature each point reaches in the run (head model needed). Lowest \|m\|: the lowest magnetisation length each grain or column reaches in the run, which shows where the film melted |
-| Sensor z, Reader width | sliders; width 1–40 nm (default 10) | Read-back runs: the height of the stray-field map and the width of the band the read-back waveform averages |
+| Sensor z, Reader width | sliders; width 1–40 nm (default 10) | Read-back runs: the height of the stray-field map (it opens at the layer holding the field when only probe cells were computed, else at 55 % of the film height) and the width of the band the read-back waveform averages |
 | Bit cells | checkbox | Writes: every bit's region on every track, shifted upstream by the freeze lag, and the band hotter than the freezing temperature (the part of the track that can be written) |
 | Bit polarity | checkbox (after Bit cells) | Outlines each cell's part inside that band in the colour of its mean m_z (atom-weighted over the grain pieces it holds; grey if \|m_z\| < 0.05) and marks ✓ / ✗ against the bit where the cell is wide enough; field-free `0` bits get no mark |
 
@@ -350,7 +355,9 @@ again.
 ### Run details
 
 The source folders, when and with which hamrvis it was reduced, the viewer version, the jobs a run was continued in,
-bits written and reported, snapshots (and any left out as unreadable), the freezing temperature and lag with their
+bits written and reported, the track order (`hamr:track-order`), the cap (its materials, height, atoms,
+whether the grain magnetisation includes it, and any grain ID that holds cap atoms only), snapshots (and any
+left out as unreadable), the freezing temperature and lag with their
 source, and every note the reduce made (see [Messages](#messages-and-troubleshooting)). Under *Checks made when
 reducing*: the head model against VAMPIRE's head positions and `B_applied` column, the stored column values against the
 exact means, the snapshots' grain averages against `grain.txt`, how the grain outlines were drawn, and the result of
@@ -416,7 +423,15 @@ Relax → write → read is one workflow among many. These were tested end to en
 
 Nothing is tied to one run. The reducer reads everything from the run's own files:
 - tracks, bits per track and the bit sequence follow VAMPIRE's rules (`hamr:number-of-bits`, `track-size`,
-  `track-padding`, single-tone or user-defined sequences, field-free `0` bits);
+  `track-padding`, single-tone or user-defined sequences, field-free `0` bits), and the tracks are written in the order
+  of `hamr:track-order`; the extra snapshots of `hamr:save-track-states` are read like the others;
+- a cap: the magnetic materials above the lowest magnetic layer (by their `minimum-height` / `maximum-height`), whether
+  made per grain or continuous across the film. Its atoms are left out of the grain map, the grain outlines, centres
+  and atom counts and the atom columns, and get their own columns (the Cap view); the layer views and the x–z section
+  keep them, marked as cap. A continuous cap's atoms over the gaps get a grain ID of their own from VAMPIRE, which
+  hamrvis lists as no grain ("no magnetic atoms") and leaves out of the analysis. With
+  `grain:material-magnetisation` the grain series is the grains alone, the moment-weighted sum of their non-cap
+  materials; without it, VAMPIRE's grain magnetisation with the cap atoms, and a note says so;
 - the head field follows `sim:min/maximum-applied-field-strength`, rise/fall times and the field direction;
 - `grain.txt` columns follow the input's `grain:` keywords in order (`time-steps` or `real-time` etc.); a `grain.txt`
   hamrvis cannot read (no `grain:magnetisation`, or an unknown keyword before it) leaves out the grain views with a
@@ -497,8 +512,10 @@ warnings are printed in the log and the run goes on; notes are stored in the bun
 | `material file ... not in <dir>` / `defines no material[n] keys`, note `every material counted as magnetic` | Copy the material file into the run folder, or non-magnetic atoms count in the atom views |
 | `snapshot N skipped: ...` | A truncated or damaged snapshot (a copy caught mid-transfer?) is left out; listed under Run details |
 | `grain.txt not used, so no grain magnetisation views: ...` | The reason follows (no `grain:magnetisation`, an unknown keyword before it, columns that do not match the grains, a damaged row) |
+| `the folder holds atoms-coords.meta but not the data files it lists` | The snapshots stayed where the run was made: no atom views. Copy `atoms-coords*.data` and `spins-*.data` next to their `.meta` files, or reduce on the cluster |
 | `the coordinate files hold no grain IDs (older text format)` | Grain shapes stay VAMPIRE's approximate Voronoi outlines |
 | note `no grain-coordinates.txt` | Not a granular system: atom views only |
+| note `the grain magnetisation of grain.txt includes the atoms of the continuous layer (cap) ...` | Add `grain:material-magnetisation` (and keep the coordinate files) to see the grains alone; the snapshots' grain averages are then not compared with `grain.txt` |
 | note `grain.txt has no time column: frame times assumed from grain:output-rate` | Add `grain:real-time` for exact times |
 | `head model differs from VAMPIRE's record: ...` | hamrvis's head model does not match VAMPIRE's head positions or `B_applied`: report it, with the run's input |
 | note `bits written per track (w of n) taken from VAMPIRE's bit loop, as the log has no whole track` | The log stopped before a track ended; the count follows VAMPIRE's code |

@@ -205,20 +205,35 @@ def _contains(poly, x, y):
     return bool(np.count_nonzero(cross) % 2)
 
 
-def grain_outlines(coords, shapes):
-    """One outline per grain. grain_shapes.txt lists every Voronoi cell made before a geometry cut, so its order is
-    not the grain order once cells lose all their atoms: each grain takes the cell containing its centre (or the
-    nearest cell centre). Periodic grains whose centre lies outside every cell also fall back to the nearest."""
+def grain_outlines(coords, shapes, continuous=False):
+    """One outline per grain, or None. grain_shapes.txt lists every Voronoi cell made before a geometry cut, in grain
+    order, so with as many cells as grains (or one fewer when a material is continuous: VAMPIRE then adds a grain for
+    the layer's atoms over the gaps) grain g takes cell g. Once a cut removes cells the order is lost: each grain takes the cell containing its centre (or
+    the nearest cell centre, for periodic grains whose centre lies outside every cell). A cell goes to one grain only,
+    grains with their centre inside it first, then the nearest: a grain VAMPIRE adds for a continuous layer (atoms over
+    the gaps, centred anywhere) has no cell of its own and gets None instead of covering a real grain."""
     if not shapes:
         return [None] * len(coords)
+    ids = coords[:, 0].astype(int).tolist()
+    if len(shapes) in (len(ids), len(ids) - bool(continuous)) and ids == list(range(len(ids))):
+        # no cell lost: the cells are in grain order (src/grains); one grain more is VAMPIRE's continuous-layer grain
+        return [shapes[g] if g < len(shapes) else None for g in ids]
     cen = np.array([s.mean(axis=0) for s in shapes])
     lo, hi = np.array([s.min(axis=0) for s in shapes]), np.array([s.max(axis=0) for s in shapes])
-    res = []
+    pick = []
     for x, y in coords[:, 1:3]:
         # only cells whose bounding box holds the point can contain it
         near = np.nonzero((lo[:, 0] <= x) & (x <= hi[:, 0]) & (lo[:, 1] <= y) & (y <= hi[:, 1]))[0]
-        inside = [shapes[i] for i in near if _contains(shapes[i], x, y)]
-        res.append(inside[0] if len(inside) == 1 else shapes[int(np.argmin(np.hypot(*(cen - (x, y)).T)))])
+        inside = [i for i in near if _contains(shapes[i], x, y)]
+        d = np.hypot(*(cen - (x, y)).T)
+        c = inside[0] if len(inside) == 1 else int(np.argmin(d))
+        pick.append((len(inside) != 1, float(d[c]), c))
+    res, taken = [None] * len(coords), set()
+    for g in sorted(range(len(coords)), key=lambda g: pick[g][:2]):
+        c = pick[g][2]
+        if c not in taken:
+            taken.add(c)
+            res[g] = shapes[c]
     return res
 
 
@@ -228,7 +243,7 @@ _GRAIN_LEAD = {"time-steps": ["step"], "real-time": ["time"], "temperature": ["t
                "applied-field-strength": ["field"], "applied-field-unit-vector": ["field_ux", "field_uy", "field_uz"]}
 
 
-def grain_columns(run_dir, n_grains):
+def grain_columns(run_dir, n_grains, need=0):
     """(names of the single columns before the magnetisation block, columns needed) of grain.txt, checked against its
     first row; ValueError if grain.txt holds no usable grain magnetisation. The columns follow the input's grain:*
     keywords in order: single columns (step, time, temperature, field) and then blocks per grain, of which
@@ -245,7 +260,7 @@ def grain_columns(run_dir, n_grains):
                              f"known to hamrvis (add it to _GRAIN_LEAD in hamrvis/vampire.py)")
     else:
         raise ValueError("the input has no grain:magnetisation, so grain.txt holds no grain magnetisation")
-    need = len(names) + 4 * n_grains
+    need = max(need, len(names) + 4 * n_grains)
     with open(os.path.join(run_dir, "grain.txt"), errors="replace") as f:
         first = next((l for l in f if l.strip() and not l.startswith("#")), "")
     if len(first.split()) < need:
@@ -254,11 +269,28 @@ def grain_columns(run_dir, n_grains):
     return names, need
 
 
-def grain_rows(run_dir, n_grains):
+def material_block(run_dir, n_grains, n_materials):
+    """First column of grain.txt's grain:material-magnetisation block (per grain, per material: mx, my, mz direction,
+    |m|, each normalised by the moment of its own atoms), or None without one or after a keyword of unknown width."""
+    width = dict(magnetisation=4 * n_grains, **{"mean-magnetisation-length": n_grains})
+    col = 0
+    for k in (k.split(":", 1)[1] for k in Input(run_dir).keys if k.startswith("grain:")):
+        if k == "material-magnetisation":
+            return col
+        if k in _GRAIN_LEAD:
+            col += len(_GRAIN_LEAD[k])
+        elif k in width:
+            col += width[k]
+        elif k != "output-rate":
+            return None
+    return None
+
+
+def grain_rows(run_dir, n_grains, need=0):
     """(names of the columns before the magnetisation block, iterator of float64 rows of grain.txt, each cut to the
-    columns needed), one row in memory at a time: grain.txt can be tens of GB. A short or damaged last row (a job
-    stopped while writing it) is left out; one anywhere else raises ValueError."""
-    names, need = grain_columns(run_dir, n_grains)
+    columns needed, at least need), one row in memory at a time: grain.txt can be tens of GB. A short or damaged
+    last row (a job stopped while writing it) is left out; one anywhere else raises ValueError."""
+    names, need = grain_columns(run_dir, n_grains, need)
     path = os.path.join(run_dir, "grain.txt")
 
     def parse(lines):
@@ -317,12 +349,20 @@ def _is_binary(path):
 
 
 def coord_files(run_dir):
-    """Data files of the atom coordinates (in snapshot file order), or [] if the run wrote none."""
+    """Data files of the atom coordinates (in snapshot file order), or [] if the run wrote none or the folder holds only
+    their .meta file (see atom_data_missing)."""
     meta = os.path.join(run_dir, "atoms-coords.meta")
     if os.path.exists(meta):
-        return _meta_files(meta)[1]
+        files = _meta_files(meta)[1]
+        return files if all(os.path.exists(f) for f in files) else []
     old = os.path.join(run_dir, "atoms-coords.data")
     return [old] if os.path.exists(old) else []
+
+
+def atom_data_missing(run_dir):
+    """True when atoms-coords.meta is there but not the data files it lists (snapshots left on a cluster)."""
+    meta = os.path.join(run_dir, "atoms-coords.meta")
+    return os.path.exists(meta) and not coord_files(run_dir)
 
 
 CHUNK_ATOMS = 1 << 24      # atoms read at a time, so a single data file of any size fits in memory
@@ -528,6 +568,9 @@ class Hamr:
         n_bits = n("hamr:number-of-bits", 0, "int")
         try_tracks = int(round(n_bits / self.bits_per_track)) if self.bits_per_track else 0
         self.n_tracks = try_tracks if try_tracks < max_tracks else max_tracks
+        # hamr:track-order: the track (by position across the film) written in each time slot; VAMPIRE has checked it
+        order = [t - 1 for t in vampire_integers(inp.str("hamr:track-order", ""))]
+        self.order = order if sorted(order) == list(range(self.n_tracks)) else list(range(self.n_tracks))
         if inp.str("hamr:bit-sequence-type", "user-defined") == "single-tone-predefined" or not inp.has("hamr:bit-sequence"):
             seq = [-1 if i % 2 == 0 else 1 for i in range(n_bits)]
         else:
@@ -560,6 +603,8 @@ class Hamr:
                 "n_tracks", "laser_steps")
         p = {k: getattr(self, k) for k in keys}
         p["sequence"] = self.sequence
+        if self.order != sorted(self.order):
+            p["track_order"] = self.order
         return p
 
     def head(self, steps):
@@ -570,10 +615,12 @@ class Hamr:
         track, j = (kk - 1) // self.nt, (kk - 1) % self.nt + 1
         return -self.BL / 2 - self.NPS + (j + 1) * self.step_nm, self.track_y(track), on
 
-    def track_y(self, track):
-        """Head y (nm) on a track: VAMPIRE takes the track from bits written so far / bits_per_track (integer division),
-        so in runs that lost bits per track (see written) later tracks land on earlier ones."""
-        return self.TW * (track * self.written // max(self.bits_per_track, 1) + 0.5) + self.pad
+    def track_y(self, slot):
+        """Head y (nm) in a time slot (the slot-th track written): VAMPIRE takes the track from bits written so far /
+        bits_per_track (integer division), so in runs that lost bits per track (see written) later tracks land on
+        earlier ones; that count is the slot of hamr:track-order."""
+        done = np.minimum(np.asarray(slot) * self.written // max(self.bits_per_track, 1), self.n_tracks - 1)
+        return self.TW * (np.asarray(self.order)[done] + 0.5) + self.pad
 
     def temperature(self, x, y, steps):
         hx, hy, on = self.head(steps)
@@ -594,7 +641,8 @@ class Hamr:
         inbit = on & (j >= self.ne) & (b < self.bits_per_track)
         mag = np.minimum((i + 1) / self.rise, 1.0)
         mag = np.where(i >= self.nb - self.fall, (self.nb - 1 - i) / self.fall, mag) * self.Hpeak
-        track = (np.clip(k, 1, None) - 1) // self.nt
+        slot = np.minimum((np.clip(k, 1, None) - 1) // self.nt, self.n_tracks - 1)
+        track = np.asarray(self.order)[slot]
         seq = np.asarray(self.sequence[: self.n_tracks * self.bits_per_track] or [0])
         pol = seq[np.clip(track * self.bits_per_track + b, 0, len(seq) - 1)]
         return np.where(inbit, mag * pol, 0.0)

@@ -97,6 +97,9 @@ def check_run(bundle, e, res, every=1, log=None):
                 ref.value(keys, "sim:maximum-applied-field-strength", "field", 1), ref.value(keys, "hamr:track-size", "length", 0) / 10,
                 ref.value(keys, "hamr:NPS", "length", 0) / 10]
         compare(res, rid, "head parameters", np.array(got) / np.array(want), np.ones(len(got)), 1e-12, "(relative)")
+        if "hamr:track-order" in keys:
+            order = [int(t) - 1 for t in keys["hamr:track-order"][0].split(",")]
+            res.add(rid, "track order", len(order), 0, "exact", p.get("track_order", list(range(p["n_tracks"]))) == order)
 
     G = e["grains"]
     nG = len(G["id"])
@@ -109,7 +112,13 @@ def check_run(bundle, e, res, every=1, log=None):
     gs = e.get("grain_series")
     if gs and len(segs) == 1:
         say("  reading grain.txt")
-        want = ref.grain_magnetisation(src, nG)
+        if gs.get("cap") == "left out":     # the grains alone: grain:material-magnetisation without the cap materials
+            typ, _ = ref.coordinates(src)
+            mats = ref.magnetic_materials(src)
+            out = set(ref.cap_materials(src)) | ({int(t) for t in np.unique(typ)} - set(mats) if mats is not None else set())
+            want = ref.grain_magnetisation_alone(src, nG, typ, ref.grain_ids(src), out)
+        else:
+            want = ref.grain_magnetisation(src, nG)
         k = gs.get("every", 1)
         if k > 1:
             keep = list(range(0, len(want), k))
@@ -123,15 +132,20 @@ def check_run(bundle, e, res, every=1, log=None):
 
     # atoms: grid, counts, grain map, centres, snapshots
     sn = e.get("snapshots")
-    coords = os.path.exists(os.path.join(src, "atoms-coords.meta"))
+    meta = os.path.join(src, "atoms-coords.meta")
+    coords = os.path.exists(meta) and all(os.path.exists(f) for f in ref._data_files(meta))   # data files may be left elsewhere
     if coords and (sn or "grain_map" in e) and not e.get("grain_map", {}).get("from_run"):
         say("  reading the atom coordinates")
         typ, xyz = ref.coordinates(src)
         gid = ref.grain_ids(src)
         mats = ref.magnetic_materials(src)
         res.add(rid, "magnetic materials", 1, 0, "exact", e["magnetic_types"] == mats)
+        caps = ref.cap_materials(src)
+        res.add(rid, "cap materials", 1, 0, "exact", e.get("cap_types", []) == caps)
         mag = np.isin(typ, mats) if mats is not None else np.ones(len(typ), bool)
         xyz_m = xyz[mag]
+        # cap atoms: in the layer cells, but in columns of their own and in no grain
+        grain_at = ~np.isin(typ[mag], caps)
         xs = np.unique(np.round(xyz_m[:, 0], 3))
         dx = np.diff(xs)
         a = float(dx[dx > 2e-3].min())
@@ -157,11 +171,15 @@ def check_run(bundle, e, res, every=1, log=None):
         sites = (nx0, ny0)
         ix = np.rint(xyz_m[:, 0] / a).astype(np.int64) % nx0 // tf
         iy = np.rint(xyz_m[:, 1] / a).astype(np.int64) % ny0 // tf
-        col = iy * nx + ix
+        col_all = iy * nx + ix
+        col = col_all[grain_at]
         count = np.bincount(col, minlength=nx * ny)
         if sn:
             got = np.fromfile(os.path.join(d, "top_count.u8"), np.uint8)
             compare(res, rid, "atoms per column", got, np.minimum(count, 255), 0)
+            if caps:
+                got = np.fromfile(os.path.join(d, "cap_count.u8"), np.uint8)
+                compare(res, rid, "cap atoms per column", got, np.minimum(np.bincount(col_all[~grain_at], minlength=nx * ny), 255), 0)
             jx = np.rint(xyz_m[:, 0] / a).astype(np.int64) % nx0 // lf
             jy = np.rint(xyz_m[:, 1] / a).astype(np.int64) % ny0 // lf
             jz = np.clip(np.rint((xyz_m[:, 2] - z0) / pz).astype(np.int64), 0, nz - 1)
@@ -169,7 +187,7 @@ def check_run(bundle, e, res, every=1, log=None):
             got = np.fromfile(os.path.join(d, "vol_count.u8"), np.uint8)
             compare(res, rid, "atoms per layer cell", got, np.minimum(vcount, 255), 0)
         if gid is not None and listed is not None:
-            g_m = gid[mag]
+            g_m = gid[mag][grain_at]
             index = {int(g): i for i, g in enumerate(G["id"])}
             gi = np.array([index.get(int(g), -1) for g in np.unique(g_m)])[np.searchsorted(np.unique(g_m), g_m)]
             # grain map: most magnetic atoms of a listed grain in the column (atoms of unlisted ids count as none)
@@ -186,7 +204,7 @@ def check_run(bundle, e, res, every=1, log=None):
                     e["grain_map"]["mixed_columns"] == int(len(pair) - len(np.unique(c))))
             # centres: periodic mean of each grain's magnetic atoms; grains with none keep their listed centre
             cx = np.zeros(nG); cy = np.zeros(nG); n_at = np.zeros(nG, int)
-            th_x, th_y = 2 * np.pi * xyz_m[:, 0] / Lx, 2 * np.pi * xyz_m[:, 1] / Ly
+            th_x, th_y = 2 * np.pi * xyz_m[grain_at, 0] / Lx, 2 * np.pi * xyz_m[grain_at, 1] / Ly
             ok = gi >= 0
             for arr, vals in ((cx, np.cos(th_x)), (cy, np.cos(th_y))):
                 arr += np.bincount(gi[ok], vals[ok], minlength=nG)
@@ -220,25 +238,27 @@ def check_run(bundle, e, res, every=1, log=None):
             low = np.full(nx * ny, np.inf)
             want_snap = {f["index"] for f in frames} if every == 1 else check
             start = time.time()
-            atoms = (xyz_m, mag)
+            atoms = (xyz_m, mag, grain_at)
             for seg in dict.fromkeys(listed_snaps[f["index"]][0] for f in frames):
                 if seg != src and os.path.exists(os.path.join(seg, "atoms-coords.meta")):
                     # a job continued on another number of processes lists its atoms in another order: its own list
                     t2, x2 = ref.coordinates(seg)
                     m2 = np.isin(t2, mats) if mats is not None else np.ones(len(t2), bool)
-                    atoms = (x2[m2], m2)
-                xyz_m, mag = atoms
+                    atoms = (x2[m2], m2, ~np.isin(t2[m2], caps))
+                xyz_m, mag, grain_at = atoms
                 for idx, s in ref.spin_states(seg, want_snap):
                     if listed_snaps[idx][0] != seg or idx not in want_snap:
                         continue
                     s_m = s[mag]
-                    top = ref.column_means(xyz_m, s_m, a, nx, ny, tf, sites)
+                    top = ref.column_means(xyz_m[grain_at], s_m[grain_at], a, nx, ny, tf, sites)
+                    cap_top = ref.column_means(xyz_m[~grain_at], s_m[~grain_at], a, nx, ny, tf, sites) if caps else None
                     if every == 1:
                         with np.errstate(invalid="ignore"):
                             low = np.fmin(low, np.sqrt((top ** 2).sum(0)).ravel())
                     if idx not in check:
                         continue
-                    for kind, w in (("top", top), ("vol", ref.layer_means(xyz_m, s_m, a, pz, z0, nz, vx, vy, lf, sites) if sn["volume"] else None)):
+                    for kind, w in (("top", top), ("cap", cap_top),
+                                    ("vol", ref.layer_means(xyz_m, s_m, a, pz, z0, nz, vx, vy, lf, sites) if sn["volume"] else None)):
                         if w is None:
                             continue
                         q = np.frombuffer(gzip.open(os.path.join(d, kind, f"{idx:08d}.{tag}.gz")).read(), DTYPE[tag]).reshape(w.shape).astype(float)
@@ -249,13 +269,13 @@ def check_run(bundle, e, res, every=1, log=None):
                         diff = float(np.abs(q[~nan] - w[~nan]).max()) if (~nan).any() else 0.0
                         if not (np.isnan(q) == nan).all() or diff > tol + 1e-12:
                             bad.append((kind, idx, diff))
-                        if kind == "top":
+                        if kind in ("top", "cap"):
                             worst_t, n_t = max(worst_t, diff), n_t + int((~nan).sum())
                         else:
                             worst_v, n_v = max(worst_v, diff), n_v + int((~nan).sum())
                     say(f"  snapshot {idx} ({len(bad)} differing so far, {time.time() - start:.0f} s)")
-            res.add(rid, f"snapshot columns ({len(check)} snapshots)", n_t, worst_t, round(tol, 9), not any(b[0] == "top" for b in bad),
-                    f"differ: {[b[1] for b in bad if b[0] == 'top'][:5]}" if bad else "")
+            res.add(rid, f"snapshot columns{' and cap columns' if caps else ''} ({len(check)} snapshots)", n_t, worst_t, round(tol, 9),
+                    not any(b[0] in ("top", "cap") for b in bad), f"differ: {[b[1] for b in bad if b[0] in ('top', 'cap')][:5]}" if bad else "")
             if sn["volume"]:
                 res.add(rid, f"snapshot layers ({len(check)} snapshots)", n_v, worst_v, round(tol, 9), not any(b[0] == "vol" for b in bad),
                         f"differ: {[b[1] for b in bad if b[0] == 'vol'][:5]}" if bad else "")

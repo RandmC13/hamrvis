@@ -28,11 +28,13 @@ const { chromium } = require("playwright");
       for (const f of frames) {
         S.f = S.fa = f; S.hov = S.sel = -1; await draw();
         const fr = { f, clock: [...document.querySelectorAll("#clock span")].map(s => { const b = s.querySelector("b"), k = s.cloneNode(true); k.querySelector("b").remove(); return [strip(k.innerHTML), strip(b.innerHTML)]; }), tips: {} };
-        for (const view of ["grains", "atoms"]) {
-          if (view === "atoms" && !d.snaps) continue;
+        for (const view of ["grains", "atoms", "cap"]) {
+          if ((view === "atoms" || view === "cap") && !d.snaps) continue;
+          if (view === "cap" && !e.snapshots.cap) continue;
           if (view === "grains" && !d.nG) continue;
           S.view = view; S.cells = S.pol = false;
-          if (view === "atoms") { const s = T.nearestSnap(d, d.steps[S.f]); await until(() => (T.filmTip(...pts[0]), s && d.top.get(s.index))); }   // the frame's own snapshot, not the one shown before it
+          if (view !== "grains") { const s = T.nearestSnap(d, d.steps[S.f]), c = view === "cap" ? d.cap : d.top;
+            await until(() => (T.filmTip(...pts[0]), s && c.get(s.index))); }   // the frame's own snapshot, not the one shown before it
           fr.tips[view] = pts.map(([x, y]) => [x, y, rows(T.filmTip(x, y))]);
         }
         if (e.hamr && d.g && d.an) {   // bit cells and polarity on: the tooltip adds the bit's mean m_z

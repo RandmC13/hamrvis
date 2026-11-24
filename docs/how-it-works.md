@@ -206,10 +206,45 @@ magnetic, so it keeps its listed centre.
 A run that wrote no coordinate files (often a relax or a read) takes the grain map, centres and magnetic atom counts
 of the nearest run with the same system size and the same grain IDs, preferring earlier runs on a tie
 (`share_grain_map`); Run details then says the outlines are drawn from the atom positions of that run. Only if no
-such run exists does the viewer fall back to VAMPIRE's Voronoi polygons: each grain takes the polygon that contains its
-centre, or the polygon with the nearest centre (`vampire.grain_outlines`; `grain_shapes.txt` lists every cell made
-before a geometry cut, so its order is not the grain order). The film lane then says "approximate Voronoi outlines".
+such run exists does the viewer fall back to VAMPIRE's Voronoi polygons (`vampire.grain_outlines`). `grain_shapes.txt`
+lists every cell made before a geometry cut, in grain order: with as many cells as grains, or one fewer when a material
+is continuous (VAMPIRE's extra grain for that layer's atoms over the gaps, which gets no outline), grain g takes cell g.
+After a cut the order is lost, and each grain takes the cell that contains its listed centre, or the nearest one, one
+grain per cell. The film lane then says "approximate Voronoi outlines".
 *Large run*: relax and read share the write's map.
+
+### A cap over the grains
+
+A cap is every magnetic material that lies above the lowest magnetic layer: VAMPIRE assigns materials to atoms by
+height (`material[n]:minimum-height`, `maximum-height`, defaults 0 and 1), so the reducer takes the magnetic materials
+that start lowest, the top of their height range, and calls every magnetic material starting at or above it the cap.
+Nothing else about the cap is assumed. VAMPIRE gives an atom in a grain's column that grain's ID, so a cap made per grain
+(the usual case: the cap material within the grain height) carries the IDs of its grains, and the gaps hold no cap. A
+cap made with `material[n]:continuous` spans the film: its atoms over a grain carry the grain's ID, those over the gaps
+one more grain ID of their own (`src/grains/granular_film.cpp`). Non-magnetic materials (a sensor layer) are never a
+cap. If all magnetic materials share one height range there is no cap and nothing below applies.
+
+The reducer keeps cap atoms in the layer cells, so the One layer view and the x–z section show the cap where it is, but
+bins them into columns of their own (`cap/`, `cap_count.u8`) and into no grain. So the grain map, centres, magnetic atom
+counts, atom columns, lowest |m| and the snapshots' grain averages hold the grain atoms only. A grain ID holding only
+cap atoms (the continuous cap over the gaps) has no magnetic atoms and gets the category "no magnetic atoms".
+`cap_atoms` counts the cap atoms with each grain's ID.
+
+The grain series: `grain:magnetisation` includes the cap atoms over a grain. With `grain:material-magnetisation`
+(per grain and material: direction d and length l, each normalised by its own moment, `src/statistics`), the reducer
+forms the grains alone as VAMPIRE forms `grain:magnetisation`, with the moment of each (grain, material) pair as weight:
+
+```
+m_g = Σ_mat W_g,mat · l_g,mat · d_g,mat / Σ_mat W_g,mat,    W = atoms of the material in the grain × its moment, 0 for cap and non-magnetic materials
+```
+
+Without that block (or without coordinate files to count the atoms) the series stays `grain:magnetisation` with the cap,
+a note says so, and the snapshots' grain averages (grain atoms only) are not compared with it.
+
+*scenarios/capped-grains*: FePt grains in 4 layers, each with its own 2-layer cap and no cap over the gaps.
+*scenarios/capped*: the same film with a continuous cap, 4,432 FePt atoms and 2,720 cap atoms, 504 of them over the gaps
+(grain 16). The grains alone reach |m| lower than with their cap: in the cap check film of VAMPIRE's validation suite two
+grains drop to 0.043 and 0.025 alone, but only to 0.139 and 0.129 with the cap, which would read as never melted.
 
 ### How the viewer draws grains
 
@@ -347,9 +382,11 @@ bits_per_track = floor((Lx − 0.1 nm) / BL)
 max_tracks     = floor((Ly − 0.1 nm − 2 pad) / TW);  tracks = round(n_bits / bits_per_track) if fewer, else max_tracks
 nt             = bits_per_track · nb + 2 ne              steps per track
 laser on       for 1 ≤ k ≤ tracks · nt,  k = step − equilibration steps;  then 10 ps cool-down at Tmin
-track t        = (k − 1) // nt,   step in track j = (k − 1) % nt + 1
+slot s         = (k − 1) // nt,   step in track j = (k − 1) % nt + 1
+track t        = order[floor(s · w / bits_per_track)]      w = bits written per track; order = hamr:track-order − 1 (default 0, 1, ...)
 laser x        = −BL/2 − NPS + (j + 1) · step_nm
-laser y        = TW · (floor(t · w / bits_per_track) + 0.5) + pad        w = bits written per track
+laser y        = TW · (t + 0.5) + pad
+bit b of track t takes sequence[t · bits_per_track + b], whatever the slot it is written in
 sequence       single-tone: −1, +1, −1, ...;  user-defined: hamr:bit-sequence;  trimmed or padded with 0 (no field)
 ```
 

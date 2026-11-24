@@ -27,7 +27,7 @@ def export(bundle, out, grain_step=4, snap_step=1, volume=True, limit_mb=15.5, e
     for st, e in bundle_runs(man):
         sd = os.path.join(bundle, st)
         for name in ("output.f32", "output.f64", "top_count.u8", "vol_count.u8", "min_m.u8", "grain_map.i16", "dipole.f32",
-                     "dipole_atoms.u16"):
+                     "dipole_atoms.u16", "cap_count.u8"):
             p = os.path.join(sd, name)
             if os.path.exists(p) and (volume or name != "vol_count.u8"):
                 files[f"{st}/{name}"] = open(p, "rb").read()
@@ -49,7 +49,7 @@ def export(bundle, out, grain_step=4, snap_step=1, volume=True, limit_mb=15.5, e
             e["snapshots"]["volume"] = e["snapshots"]["volume"] and volume
             tag = e["snapshots"].get("dtype", "i8")
             for f in fr:
-                for kind in ("top", "vol") if e["snapshots"]["volume"] else ("top",):
+                for kind in ("top",) + (("vol",) if e["snapshots"]["volume"] else ()) + (("cap",) if e["snapshots"].get("cap") else ()):
                     p = os.path.join(sd, kind, f"{f['index']:08d}.{tag}.gz")
                     if os.path.exists(p):
                         files[f"{st}/{kind}/{f['index']:08d}.{tag}.gz"] = gzip.decompress(open(p, "rb").read())

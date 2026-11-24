@@ -71,6 +71,62 @@ def magnetic_types(run_dir):
     return [i - 1 for i in range(1, max(idx) + 1) if i not in nonmag]
 
 
+def _material_file(run_dir):
+    name = vp.Input(run_dir).str("material:file")
+    path = os.path.join(run_dir, name) if name else None
+    return vp.read_keys(path) if path and os.path.isfile(path) else None
+
+
+def _material_flag(mat, key):
+    """0-based materials with material[n]:key in the file (VAMPIRE sets the flag whatever value follows)."""
+    return sorted(int(k.split("[")[1].split("]")[0]) - 1 for k in mat if k.startswith("material[") and k.endswith(":" + key))
+
+
+def cap_types(run_dir):
+    """Magnetic materials (0-based) of a cap: those stacked above the lowest magnetic layer, by their
+    material[n]:minimum-height / maximum-height (VAMPIRE's defaults 0 and 1), [] if all magnetic materials share one
+    layer. Whatever its shape: a cap in each grain's column (its atoms carry the grain's ID), or continuous across the
+    film (material[n]:continuous; VAMPIRE then gives the atoms over the gaps one more grain ID of their own)."""
+    mat = _material_file(run_dir)
+    if not mat:
+        return []
+    every = {int(k.split("[")[1].split("]")[0]) - 1 for k in mat if k.startswith("material[")}
+    mags = sorted(every - set(_material_flag(mat, "non-magnetic")))
+    if not mags:
+        return []
+    h = {m: [float(mat.get(f"material[{m + 1}]:{k}-height", (d,))[0]) for k, d in (("minimum", 0.0), ("maximum", 1.0))] for m in mags}
+    base = min(lo for lo, _ in h.values())
+    top = max(hi for lo, hi in h.values() if lo == base)            # top of the lowest magnetic layer
+    return [m for m in mags if h[m][0] >= top - 1e-9]
+
+
+def material_moments(run_dir):
+    """Atomic spin moment (muB) of every material, 0-based, VAMPIRE's 1.72 muB where the material file gives none.
+    shortcut: values are taken as written, so materials must give their moments in one unit (muB in practice); convert
+    with the unit when a material file mixes units."""
+    mat = _material_file(run_dir) or {}
+    idx = [int(k.split("[")[1].split("]")[0]) for k in mat if k.startswith("material[")]
+    n = max(idx + [int(float(mat["material:num-materials"][0])) if "material:num-materials" in mat else 0])
+    mu = np.full(n, 1.72)
+    for k, (v, _) in mat.items():
+        if k.startswith("material[") and k.endswith(":atomic-spin-moment"):
+            mu[int(k.split("[")[1].split("]")[0]) - 1] = float(v)
+    return mu
+
+
+def grain_material_weights(run_dir, n_grains, n_materials):
+    """float64 [grains, materials]: number of atoms of each material in each grain (grain IDs 0 .. n_grains - 1, as
+    VAMPIRE numbers its statistics), from the coordinate files; None without grain IDs in them."""
+    W = np.zeros(n_grains * n_materials)
+    for f in vp.coord_files(run_dir):
+        for t, _, g in vp.coord_chunks(f):
+            if g is None:
+                return None
+            ok = (g >= 0) & (g < n_grains) & (t >= 0) & (t < n_materials)
+            W += np.bincount(g[ok] * n_materials + t[ok], minlength=W.size)
+    return W.reshape(n_grains, n_materials)
+
+
 TOL = 1e-3         # coordinates closer than 2 TOL (A) count as equal
 
 
@@ -174,7 +230,7 @@ def _bin_snapshot(job):
 
 def _new_sums():
     g, nG = _W["grid"], _W["n_grains"]
-    return (np.zeros((3, g.ny * g.nx)), np.zeros((3, g.nz * g.vy * g.vx)) if _W["volume"] else None,
+    return (np.zeros((3, g.ny * g.nx * (2 if _W.get("cap") else 1))), np.zeros((3, g.nz * g.vy * g.vx)) if _W["volume"] else None,
             np.zeros((3, nG + 1)))                 # last grain bin: atoms of no listed grain
 
 
@@ -250,11 +306,14 @@ def _write_snapshot(idx, out_dir, top, vol, gs):
     bits = _W["bits"]
     tag = ENCODINGS[bits][0]
     qt = _quantise(top, _W["ct"], bits)
-    _write_gz(os.path.join(out_dir, "top", f"{idx:08d}.{tag}.gz"), qt.reshape(3, g.ny, g.nx))
+    n = g.ny * g.nx                                # columns of the grain atoms, then those of a cap's atoms
+    _write_gz(os.path.join(out_dir, "top", f"{idx:08d}.{tag}.gz"), qt[:, :n].reshape(3, g.ny, g.nx))
+    if _W.get("cap"):
+        _write_gz(os.path.join(out_dir, "cap", f"{idx:08d}.{tag}.gz"), qt[:, n:].reshape(3, g.ny, g.nx))
     if vol is not None:
         _write_gz(os.path.join(out_dir, "vol", f"{idx:08d}.{tag}.gz"),
                   _quantise(vol, _W["cv"], bits).reshape(3, g.nz, g.vy, g.vx))
-    m = np.sqrt((top ** 2).sum(0)) / np.maximum(_W["ct"], 1)
+    m = np.sqrt((top[:, :n] ** 2).sum(0)) / np.maximum(_W["ct"][:n], 1)
     # largest rounding error of the stored columns against the full-precision means (checks the int8 encoding)
     with np.errstate(invalid="ignore", divide="ignore"):
         q_err = np.nanmax(np.abs(_decode(qt[:, _W["ct"] > 0], bits) - top[:, _W["ct"] > 0] / _W["ct"][_W["ct"] > 0]))
@@ -294,10 +353,10 @@ def _cpus():
         return os.cpu_count() or 2
 
 
-def worker_memory(grid, max_atoms_per_file, volume, bits=8):
+def worker_memory(grid, max_atoms_per_file, volume, bits=8, cap=False):
     """Peak bytes of one snapshot worker: a piece of a spin file (twice during the mask copy), the sums and quantised grids."""
     atoms = min(max_atoms_per_file, vp.CHUNK_ATOMS)
-    cells = grid.nx * grid.ny + (grid.nz * grid.vy * grid.vx if volume else 0)
+    cells = grid.nx * grid.ny * (2 if cap else 1) + (grid.nz * grid.vy * grid.vx if volume else 0)
     return 2 * 24 * atoms + cells * (24 + 3 * bits // 8) + 100e6
 
 
@@ -350,10 +409,12 @@ def _merge_counts(keys, counts, new):
     return merged, np.bincount(inv, np.concatenate([counts, c]), minlength=len(merged)).astype(np.int64)
 
 
-def _bin_files(cfiles, work, prefix, grid, magnetic, gindex, have_ids, nG, n_atoms, n_magnetic):
+def _bin_files(cfiles, work, prefix, grid, magnetic, gindex, have_ids, nG, n_atoms, n_magnetic, cap):
     """Write work/<prefix><k>.<mask|kt|kv|gi>.npy for each coordinate file k (raw arrays after a header, for np.load's
-    mmap) and yield (xyz, mask, kt, kv, gi) per piece read, for the caller's sums."""
-    tt, tv = _index_type(grid.ny * grid.nx), _index_type(grid.nz * grid.vy * grid.vx)
+    mmap) and yield (xyz, mask, kt, kv, gi, is_cap) per piece read, for the caller's sums. Atoms of a cap count in the
+    layer cells, but in columns of their own (kt + ny nx) and in no grain (gi = nG)."""
+    n_top = grid.ny * grid.nx
+    tt, tv = _index_type(2 * n_top), _index_type(grid.nz * grid.vy * grid.vx)
     for k, f in enumerate(cfiles):
         out = {}
         for n, dtype, count in (("mask", bool, n_atoms[k]), ("kt", tt, n_magnetic[k]), ("kv", tv, n_magnetic[k]),
@@ -365,26 +426,34 @@ def _bin_files(cfiles, work, prefix, grid, magnetic, gindex, have_ids, nG, n_ato
             mask = magnetic(t)
             kt, kv = grid.indices(xyz[mask])
             gi = gindex[np.clip(g[mask], 0, len(gindex) - 1)] if have_ids else np.full(mask.sum(), nG)
+            c = cap(t[mask])
+            kt, gi = np.where(c, kt + n_top, kt), np.where(c, nG, gi)
             for n, a in (("mask", mask), ("kt", kt.astype(tt)), ("kv", kv.astype(tv)), ("gi", gi.astype(np.int32))):
                 a.tofile(out[n])
-            yield xyz, mask, kt, kv, gi
+            yield xyz, mask, kt, kv, gi, c
         for fh in out.values():
             fh.close()
 
 
 def _grain_lookup(entry):
-    """(is-magnetic test for atom types, grain ID -> grain index with nG for other IDs) of a run."""
-    mtypes, ids = entry["magnetic_types"], entry["grains"]["id"]
+    """(is-magnetic test for atom types, grain ID -> grain index with nG for other IDs, is-cap test) of a run."""
+    mtypes, ids, caps = entry["magnetic_types"], entry["grains"]["id"], entry.get("cap_types", [])
     gindex = np.full(max(ids, default=-1) + 2, len(ids), np.int64)
     gindex[ids] = np.arange(len(ids))
-    return (lambda t: np.ones(len(t), bool)) if mtypes is None else (lambda t: np.isin(t, mtypes)), gindex
+    return ((lambda t: np.ones(len(t), bool)) if mtypes is None else (lambda t: np.isin(t, mtypes)), gindex,
+            lambda t: np.isin(t, caps))
+
+
+def _n_top(grid, entry):
+    """Column bins: the grain atoms' columns, then (with a cap) the cap atoms' columns."""
+    return grid.ny * grid.nx * (2 if entry.get("cap_types") else 1)
 
 
 def _segment_layout(cfiles, entry, work, prefix, grid, have_ids):
     """Bins of a later job of a run, from its own coordinate files: a job continued on another number of processes
     or with another file layout lists the atoms in another order. Its atoms must fill the pixels exactly as the
     first job's did (the same system), else the reduce stops."""
-    magnetic, gindex = _grain_lookup(entry)
+    magnetic, gindex, cap = _grain_lookup(entry)
     n_atoms, n_magnetic = [], []
     for f in cfiles:
         n, nm = 0, 0
@@ -392,9 +461,9 @@ def _segment_layout(cfiles, entry, work, prefix, grid, have_ids):
             n, nm = n + len(t), nm + int(magnetic(t).sum())
         n_atoms.append(n)
         n_magnetic.append(nm)
-    ct = np.zeros(grid.ny * grid.nx)
-    for _, _, kt, _, _ in _bin_files(cfiles, work, prefix, grid, magnetic, gindex, have_ids, len(entry["grains"]["id"]),
-                                     n_atoms, n_magnetic):
+    ct = np.zeros(_n_top(grid, entry))
+    for _, _, kt, _, _, _ in _bin_files(cfiles, work, prefix, grid, magnetic, gindex, have_ids, len(entry["grains"]["id"]),
+                                        n_atoms, n_magnetic, cap):
         ct += np.bincount(kt, minlength=ct.size)
     if not np.array_equal(ct, np.load(os.path.join(work, "ct.npy"))):
         raise SystemExit(f"{os.path.dirname(cfiles[0])}: its atoms differ from those of the job it continues")
@@ -406,7 +475,7 @@ def _coordinate_pass(cfiles, entry, out_dir, work, opts, layer_factor):
     set per data file), atom counts per pixel, grain map, grain centres. Returns what the snapshot pass needs."""
     Lx, Ly = entry["size_nm"][:2]
     nG = len(entry["grains"]["id"])
-    magnetic, gindex = _grain_lookup(entry)
+    magnetic, gindex, cap = _grain_lookup(entry)
     log(f"  reading {len(cfiles)} coordinate files")
     stats, have_ids, atoms_per_file, magnetic_per_file = None, True, [], []
     for f in cfiles:
@@ -428,19 +497,29 @@ def _coordinate_pass(cfiles, entry, out_dir, work, opts, layer_factor):
                "approximate Voronoi outlines and snapshots are not checked against grain.txt")
         log("  WARNING: " + msg)
         entry["notes"] = entry.get("notes", []) + [msg]
-    ct, cv = np.zeros(grid.ny * grid.nx), np.zeros(grid.nz * grid.vy * grid.vx)
+    ct, cv = np.zeros(_n_top(grid, entry)), np.zeros(grid.nz * grid.vy * grid.vx)
     cx, sx, cy, sy, na = (np.zeros(nG + 1) for _ in range(5))
+    cap_z = [np.inf, -np.inf]
     keys, counts = None, None
-    for xyz, mask, kt, kv, gi in _bin_files(cfiles, work, "bin", grid, magnetic, gindex, have_ids, nG,
-                                            atoms_per_file, magnetic_per_file):
+    for xyz, mask, kt, kv, gi, c in _bin_files(cfiles, work, "bin", grid, magnetic, gindex, have_ids, nG,
+                                               atoms_per_file, magnetic_per_file, cap):
         ct += np.bincount(kt, minlength=ct.size)
+        if c.any():
+            z = xyz[mask, 2][c]
+            cap_z = [min(cap_z[0], float(z.min())), max(cap_z[1], float(z.max()))]
         cv += np.bincount(kv, minlength=cv.size)
         ax, ay = 2 * np.pi * xyz[mask, 0] / (Lx * 10), 2 * np.pi * xyz[mask, 1] / (Ly * 10)
         for acc, v in ((cx, np.cos(ax)), (sx, np.sin(ax)), (cy, np.cos(ay)), (sy, np.sin(ay)), (na, 1.0)):
             acc += np.bincount(gi, np.broadcast_to(v, gi.shape), minlength=nG + 1)
         if have_ids and nG:
-            keys, counts = _merge_counts(keys, counts, kt.astype(np.int64) * (nG + 1) + gi)   # (column, grain)
+            keys, counts = _merge_counts(keys, counts, kt[~c].astype(np.int64) * (nG + 1) + gi[~c])   # (column, grain)
     entry["atoms_source"] = dict(coordinate_files=len(cfiles), bytes=sum(os.path.getsize(f) for f in cfiles))
+    if entry.get("cap_types"):
+        n_top = grid.ny * grid.nx
+        layers = [int(np.clip(np.rint((z - grid.z0) / grid.pz), 0, grid.nz - 1)) for z in cap_z] if cap_z[1] >= cap_z[0] else None
+        entry["cap"] = dict(entry.get("cap", {}), atoms=int(ct[n_top:].sum()), columns=int((ct[n_top:] > 0).sum()),
+                            layers=layers, z_nm=[round(z / 10, 4) for z in cap_z] if layers else None)
+        log(f"  cap (materials {', '.join(entry['cap']['materials'])}): {entry['cap']['atoms']} atoms in layers {layers}, binned apart from the grains")
 
     # grain map: the grain of the magnetic atoms in each column (columns hold one grain in a columnar film; the
     # majority grain otherwise); -1 = no magnetic atom
@@ -547,14 +626,18 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
         lay_of.update({s[0]: len(layouts) - 1 for s in vp.snapshots(d)})
     snaps = snaps[::every] if snaps[-1] in snaps[::every] else snaps[::every] + [snaps[-1]]
     log(f"  {len(snaps)} snapshots")
-    for d in ("top", "vol") if volume else ("top",):
+    capped = bool(entry.get("cap_types"))
+    for d in ("top",) + (("vol",) if volume else ()) + (("cap",) if capped else ()):
         os.makedirs(os.path.join(out_dir, d), exist_ok=True)
-    np.minimum(ct, 255).astype(np.uint8).tofile(os.path.join(out_dir, "top_count.u8"))
+    n_top = grid.ny * grid.nx
+    np.minimum(ct[:n_top], 255).astype(np.uint8).tofile(os.path.join(out_dir, "top_count.u8"))
+    if capped:
+        np.minimum(ct[n_top:], 255).astype(np.uint8).tofile(os.path.join(out_dir, "cap_count.u8"))
     np.minimum(cv, 255).astype(np.uint8).tofile(os.path.join(out_dir, "vol_count.u8"))
     bits = opts.get("precision", 8)
-    state = dict(grid=grid, volume=volume, n_grains=nG, bits=bits, work=work, layouts=layouts)
+    state = dict(grid=grid, volume=volume, n_grains=nG, bits=bits, work=work, layouts=layouts, cap=capped)
     step_of = {i: int(round(t / entry["dt"])) for i, t, _, _ in snaps}
-    min_m = np.full(ct.size, np.inf, np.float32)
+    min_m = np.full(n_top, np.inf, np.float32)
     checks, q_max, t0, bad, done = [], 0.0, time.time(), set(), set()
     progress = os.path.join(work, "progress.npz")
     if os.path.exists(progress):
@@ -569,7 +652,7 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
         _init_worker(state)
         pool = contextlib.nullcontext()
     else:
-        each = worker_memory(grid, max_atoms, volume, bits)
+        each = worker_memory(grid, max_atoms, volume, bits, capped)
         n, why = worker_count(len(jobs) or 1, each, workers, opts.get("mem"))
         log(f"  {n} snapshot workers ({why})")
         pool = ProcessPoolExecutor(n, multiprocessing.get_context("spawn"), _init_worker, (state,))
@@ -586,7 +669,8 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
             done.add(idx)
             np.minimum(min_m, m, out=min_m)
             q_max = max(q_max, q_err)
-            if series is not None and have_ids:
+            # (not when grain.txt's grain magnetisation includes a cap's atoms, which the per-grain means leave out)
+            if series is not None and have_ids and entry.get("grain_series", {}).get("cap") != "included":
                 # per-grain means against grain.txt at the same step (they agree exactly then), else one step
                 # earlier: VAMPIRE writes snapshot k at step k * rate + 1, one step after the grain row of that output
                 for lag in (0, 1):
@@ -603,12 +687,14 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
                 _save_progress(progress, done, min_m, q_max, checks, bad)
                 saved = time.time()
     _W.clear()
-    min_m[ct == 0] = 0
+    min_m[ct[:n_top] == 0] = 0
     np.rint(np.clip(min_m, 0, 1) * 255).astype(np.uint8).tofile(os.path.join(out_dir, "min_m.u8"))
     entry["snapshots"] = dict(grid=grid.info(), volume=volume, skipped=sorted(bad),
                               frames=[dict(index=i, time=t) for i, t, *_ in snaps if i not in bad])
     if bits != 8:
         entry["snapshots"]["dtype"] = ENCODINGS[bits][0]
+    if capped:
+        entry["snapshots"]["cap"] = True
     same = [c[2] for c in checks if c[1] == 0]
     prev = [c[2] for c in checks if c[1] == 1]
     entry["checks"] = dict(column_rounding_max=q_max,
@@ -642,7 +728,8 @@ def reduce_tables(dirs, out_dir, entry, opts=None, check_steps=frozenset()):
                                                    "systems, so this run has atom views only"]
         return None, None
     gc = vp.read_grain_coordinates(run_dir)
-    outlines = vp.grain_outlines(gc, vp.read_grain_shapes(run_dir))
+    mat = _material_file(run_dir) or {}
+    outlines = vp.grain_outlines(gc, vp.read_grain_shapes(run_dir), continuous=bool(_material_flag(mat, "continuous")))
     entry["grains"] = dict(
         id=gc[:, 0].astype(int).tolist(), x=np.round(gc[:, 1], 3).tolist(), y=np.round(gc[:, 2], 3).tolist(),
         atoms=gc[:, 3].astype(int).tolist(),
@@ -703,6 +790,38 @@ class GrainAccumulator:
     ARRAYS = ("final", "last_m", "min_m", "max_m", "last", "after")
 
 
+def grains_alone(block, W):
+    """[grains, 4] grain magnetisation (mx, my, mz direction, |m|) of the materials with weight W [grains, materials]
+    (their moment in each grain, 0 to leave a material out), from grain:material-magnetisation rows [grains,
+    materials, 4], each normalised by its own moment: the moment-weighted sum, as VAMPIRE forms grain:magnetisation."""
+    v = (np.nan_to_num(block[..., :3]) * np.nan_to_num(block[..., 3:4]) * W[..., None]).sum(1)
+    tot = W.sum(1)
+    v /= np.where(tot > 0, tot, 1)[:, None]
+    m = np.linalg.norm(v, axis=1)
+    return np.column_stack([v / np.where(m > 0, m, 1)[:, None], m])
+
+
+def _cap_weights(dirs, entry, n_grains):
+    """(W [grains, materials] for grains_alone without the cap materials, first column of the material block in
+    each job's grain.txt), or None when the grain series must keep grain:magnetisation (then it includes the cap)."""
+    caps = entry["cap_types"]
+    mu = material_moments(dirs[0])
+    if entry["grains"]["id"] != list(range(n_grains)) or not vp.coord_files(dirs[0]):
+        return None
+    W = grain_material_weights(dirs[0], n_grains, len(mu))
+    if W is None:
+        return None
+    entry["grains"]["cap_atoms"] = W[:, caps].sum(1).astype(int).tolist()
+    offs = [vp.material_block(d, n_grains, len(mu)) for d in dirs]
+    if None in offs:
+        return None
+    W = W * mu
+    W[:, caps] = 0
+    if entry["magnetic_types"] is not None:
+        W[:, [m for m in range(len(mu)) if m not in entry["magnetic_types"]]] = 0
+    return W, offs
+
+
 def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
     """Write the grain series from the runs' grain.txt, one frame in memory at a time. Returns (lead columns [frames,
     2], {accumulator, frames at check_steps}), or raises ValueError for an unusable grain.txt."""
@@ -713,6 +832,7 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
     acc = GrainAccumulator(n_grains, th["decision"])
     stops = _resume_steps(dirs)[1:] + [None]
     lead, frames, count, held = [], {}, 0, None
+    cap = _cap_weights(dirs, entry, n_grains) if entry.get("cap_types") else None
 
     def keep(row_lead, m):
         lead.append(row_lead)
@@ -725,8 +845,9 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
             frames[step] = m32
 
     with open(name + ".tmp", "wb") as out:
-        for d, stop in zip(dirs, stops):
-            names, rows = vp.grain_rows(d, n_grains)
+        for j, (d, stop) in enumerate(zip(dirs, stops)):
+            off = cap[1][j] if cap else None
+            names, rows = vp.grain_rows(d, n_grains, off + cap[0].size * 4 if cap else 0)
             ti, si, ci = (names.index(k) if k in names else None for k in ("time", "step", "temperature"))
             if ti is None and si is None:   # neither grain:real-time nor grain:time-steps: frames every output-rate steps
                 if len(dirs) > 1:
@@ -738,7 +859,8 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
                 if stop is not None and t / dt > stop + 0.5:
                     continue
                 row_lead = (t, v[ci] if ci is not None else np.nan)
-                m = v[len(names):].reshape(n_grains, 4)
+                m = (grains_alone(v[off:off + cap[0].size * 4].reshape(*cap[0].shape, 4), cap[0]) if cap else
+                     v[len(names):len(names) + 4 * n_grains].reshape(n_grains, 4))
                 if count % every == 0:      # thinned frames: the last one is kept too (below); the analysis uses the kept frames
                     keep(row_lead, m)
                     held = None
@@ -751,6 +873,13 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
     lead = np.array(lead, np.float64).reshape(-1, 2)
     lead.tofile(os.path.join(out_dir, "grain_lead.f64"))
     entry["grain_series"] = dict(frames=len(lead), lead=["time", "temperature"], columns=names)
+    if entry.get("cap_types"):
+        # the grains alone (from grain:material-magnetisation), or VAMPIRE's grain:magnetisation with the cap's atoms
+        entry["grain_series"]["cap"] = "left out" if cap else "included"
+        if not cap:
+            entry["notes"] = entry.get("notes", []) + [
+                "the grain magnetisation of grain.txt includes the cap atoms over each grain; "
+                "with grain:material-magnetisation in the input (and coordinate files) the grains are shown alone"]
     if f32:
         entry["grain_series"]["dtype"] = "f32"
     if every > 1:
@@ -1028,8 +1157,18 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
                  dt=inp.num("sim:time-step", 1e-15, "time"), monte_carlo=rn.is_monte_carlo(inp),
                  size_nm=inp.system_size(),
                  magnetic_types=magnetic_types(run))
+        caps = cap_types(run)
+        if caps:
+            e["cap_types"] = caps
+            names = _material_file(run)
+            e["cap"] = dict(materials=[names.get(f"material[{m + 1}]:material-name", (f"material {m + 1}",))[0] for m in caps])
         if e["magnetic_types"] is None:
             e["notes"] = ["every material counted as magnetic: the material file is missing or names no material[n] keys"]
+        if vp.atom_data_missing(run):
+            msg = ("the folder holds atoms-coords.meta but not the data files it lists: no atom views (copy "
+                   "atoms-coords*.data and spins-*.data next to their .meta files, or reduce where they are)")
+            log("  WARNING: " + msg)
+            e["notes"] = e.get("notes", []) + [msg]
         if r.type != "hamr" and last_hamr:
             e["ref"] = last_hamr                       # the write whose bits this run is compared with
         for f in ("log", "stdout", "time.txt"):

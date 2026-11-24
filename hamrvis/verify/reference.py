@@ -193,6 +193,73 @@ def magnetic_materials(run):
     return sorted(m - 1 for m in range(1, max(mats) + 1) if m not in off) if mats else None
 
 
+def _material_keys(run):
+    name = parse_input(input_path(run)).get("material:file", ("", ""))[0]
+    path = os.path.join(run, name)
+    return parse_input(path) if name and os.path.isfile(path) else {}
+
+
+def cap_materials(run):
+    """0-based magnetic materials of a cap: every magnetic material whose minimum height is at or above the highest
+    maximum height of the materials that start lowest (src/create assigns materials to atoms by height; defaults 0, 1)."""
+    keys = _material_keys(run)
+    ids = sorted({int(re.match(r"material\[(\d+)\]", k).group(1)) for k in keys if re.match(r"material\[\d+\]", k)})
+    off = {int(re.match(r"material\[(\d+)\]", k).group(1)) for k in keys if re.match(r"material\[\d+\]:non-magnetic$", k)}
+    lo, hi = {}, {}
+    for m in ids:
+        if m in off:
+            continue
+        lo[m] = float(keys.get(f"material[{m}]:minimum-height", ("0", ""))[0])
+        hi[m] = float(keys.get(f"material[{m}]:maximum-height", ("1", ""))[0])
+    if not lo:
+        return []
+    bottom = min(lo.values())
+    ceiling = max(hi[m] for m in lo if lo[m] == bottom)
+    return [m - 1 for m in sorted(lo) if lo[m] >= ceiling - 1e-9]
+
+
+def grain_magnetisation_alone(run, n_grains, types, grains, leave_out):
+    """float64 [frames, grains, 4] (mx, my, mz, |m|): grain magnetisation of the materials not in leave_out, from
+    grain.txt's grain:material-magnetisation block (grains x materials x 4, each pair normalised by its own moment,
+    src/statistics/initialize.cpp), weighted by moment x atoms of the pair (types, grains: every atom's)."""
+    keys = _material_keys(run)
+    n_mat = int(keys["material:num-materials"][0])
+    mu = [1.72] * n_mat
+    for k, (v, _) in keys.items():
+        m = re.match(r"material\[(\d+)\]:atomic-spin-moment$", k)
+        if m:
+            mu[int(m.group(1)) - 1] = float(v)
+    w = np.zeros((n_grains, n_mat))
+    for t, g in zip(types, grains):
+        if 0 <= g < n_grains and t not in leave_out:
+            w[g, t] += mu[t]
+    widths = {"time-steps": 1, "real-time": 1, "temperature": 1, "electron-temperature": 1, "phonon-temperature": 1,
+              "applied-field-strength": 1, "applied-field-unit-vector": 3, "magnetisation": 4 * n_grains,
+              "mean-magnetisation-length": n_grains}
+    skip = 0
+    for k in parse_input(input_path(run)):
+        if k.startswith("grain:"):
+            if k[6:] == "material-magnetisation":
+                break
+            skip += widths.get(k[6:], 0)
+    frames = []
+    for line in open(os.path.join(run, "grain.txt")):
+        if line.strip() and not line.startswith("#"):
+            v = [float(x) for x in line.split()]
+            out = np.zeros((n_grains, 4))
+            for g in range(n_grains):
+                acc = np.zeros(3)
+                for t in range(n_mat):
+                    if w[g, t]:
+                        mx, my, mz, ml = v[skip + 4 * (g * n_mat + t):skip + 4 * (g * n_mat + t) + 4]
+                        acc += w[g, t] * ml * np.array([mx, my, mz])
+                acc /= max(w[g].sum(), 1e-300)
+                n = float(np.sqrt((acc ** 2).sum()))
+                out[g] = [*(acc / n if n > 0 else acc), n]
+            frames.append(out)
+    return np.array(frames)
+
+
 def snapshot_list(run):
     """[(index, time in s, window)] of the spin snapshots named spins-NNNNNNNN.meta, in index order; window is True for
     a snapshot that holds only the atoms changed since the one before (hamr:active-window, 'Spin data: window')."""
@@ -277,17 +344,18 @@ class Head:
     def __init__(self, p):
         self.p = p
         self.w = p.get("written", p["bits_per_track"])
+        self.order = p.get("track_order", list(range(p["n_tracks"])))    # track position written in each slot
 
     def at(self, step):
-        """(laser x, laser y, on, track, step in track j)."""
+        """(laser x, laser y, on, track, step in track j); track by position across the film."""
         p = self.p
         k = int(step) - p["eq"]
         on = 1 <= k <= p["n_tracks"] * p["nt"]
         kk = max(k, 1)
-        track, j = (kk - 1) // p["nt"], (kk - 1) % p["nt"] + 1
+        slot, j = min((kk - 1) // p["nt"], p["n_tracks"] - 1), (kk - 1) % p["nt"] + 1
         x = -p["BL"] / 2 - p["NPS"] + (j + 1) * p["step_nm"]
-        y = p["TW"] * ((track * self.w) // max(p["bits_per_track"], 1) + 0.5) + p["pad"]
-        return x, y, on, track, j
+        y = p["TW"] * (self.order[min((slot * self.w) // max(p["bits_per_track"], 1), p["n_tracks"] - 1)] + 0.5) + p["pad"]
+        return x, y, on, self.order[slot], j
 
     def field(self, step):
         """Signed head field (T) along the field unit vector."""
@@ -329,11 +397,11 @@ class Head:
         x0 = -p["BL"] / 2 - p["NPS"] + 2 * p["step_nm"]
         x1 = -p["BL"] / 2 - p["NPS"] + (p["nt"] + 1) * p["step_nm"]
         dx = min(max(x, x0), x1) - x
-        best = max(np.exp(-dx ** 2 / (2 * p["sigma_x"] ** 2) - (y - self.at(p["eq"] + t * p["nt"] + 1)[1]) ** 2 / (2 * p["sigma_y"] ** 2))
-                   for t in range(p["n_tracks"]))
+        best = max(np.exp(-dx ** 2 / (2 * p["sigma_x"] ** 2) - (y - self.at(p["eq"] + s * p["nt"] + 1)[1]) ** 2 / (2 * p["sigma_y"] ** 2))
+                   for s in range(p["n_tracks"]))
         return p["Tmin"] + (p["Tmax"] - p["Tmin"]) * best
 
     def pass_step(self, x, track):
-        """Step at which the laser centre is over x on a track."""
+        """Step at which the laser centre is over x on a track (by position; written in slot order.index(track))."""
         p = self.p
-        return p["eq"] + track * p["nt"] + round((x + p["BL"] / 2 + p["NPS"]) / p["step_nm"]) - 1
+        return p["eq"] + self.order.index(track) * p["nt"] + round((x + p["BL"] / 2 + p["NPS"]) / p["step_nm"]) - 1

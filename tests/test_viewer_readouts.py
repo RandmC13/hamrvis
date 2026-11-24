@@ -81,6 +81,8 @@ class Run:
             self.snaps = [(s["index"], math.floor(s["time"] / self.dt + 0.5)) for s in sn["frames"]]
             self.count = np.fromfile(os.path.join(self.d, "top_count.u8"), np.uint8).reshape(G["ny"], G["nx"])
             self.minm = np.fromfile(os.path.join(self.d, "min_m.u8"), np.uint8).reshape(G["ny"], G["nx"])
+            if sn.get("cap"):
+                self.cap_count = np.fromfile(os.path.join(self.d, "cap_count.u8"), np.uint8).reshape(G["ny"], G["nx"])
         if e.get("dipole"):
             P = e["dipole"]
             self.B = np.fromfile(os.path.join(self.d, "dipole.f32"), np.float32).reshape(3, P["nz"], P["ny"], P["nx"]).astype(np.float64)
@@ -111,18 +113,21 @@ class Run:
         ix, iy = int(np.rint(x / a)) // f, int(np.rint(y / a)) // f
         return int(self.gmap[iy, ix]) if 0 <= ix < self.gm["nx"] and 0 <= iy < self.gm["ny"] else -1
 
-    def column(self, f, x, y):
-        """(stored column m_z or nan, atoms, lowest |m|) at the snapshot nearest frame f."""
+    def column(self, f, x, y, kind="top"):
+        """(stored column m_z or nan, atoms, lowest |m|) at the snapshot nearest frame f (kind cap: the cap's columns,
+        its atoms, lowest |m| None)."""
         G = self.grid
         idx = min(self.snaps, key=lambda s: abs(s[1] - self.steps[f]))[0]
         tag = self.e["snapshots"].get("dtype", "i8")
         dtype, sc, empty = {"i8": (np.int8, 127, -128), "i16": (np.int16, 32767, -32768), "f32": (np.float32, 1, None)}[tag]
-        a = np.frombuffer(gzip.open(os.path.join(self.d, "top", f"{idx:08d}.{tag}.gz")).read(), dtype).reshape(3, G["ny"], G["nx"])
+        a = np.frombuffer(gzip.open(os.path.join(self.d, kind, f"{idx:08d}.{tag}.gz")).read(), dtype).reshape(3, G["ny"], G["nx"])
         p = G["atom_pitch_nm"]
         k = round(G["pitch_nm"] / p)
         ix, iy = int(np.rint(x / p)) // k, int(np.rint(y / p)) // k
         v = a[2, iy, ix]
         v = math.nan if (empty is not None and v == empty) or v != v else v / sc
+        if kind == "cap":
+            return v, int(self.cap_count[iy, ix]), None
         return v, int(self.count[iy, ix]), self.minm[iy, ix] / 255
 
     def cells(self, lag):
@@ -227,8 +232,12 @@ class ViewerReadouts(unittest.TestCase):
         if view == "atoms":
             mzc, n, low = R.column(f, x, y)
             want["column mz"] = ("–" if mzc != mzc else mzc)
-            want["atoms in column"] = n
+            want["grain atoms in column" if e.get("cap") else "atoms in column"] = n
             want["lowest column |m|"] = low
+        if view == "cap":
+            mzc, n, _ = R.column(f, x, y, "cap")
+            want["cap column mz"] = ("–" if mzc != mzc else mzc)
+            want["cap atoms in column"] = n
         if h:
             want["laser T now"] = h.T(x, y, R.steps[f])
             want["peak laser T"] = h.peak_T(x, y)
@@ -243,6 +252,8 @@ class ViewerReadouts(unittest.TestCase):
                 want[f"bit {b + 1} mean mz"] = (m, "" if not w else "✓" if np.sign(m) == w and parts else "✗")
         if g >= 0:
             want["grain"] = e["grains"]["id"][g]
+            if e["grains"].get("cap_atoms"):
+                want["cap atoms over it"] = e["grains"]["cap_atoms"][g]
             if R.g is not None:
                 want["mz"], want["|m|"] = R.mz(f, g), R.ml(f, g)
             if sc is not None:
@@ -373,7 +384,7 @@ class ViewerReadouts(unittest.TestCase):
     # ---------------------------------------------------------------- bundles
     def test_scenarios(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ("chain", "two-tracks", "rewrite", "continuous", "llg-relax"):
+            for name in ("chain", "two-tracks", "rewrite", "continuous", "llg-relax", "capped", "capped-grains"):
                 out = os.path.join(tmp, name)
                 reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
                 self.check_bundle(out)

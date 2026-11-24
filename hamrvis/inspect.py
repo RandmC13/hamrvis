@@ -97,10 +97,18 @@ def run_report(r, opts):
                     f"{' (estimated from the file size)' if est else ''} ({_mb(gbytes)} in the bundle)")
             except ValueError as err:
                 say(f"  grain views   no: grain.txt not usable: {err}")
+        caps = red.cap_types(d)
+        if caps:
+            alone = all(vp.material_block(x, nG, len(red.material_moments(d))) is not None for x in r.dirs)
+            series = "" if not os.path.exists(os.path.join(d, "grain.txt")) else "; grain series " + (
+                "of the grains alone (grain:material-magnetisation)" if alone else "includes the cap (add grain:material-magnetisation for the grains alone)")
+            say(f"  cap           materials {', '.join(str(m + 1) for m in caps)} (above the lowest magnetic layer): shown apart from the grains{series}")
     # atoms
     cfiles = vp.coord_files(d)
     snaps = red.run_snapshots(r.dirs, inp.num("sim:time-step", 1e-15, "time")) if cfiles else []
-    if not cfiles:
+    if not cfiles and vp.atom_data_missing(d):
+        say("  atom views    no: atoms-coords.meta is here but not its data files (snapshots left on the cluster?)")
+    elif not cfiles:
         say("  atom views    no: no atom coordinates (add config:atoms and config:atoms-output-rate)")
     elif not snaps:
         say("  atom views    no: coordinates but no spin snapshots (add config:atoms-output-rate)")

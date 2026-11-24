@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+Added:
+
+- Films with a cap over the grains: the magnetic materials above the lowest magnetic layer (by their heights), made
+  per grain or continuous across the film. Cap atoms are binned apart from the grains. The grain map, outlines, centres, atom counts and the atom columns hold the grain atoms only; a new
+  *Cap* view shows the cap's own columns; the one-layer view says whether a layer is cap or grains and the x–z section
+  marks the cap. A grain ID holding cap atoms only (a continuous cap over the gaps) is listed as no grain and left out of the analysis.
+  With `grain:material-magnetisation` in the input the grain series and the write analysis use the grains alone (the
+  moment-weighted sum of their non-cap materials); without it they use `grain:magnetisation`, which includes the cap,
+  and a note says so. `hamrvis verify` checks all of it.
+- `hamr:track-order`: the head model, the viewer and `hamrvis verify` follow the order the tracks are written in.
+  The extra snapshots of `hamr:save-track-states` need nothing new.
+
+Fixed:
+
+- Runs whose folder holds the snapshot `.meta` files but not the data files (snapshots left on a cluster) made
+  `reduce`, `inspect` and `verify` stop with a missing-file error. They now reduce without atom views and say why.
+- The Voronoi outlines used when a run has no atom coordinates gave grains split by a periodic boundary the cell of a
+  neighbour (only 67–76 % of a grain's atoms lay in its outline on the test films), leaving holes, and the extra grain
+  VAMPIRE adds for a continuous layer covered a real grain. With as many cells as grains (plus that extra grain) cell g
+  is grain g, as VAMPIRE writes them: every atom lies in its grain's outline. Films cut by a geometry file keep the
+  match by centres, now one grain per cell.
+- Read-backs computed in probe cells only (`dipole:field-cells = probe`) opened the stray-field map at a height with no
+  field; the sensor height now starts at the layer holding the field.
+- After the last track (the 10 ps cool-down) the head model moved the head on past the last track, so grains decided
+  then had an "off centre" distance off by one or more track pitches in the write analysis. The head now stays on the last
+  track, as in VAMPIRE. Nothing else in a bundle of a run without a cap or a track order changes.
+
 ## 1.0.0 (2026-11-12)
 
 First release, including everything listed below. Checked at full size: an 8.7-million-atom relax, write (with and
