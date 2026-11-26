@@ -231,7 +231,7 @@ def _bin_snapshot(job):
 def _new_sums():
     g, nG = _W["grid"], _W["n_grains"]
     return (np.zeros((3, g.ny * g.nx * (2 if _W.get("cap") else 1))), np.zeros((3, g.nz * g.vy * g.vx)) if _W["volume"] else None,
-            np.zeros((3, nG + 1)))                 # last grain bin: atoms of no listed grain
+            np.zeros((3, (nG + 1) * (2 if _W.get("cap") else 1))))   # bin nG: atoms of no listed grain; then each grain's cap
 
 
 def _add_spins(sums, s, kt, kv, gi):
@@ -293,7 +293,7 @@ def _window_series(snaps, out_dir, keep):
                 k = midx[pos[sel]]
                 for c in range(3):
                     top[c] += np.bincount(kt[k], d[sel, c], minlength=top.shape[1])
-                    gs[c] += np.bincount(gi[k], d[sel, c], minlength=nG + 1)
+                    gs[c] += np.bincount(gi[k], d[sel, c], minlength=gs.shape[1])
                     if vol is not None:
                         vol[c] += np.bincount(kv[k], d[sel, c], minlength=vol.shape[1])
                 s[pos] = new
@@ -412,7 +412,8 @@ def _merge_counts(keys, counts, new):
 def _bin_files(cfiles, work, prefix, grid, magnetic, gindex, have_ids, nG, n_atoms, n_magnetic, cap):
     """Write work/<prefix><k>.<mask|kt|kv|gi>.npy for each coordinate file k (raw arrays after a header, for np.load's
     mmap) and yield (xyz, mask, kt, kv, gi, is_cap) per piece read, for the caller's sums. Atoms of a cap count in the
-    layer cells, but in columns of their own (kt + ny nx) and in no grain (gi = nG)."""
+    layer cells, but in columns of their own (kt + ny nx) and in no grain (gi = nG); in the gi files a cap atom is
+    nG + 1 + its grain index, so the snapshot sums hold each grain's cap apart (for the check against grain.txt)."""
     n_top = grid.ny * grid.nx
     tt, tv = _index_type(2 * n_top), _index_type(grid.nz * grid.vy * grid.vx)
     for k, f in enumerate(cfiles):
@@ -427,8 +428,8 @@ def _bin_files(cfiles, work, prefix, grid, magnetic, gindex, have_ids, nG, n_ato
             kt, kv = grid.indices(xyz[mask])
             gi = gindex[np.clip(g[mask], 0, len(gindex) - 1)] if have_ids else np.full(mask.sum(), nG)
             c = cap(t[mask])
-            kt, gi = np.where(c, kt + n_top, kt), np.where(c, nG, gi)
-            for n, a in (("mask", mask), ("kt", kt.astype(tt)), ("kv", kv.astype(tv)), ("gi", gi.astype(np.int32))):
+            kt, gi, gi_file = np.where(c, kt + n_top, kt), np.where(c, nG, gi), np.where(c, nG + 1 + gi, gi)
+            for n, a in (("mask", mask), ("kt", kt.astype(tt)), ("kv", kv.astype(tv)), ("gi", gi_file.astype(np.int32))):
                 a.tofile(out[n])
             yield xyz, mask, kt, kv, gi, c
         for fh in out.values():
@@ -576,6 +577,19 @@ def _until_worker_lost(results):
                          "on, with fewer workers (-j) or a lower memory budget (--mem).") from None
 
 
+def _cap_check_moments(run_dir, entry):
+    """None when grain.txt's grain magnetisation leaves out the cap (or there is none); else (grain moment, cap moment) to
+    form VAMPIRE's moment-weighted grain + cap means from the snapshots, or () when the grain or the cap materials differ
+    in moment (no check then)."""
+    if entry.get("grain_series", {}).get("cap") != "included":
+        return None
+    mu, caps = material_moments(run_dir), set(entry.get("cap_types", []))
+    mags = entry["magnetic_types"] if entry["magnetic_types"] is not None else range(len(mu))
+    grain = {float(mu[t]) for t in mags if t not in caps and t < len(mu)}
+    cap = {float(mu[t]) for t in caps if t < len(mu)}
+    return (grain.pop(), cap.pop()) if len(grain) == 1 and len(cap) == 1 else ()
+
+
 def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, workers=None, layer_factor=None, opts=None,
                  work=None):
     """From the atom coordinates: exact top-down grain map, grain centres; then bin every spin snapshot onto the
@@ -600,6 +614,8 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
     grid.__dict__.update(A["grid"])
     have_ids, ok, na = A["have_ids"], np.array(A["ok"], bool), np.array(A["na"])
     nG = len(entry["grains"]["id"])
+    with_cap = _cap_check_moments(dirs[0], entry)
+    nc = np.array(entry["grains"].get("cap_atoms", [0] * nG))
     ct, cv = np.load(os.path.join(work, "ct.npy")), np.load(os.path.join(work, "cv.npy"))
     if not opts.get("snapshots", True):
         log("  spin snapshots left out (--no-snapshots)")
@@ -669,15 +685,15 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
             done.add(idx)
             np.minimum(min_m, m, out=min_m)
             q_max = max(q_max, q_err)
-            # (not when grain.txt's grain magnetisation includes a cap's atoms, which the per-grain means leave out)
-            if series is not None and have_ids and entry.get("grain_series", {}).get("cap") != "included":
+            if series is not None and have_ids and (with_cap is None or with_cap):
                 # per-grain means against grain.txt at the same step (they agree exactly then), else one step
                 # earlier: VAMPIRE writes snapshot k at step k * rate + 1, one step after the grain row of that output
                 for lag in (0, 1):
                     frame = series["frames"].get(step_of[idx] - lag)
                     if frame is not None:
                         ref = frame[:, :3] * frame[:, 3:4]                       # direction x |m|
-                        mine = (gs[:, :nG] / np.maximum(na, 1)).T
+                        mine = (gs[:, :nG] / np.maximum(na, 1)).T if not with_cap else (   # grain.txt weights by moment
+                            (gs[:, :nG] * with_cap[0] + gs[:, nG + 1:2 * nG + 1] * with_cap[1]) / np.maximum(na * with_cap[0] + nc * with_cap[1], 1e-30)).T
                         checks.append((idx, lag, float(np.abs(mine - ref)[ok].max())))
                         break
             if n % max(1, len(jobs) // 20) == 0 or n == len(jobs):
@@ -912,6 +928,46 @@ def write_grain_overview(name, out_dir, entry, n_grains, f32):
     log(f"  grain series {frames * row_bytes / 1e9:.1f} GB: the viewer reads it in blocks; overview of {bins} time bins written")
 
 
+def read_state(read_dir, write_dirs, h):
+    """The state of the write that a read-back loaded, or None: the write snapshot whose magnetisation (the direction VAMPIRE
+    prints in its .meta file) is the read's first output row, when exactly one is (VAMPIRE's restart sets the time to 0,
+    and the checkpoint file the read loaded is not named anywhere). {time, snapshot, track}: track (0-based, by position)
+    when the snapshot is the state after a track (hamr:save-track-states writes one there), else None."""
+    try:
+        cols, out = vp.read_output(read_dir)
+        m = out[0, [cols.index(f"s0M_norm_{a}") for a in "xyz"]]
+    except (ValueError, OSError, IndexError):
+        return None
+    hits = []
+    for d in write_dirs:
+        for idx, t, _, _ in vp.snapshots(d):
+            head = vp._meta_files(os.path.join(d, f"spins-{idx:08d}.meta"))[0]
+            v = [float(x) for x in head.get("Magnetisation", "").split()[:3]]
+            if len(v) == 3 and np.max(np.abs(np.array(v) - m)) <= 5e-6:   # both printed to 6 significant figures
+                hits.append((idx, t))
+    if len({i for i, _ in hits}) != 1:
+        return None
+    idx, t = hits[0]
+    k = (t / h.dt - h.eq) / h.nt                                    # tracks finished at this step
+    track = None
+    if 1 <= round(k) <= h.n_tracks and abs(k - round(k)) * h.nt <= max(1000, 1e-5 * t / h.dt):
+        track = int(h.order[round(k) - 1])
+        t = (h.eq + round(k) * h.nt) * h.dt                         # the exact step; the .meta time is rounded
+    return dict(time=t, snapshot=idx, track=track)
+
+
+def _order_reads(runs):
+    """Read-backs of one write with known states, in the order of their states (as written), keeping every other run in place."""
+    i = 0
+    while i < len(runs):
+        j = i
+        while j < len(runs) and runs[j].get("state") and runs[j].get("ref") == runs[i].get("ref"):
+            j += 1
+        if j - i > 1:
+            runs[i:j] = sorted(runs[i:j], key=lambda e: e["state"]["time"])
+        i = max(j, i + 1)
+
+
 def reduce_dipole(run_dir, out_dir, entry):
     """Grid dipole-field.txt by cell ID: macrocells are numbered x-major, z fastest, on a grid of
     ceil((L + 0.01 A) / cell size) cells per axis (src/cells/initialize.cpp). Its x, y, z columns are atom centroids, not
@@ -1138,8 +1194,10 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
     if resuming:
         log(f"carrying on the interrupted reduce in {out}: {len(manifest['runs'])} of {len(runs)} runs were complete")
     finished = {e["id"] for e in manifest["runs"]}
-    last_hamr = None
+    last_hamr, writes = None, {}
     for r in runs:
+        if r.type == "hamr":
+            writes[r.id] = r
         if r.id in finished:
             if r.type == "hamr":
                 last_hamr = r.id
@@ -1203,9 +1261,18 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
         if os.path.exists(os.path.join(last, "dipole-field.txt")):
             log("  gridding dipole-field.txt")
             reduce_dipole(last, sd, e)
+            if e.get("ref"):
+                w = writes[e["ref"]]
+                state = read_state(run, w.dirs, vp.Hamr(w.dir, w.dirs))
+                if state:
+                    e["state"] = state
+                    log(f"  reads the write at {state['time'] * 1e9:.3f} ns (snapshot {state['snapshot']})" +
+                        (f": the state after track {state['track'] + 1}" if state["track"] is not None else ""))
         manifest["runs"].append(e)
         _write_manifest(out, manifest)                 # after each run, so a partial bundle opens
         shutil.rmtree(work)
+    _order_reads(manifest["runs"])
+    _write_manifest(out, manifest)
     share_grain_map(out, manifest)
     shutil.rmtree(os.path.join(out, WORK))
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)

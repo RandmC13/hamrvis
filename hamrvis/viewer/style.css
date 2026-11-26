@@ -197,6 +197,7 @@ td.num { text-align: right; }
 .params { columns: 3 260px; column-gap: 36px; font-size: 13px; }
 .params div { display: flex; justify-content: space-between; gap: 12px; break-inside: avoid; padding: 2px 0; border-bottom: 1px solid var(--rule); }
 .params span:first-child { color: var(--muted); }
+.params div > span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
 
 .loading { padding: 80px 0; text-align: center; color: var(--muted); }
 .error { padding: 40px 0; max-width: 70ch; }

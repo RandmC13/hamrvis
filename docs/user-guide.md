@@ -275,7 +275,10 @@ is printed under the lane. Hovering any lane draws one crosshair through all of 
   time), shifted upstream by the freeze lag, each marked ↑, ↓ or 0. Under each bit a bar shows the share of its melted
   grains written correctly (green) and wrongly (ochre), with the count; grey until written. A box marks the bit under
   the head. Hover for the bit, track, intended direction, x and when it was written.
-- **Film** ("Written" in a read-back): the film in the chosen view and colour. On it: the laser isotherms (solid:
+- **Film** ("Written" in a read-back): the film in the chosen view and colour. A read-back has no grain data of its own,
+  so its Written lane shows the write it read: at the state it loaded when hamrvis could tell which (a read from the
+  checkpoint saved after a track, `hamr:save-track-states`; the tab then says "after track N" and opens on that track),
+  else at the end of the write. On it: the laser isotherms (solid:
   freezing temperature; dashed, dash-dotted, dotted: 600, 500, 400 K, where they fall between the laser's minimum
   and maximum), the head-field box with its direction and strength (`↑ 0.80 T`; dashed when the field is 0), the
   selected and hovered grain outlines, the dashed section line, the Bit cells and polarity overlays, and the reader

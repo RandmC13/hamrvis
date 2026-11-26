@@ -12,6 +12,7 @@ stored encodings and roundings:
     layers                window snapshots are rebuilt from the complete snapshot before them
     lowest |m|            within one step of 1/255 (hamrvis keeps the column |m| in float32)
     dipole cells          float32 of dipole-field.txt's fields, atoms per cell exact
+    film state read       a read-back's first output row is the matched write snapshot's .meta magnetisation (6 figures)
     head parameters       input values in VAMPIRE's units
 
 Run on a bundle next to the run directories it was made from (their paths are the manifest's segments):
@@ -25,6 +26,7 @@ import gzip
 import json
 import math
 import os
+import re
 import sys
 import time
 
@@ -300,6 +302,24 @@ def check_run(bundle, e, res, every=1, log=None):
             compare(res, rid, "dipole field (float32)", B, want, 0)
             A = np.fromfile(os.path.join(d, "dipole_atoms.u16"), np.uint16).reshape(n[2], n[1], n[0])
             compare(res, rid, "atoms per dipole cell", A, np.minimum(cells[:, 1], 65535).reshape(n).transpose(2, 1, 0), 0)
+
+    # the write state a read-back loaded: its first output row is the magnetisation in that write snapshot's .meta file
+    st = e.get("state")
+    if st:
+        runs = json.load(open(os.path.join(bundle, "manifest.json")))["runs"]
+        wsegs = next(r["segments"] for r in runs if r["id"] == e["ref"])
+        meta = next((os.path.join(s, f"spins-{st['snapshot']:08d}.meta") for s in wsegs
+                     if os.path.exists(os.path.join(s, f"spins-{st['snapshot']:08d}.meta"))), None)
+        if meta is None:
+            res.add(rid, "film state read", 0, math.inf, "exact", False, f"write snapshot {st['snapshot']} not found")
+        else:
+            text = open(meta).read()
+            mag = [float(x) for x in re.search(r"^Magnetisation:\s*(.*)$", text, re.M).group(1).split()[:3]]
+            t = float(re.search(r"^Time:\s*(\S+)", text, re.M).group(1))
+            c, rows = ref.output_table(segs[0])
+            compare(res, rid, "start magnetisation = the write snapshot's", rows[0, [c.index(f"s0M_norm_{a}") for a in "xyz"]], mag, 5e-6,
+                    f"snapshot {st['snapshot']}")
+            compare(res, rid, "time of the film state read", st["time"], t, 1e-5 * t, "the .meta time has 6 figures")
 
 
 def add_arguments(ap):

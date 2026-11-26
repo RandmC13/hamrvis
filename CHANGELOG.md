@@ -12,7 +12,23 @@ Added:
   moment-weighted sum of their non-cap materials); without it they use `grain:magnetisation`, which includes the cap,
   and a note says so. `hamrvis verify` checks all of it.
 - `hamr:track-order`: the head model, the viewer and `hamrvis verify` follow the order the tracks are written in.
-  The extra snapshots of `hamr:save-track-states` need nothing new.
+- Read-backs of the states saved after each track (`hamr:save-track-states`): the reducer finds which state of the
+  write each read loaded (the write snapshot with the read's starting magnetisation). The read's tab says "after track
+  N", the tabs follow the order the states were written, the Written lane shows the write at that state and the read
+  opens on that track; the waveform says when the section is on a track not yet written. A read-back without a known
+  state shows the end of the write in its Written lane, which was empty before. `hamrvis verify` checks the match.
+- With a cap included in the grain series (no `grain:material-magnetisation`), the snapshots are checked against
+  `grain.txt` again, as VAMPIRE's moment-weighted mean of each grain and its cap.
+
+Changed:
+
+- The viewer redraws large films faster: images are kept until what they show changes (the stray-field map, the grain
+  outlines and boundaries, the space-time panel's marks), and grain maps are coloured without a call per pixel. On a
+  32-million-atom film (3393 grains) a redraw on hover went from about 120 to 10 ms in a read-back and from 40 to 23 ms
+  in a write; a new frame of a write from 57 to 39 ms. The pictures are unchanged.
+- Long input values (e.g. `hamr:bit-sequence`) are shortened in Run details, whole on hover; they made the page wider
+  than the window.
+- The field x–z lane of a read-back computed in the probe cells only says so (most of the section holds no field).
 
 Fixed:
 
@@ -35,6 +51,9 @@ Fixed:
 - A write whose grain.txt had been renamed (e.g. to grain.txt.segment1 by a job script keeping each job's tables
   apart) was reduced without its grain series or write analysis, with no warning: the output table is found by its
   header, but grain.txt has none. The one file named grain.txt.<suffix> is now used when there is no grain.txt.
+- A write continued in its own folder (the earlier job's tables renamed to output.segment1, grain.txt.segment1,
+  log.segment1, the last job's under their own names) was reduced from the last job only. Each job is now linked apart
+  in <run>/.hamrvis-segments/ and the jobs join as when each has a folder of its own.
 
 ## 1.0.0 (2026-11-12)
 

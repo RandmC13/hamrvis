@@ -6,6 +6,7 @@ of simulation; everything else (grain views, atom views, field maps) follows fro
 """
 import os
 import re
+import shutil
 
 from . import vampire as vp
 
@@ -83,17 +84,57 @@ def _continues(prev, d):
     return t is not None and len(t) and t[-1] / dt >= step - 1
 
 
+_SEGMENT = re.compile(r"^(.+)\.segment(\d+)$")
+SEGMENT_LINKS = ".hamrvis-segments"
+
+
+def segment_views(d):
+    """[d], or for a folder holding the tables of several jobs of one write, each earlier job's renamed to
+    <name>.segment<k> (job scripts that continue a run in its own folder do this) and the last job's under their own
+    names: one folder of links per job, <d>/.hamrvis-segments/<k>/<name of d>, which then reduce as jobs continued in
+    folders of their own. Every snapshot goes to the last job's folder: VAMPIRE keeps numbering them across a restart
+    (the counter is in the checkpoint), so where two jobs wrote the same number the file is the later job's."""
+    files = os.listdir(d)
+    ks = sorted({int(m.group(2)) for f in files if (m := _SEGMENT.match(f)) and m.group(1) == "output"})
+    if not ks or vp.output_name(d) != "output":                     # one job (renamed or not): read as it is
+        return [d]
+    renamed = {m.group(1) for f in files if (m := _SEGMENT.match(f))}
+    base = os.path.join(d, SEGMENT_LINKS)
+    try:
+        shutil.rmtree(base, ignore_errors=True)
+        views = []
+        for k in ks + [None]:
+            v = os.path.join(base, str(k) if k is not None else "last", os.path.basename(os.path.abspath(d)))
+            os.makedirs(v)
+            for f in files:
+                m = _SEGMENT.match(f)
+                if f == SEGMENT_LINKS:
+                    continue
+                if m:
+                    name = m.group(1) if int(m.group(2)) == k else None
+                else:
+                    name = f if k is None or (f not in renamed and not f.startswith("spins-")) else None
+                if name:
+                    os.symlink(os.path.abspath(os.path.join(d, f)), os.path.join(v, name))
+            views.append(v)
+    except OSError as err:
+        raise SystemExit(f"{d}: holds the tables of {len(ks) + 1} jobs (*.segment<k>); linking them apart in {base} "
+                         f"failed ({err}): put each job's files in a folder of its own") from err
+    print(f"{d}: {len(views)} jobs in one folder (*.segment<k> and the last job's own files), linked apart in {base}")
+    return views
+
+
 def find(paths, order=None):
     """[Run] in run order. order: run directory names (basenames) in the wanted order; otherwise runs are ordered by
     the time their log was opened (runs chained by checkpoints run one after another), then by name. Consecutive
     directories that continue one another become one run."""
-    dirs = [os.path.normpath(d) for d in candidates(paths)]
+    dirs = [v for d in candidates(paths) for v in segment_views(os.path.normpath(d))]
     if order:
         names = [os.path.basename(d) for d in dirs]
         missing = [o for o in order if o not in names]
         if missing:
             raise SystemExit(f"--order names {missing}, not among the runs found: {names}")
-        dirs = [dirs[names.index(o)] for o in order] + [d for d in dirs if os.path.basename(d) not in order]
+        dirs.sort(key=lambda d: order.index(os.path.basename(d)) if os.path.basename(d) in order else len(order))   # stable: a run's jobs stay in order
     else:
         dirs.sort(key=lambda d: (vp.log_start(d) or "~", os.path.basename(d)))
     runs, group = [], []

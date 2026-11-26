@@ -45,7 +45,8 @@ verify               written by hamrvis verify: {hamrvis_version, date, checks, 
 runs: [ {                 in run order (the order the runs started), one per tab
    id, title            folder name (unique); tab title from the run type
    type                 hamr | monte-carlo | dipole-read | generic (hamrvis/runs.py TYPES)
-   ref                  id of the nearest hamr run before this one (whose bits it is compared with), if any
+   ref                  id of the nearest hamr run before this one (whose bits it is compared with), if any;
+                        read-backs of one write with a known state are listed in the order of their states
    monte_carlo          true for Monte Carlo integrators (time axis in MC steps)
    source, segments     run directory; all directories of a run continued over several jobs, in order
    output               {columns, rows, dtype: "f64"}
@@ -71,6 +72,9 @@ runs: [ {                 in run order (the order the runs started), one per tab
    Tc, Tc_source, freeze_lag_nm, analysis {grains: [...], thresholds} (hamr runs)
    dipole               {nx, ny, nz, cell_nm, cell_nm_xyz [x, y, z] (if the cells are not cubes)}
                         (runs that wrote dipole-field.txt)
+   state                {time (s), snapshot, track (0-based by position, or null)}: the state of the ref write a
+                        read-back loaded, when exactly one of its snapshots has the read's starting magnetisation;
+                        track when that snapshot is the state after a track (hamr:save-track-states)
 } ]
 ```
 

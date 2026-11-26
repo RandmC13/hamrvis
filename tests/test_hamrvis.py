@@ -325,6 +325,26 @@ class RunDiscovery(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 vp.grain_path(d)
 
+    def test_jobs_continued_in_one_folder_are_one_run(self):
+        # a job script that continues a write in its own folder renames the earlier job's tables to *.segment1: the run
+        # reduces as when each job has a folder of its own (split-write), and verify finds the raw files
+        with tempfile.TemporaryDirectory() as tmp:
+            d, src = os.path.join(tmp, "runs", "write"), os.path.join(SCEN, "split-write")
+            shutil.copytree(os.path.join(src, "job1"), d)
+            for f in ("output", "grain.txt", "log", "stdout"):
+                os.rename(os.path.join(d, f), os.path.join(d, f + ".segment1"))
+            for f in os.listdir(os.path.join(src, "job2")):
+                shutil.copy(os.path.join(src, "job2", f), d)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual([len(r.dirs) for r in runs.find([os.path.join(tmp, "runs")])], [2])
+                reduce.reduce([os.path.join(tmp, "runs")], os.path.join(tmp, "a"), workers=1)
+                reduce.reduce([src], os.path.join(tmp, "b"), workers=1)
+                from hamrvis.verify import check
+                self.assertEqual(check.verify(os.path.join(tmp, "a")), 0)
+            for name in ("grains.i16", "grain_lead.f64", "output.f64", "top/00000010.i8.gz"):
+                read = lambda p: gzip.open(p).read() if p.endswith(".gz") else open(p, "rb").read()
+                self.assertEqual(read(os.path.join(tmp, "a", "write", name)), read(os.path.join(tmp, "b", "job1", name)), name)
+
     def test_continued_jobs_are_one_run(self):
         self.assertEqual(self.found("split-write"), [("job1", "hamr", ["job1", "job2"])])
         # the first job on 2 processes with a file each, continued on 1: its input differs in the output mode
@@ -708,6 +728,41 @@ class Parsing(unittest.TestCase):
         lead, m = read_grain_file(d, 9)
         self.assertEqual(len(m), len(read_grain_file(os.path.join(SCEN, "write-only", "write"), 9)[1]) - 1)
 
+    def test_read_state_is_matched_to_a_snapshot(self):
+        # a read-back restarted from the state saved after a track starts with that snapshot's magnetisation (scenario capped:
+        # tracks in the order 2, 1; snapshot 4 is the state after track 2)
+        w = os.path.join(SCEN, "capped", "write")
+        h = vp.Hamr(w)
+        m = re.search(r"Magnetisation:\s*(.*)", open(os.path.join(w, "spins-00000004.meta")).read()).group(1).split()
+
+        def read_with(m):
+            d = copy_run(os.path.join(SCEN, "chain", "read"), os.path.join(self.tmp, "r" + "".join(m)[:12]))
+            lines = open(os.path.join(d, "output")).read().split("\n")
+            i = next(k for k, l in enumerate(lines) if l.startswith("Real_time"))
+            row = lines[i + 1].split()
+            row[2:5] = m
+            lines[i + 1] = "\t".join(row)
+            open(os.path.join(d, "output"), "w").write("\n".join(lines))
+            return d
+        rd = read_with(m)
+        st = reduce.read_state(rd, [w], h)
+        self.assertEqual((st["snapshot"], st["track"]), (4, 1))
+        runs_dir = os.path.join(self.tmp, "state-runs")             # through reduce and verify: the read's tab knows its state
+        shutil.copytree(w, os.path.join(runs_dir, "write"))
+        shutil.copytree(rd, os.path.join(runs_dir, "read"))
+        out = os.path.join(self.tmp, "state-b")
+        reduce.reduce([runs_dir], out, workers=1, order=["write", "read"])
+        e = json.load(open(os.path.join(out, "manifest.json")))["runs"][1]
+        self.assertEqual((e["ref"], e["state"]["snapshot"], e["state"]["track"]), ("write", 4, 1))
+        from hamrvis.verify import check
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(out), 0)
+        self.assertAlmostEqual(st["time"], (h.eq + h.nt) * h.dt)
+        self.assertIsNone(reduce.read_state(read_with(["0.5", "0.5", "0.707107"]), [w], h))
+        runs = [dict(id="w"), dict(id="a", ref="w", state=dict(time=2)), dict(id="b", ref="w", state=dict(time=1)), dict(id="c")]
+        reduce._order_reads(runs)
+        self.assertEqual([e["id"] for e in runs], ["w", "b", "a", "c"])
+
     def test_dipole_cells_default_to_vampire_size(self):
         # cells:macro-cell-size defaults to 10 A in VAMPIRE; the read was run with 1 nm cells written out
         edit = lambda t: re.sub(r"cells:macro-cell-size.*\n", "", t)
@@ -794,7 +849,11 @@ class CappedFilm(unittest.TestCase):
         e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
         self.assertEqual(e["grain_series"]["cap"], "included")
         self.assertTrue(any("cap atoms over each grain" in n for n in e["notes"]))
-        self.assertEqual(e["checks"]["grain_txt_same_step"]["n"] + e["checks"]["grain_txt_one_step_earlier"]["n"], 0)
+        # the snapshots' moment-weighted grain + cap means against grain.txt: as close as the grains alone are to theirs
+        # (one time step apart); equal weights for grain and cap (1.6 and 2.0 muB here) would be further off
+        early, alone = e["checks"]["grain_txt_one_step_earlier"], self.e["checks"]["grain_txt_one_step_earlier"]
+        self.assertGreater(early["n"], 0)
+        self.assertLess(early["median_diff"], 1.5 * alone["median_diff"])
         got = np.fromfile(os.path.join(out, "write", "grains.i16"), np.int16).reshape(-1, 17, 4) / 32767
         self.assertLess(np.abs(got - np.clip(read_grain_file(d, 17)[1], -1, 1)).max(), 1 / 32767)
 

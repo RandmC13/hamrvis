@@ -1,7 +1,7 @@
 // hamrvis viewer: loads a bundle made by `hamrvis reduce` (docs/bundle-format.md) and draws it.
 // Data comes from bundle/<path> over HTTP (`hamrvis view`) or from window.HV_EMBED (`hamrvis export`).
 "use strict";
-const HAMRVIS_VERSION = "1.0.0"; // same as hamrvis/__init__.py (a test checks)
+const HAMRVIS_VERSION = "1.1.0.dev0"; // same as hamrvis/__init__.py (a test checks)
 const ANALYSIS_MODEL = "0.9.1";   // first hamrvis version whose write analysis matches the current one (docs/how-it-works.md)
 const older = v => !v || v.split(".").map(Number).reduce((c, x, i) => c || x - (+ANALYSIS_MODEL.split(".")[i] || 0), 0) < 0;
 
@@ -256,6 +256,16 @@ function minGrainM(d, g) {
 const okAt = (d, f, a, g) => a.intended !== 0 && Math.sign(gmz(d, f, g)) === a.intended;
 const melted = a => isMelted(a) && a.intended !== 0;
 const refD = d => d.e.ref ? D[d.e.ref] : null;                    // the write before this run, if any
+// a read-back has no grain series of its own: it shows the write it read, at the state it loaded (state: matched when
+// reducing), else at the write's end; the grain frame nearest to that moment
+function writtenFrame(d) {
+  const W = refD(d), s = d.e.state;
+  if (!s) return W.nF - 1;
+  const step = Math.round(s.time / W.e.dt), f = frameAt(W, step);
+  return f + 1 < W.nF && Math.abs(W.steps[f + 1] - step) < Math.abs(W.steps[f] - step) ? f + 1 : f;
+}
+const shownWrite = d => !d.g && refD(d) && refD(d).g ? refD(d) : null;
+const stateText = e => e.state ? `${e.state.track != null ? `after track ${e.state.track + 1}, ` : ""}${fmt(e.state.time * 1e9, 2)} ns` : "";
 const wantOf = (d, g) => {                                        // intended z direction of grain g (write analysis);
   const an = d.an || (refD(d) && refD(d).an);                     // 0 for grains the laser never melts
   return an && an[g] && isMelted(an[g]) ? an[g].intended : 0;
@@ -302,12 +312,21 @@ function inPoly(o, x, y) {
   return c;
 }
 const _edges = new Map();                                         // grain index -> its boundary pixels
+function grainPixels(d) {                                         // the grain map's pixels grouped by grain, made once per run
+  if (d._gpix) return d._gpix;
+  const gm = d.gmap, start = new Int32Array(d.nG + 2);
+  for (let i = 0; i < gm.length; i++) if (gm[i] >= 0) start[gm[i] + 2]++;
+  for (let g = 2; g < start.length; g++) start[g] += start[g - 1];
+  const list = new Int32Array(start[start.length - 1]);
+  for (let i = 0; i < gm.length; i++) if (gm[i] >= 0) list[start[gm[i] + 1]++] = i;
+  return (d._gpix = { start, list });                                // grain g: list[start[g] .. start[g + 1])
+}
 function grainEdge(d, g) {
   const key = `${d.st}|${g}`;
   if (_edges.has(key)) return _edges.get(key);
-  const M = d.e.grain_map, gm = d.gmap, px = [];
-  for (let iy = 0; iy < M.ny; iy++) for (let ix = 0; ix < M.nx; ix++) {
-    const i = iy * M.nx + ix; if (gm[i] !== g) continue;
+  const M = d.e.grain_map, gm = d.gmap, px = [], { start, list } = grainPixels(d);
+  for (let k = start[g]; k < start[g + 1]; k++) {
+    const i = list[k], ix = i % M.nx, iy = (i - ix) / M.nx;
     const n = (dx, dy) => gm[((iy + dy + M.ny) % M.ny) * M.nx + (ix + dx + M.nx) % M.nx];
     if (n(1, 0) !== g || n(-1, 0) !== g || n(0, 1) !== g || n(0, -1) !== g) px.push(i);
   }
@@ -317,6 +336,7 @@ function grainEdge(d, g) {
 
 // colour of grain g at frame f in the current colour mode (RGB triple)
 function grainColour(d, f, g) {
+  if (shownWrite(d)) { f = writtenFrame(d); d = shownWrite(d); }
   const e = d.e;
   if (S.colour === "peak" && d.an) return rgbOf(LUT.s, idxSeq((d.an[g].peakT - e.hamr.Tmin) / (e.hamr.Tmax - e.hamr.Tmin)));
   if (S.colour === "minm" && d.g) return rgbOf(LUT.s, idxSeq(1 - minGrainM(d, g)));
@@ -353,14 +373,27 @@ function gridImage(nx, ny, colour, gx, gy, ylo, yhi, w, h) {
   const iy0 = Math.max(0, Math.min(ny - 1, pixOf(gy, ylo))), iy1 = Math.max(iy0 + 1, Math.min(ny, Math.ceil((yhi - gy.o) / gy.p)));
   const stepx = Math.max(1, Math.floor((ix1 - ix0) / (2 * w * r))), stepy = Math.max(1, Math.floor((iy1 - iy0) / (2 * h * r)));
   const cw = Math.ceil((ix1 - ix0) / stepx), ch = Math.ceil((iy1 - iy0) / stepy);
-  const c = off(cw, ch), x = c.getContext("2d"), im = x.createImageData(cw, ch);
-  for (let jy = 0; jy < ch; jy++) for (let jx = 0; jx < cw; jx++) {
-    const col = colour((iy0 + jy * stepy) * nx + ix0 + jx * stepx), o = ((ch - 1 - jy) * cw + jx) * 4;
-    im.data[o] = col[0]; im.data[o + 1] = col[1]; im.data[o + 2] = col[2]; im.data[o + 3] = 255;
+  const c = off(cw, ch), x = c.getContext("2d"), im = x.createImageData(cw, ch), px = new Uint32Array(im.data.buffer);
+  const pack = col => (0xff000000 | col[2] << 16 | col[1] << 8 | col[0]) >>> 0;
+  if (colour.index) {   // a map of indices into a palette (grain map): no colour call per pixel
+    const { index, pal, none } = colour, p32 = Uint32Array.from(pal, pack), n32 = pack(none);
+    for (let jy = 0; jy < ch; jy++) {
+      const row = (iy0 + jy * stepy) * nx + ix0, o = (ch - 1 - jy) * cw;
+      for (let jx = 0; jx < cw; jx++) { const k = index[row + jx * stepx]; px[o + jx] = k < 0 ? n32 : p32[k]; }
+    }
+  } else for (let jy = 0; jy < ch; jy++) {
+    const row = (iy0 + jy * stepy) * nx + ix0, o = (ch - 1 - jy) * cw;
+    for (let jx = 0; jx < cw; jx++) px[o + jx] = pack(colour(row + jx * stepx));
   }
   x.putImageData(im, 0, 0);
   return { c, x0: gx.o + ix0 * gx.p, x1: gx.o + Math.min(ix0 + cw * stepx, nx) * gx.p, y0: gy.o + iy0 * gy.p, y1: gy.o + Math.min(iy0 + ch * stepy, ny) * gy.p };
 }
+// an image kept on its owner until its key (everything it is drawn from) changes: hover and other redraws reuse it
+function cached(owner, key, make) {
+  if (owner._ck !== key) { owner._ck = key; owner._ci = make(); }
+  return owner._ci;
+}
+const viewKey = (V, w, h) => [S.win.x0, S.win.x1, V.y0, V.y1, w, h, dpr(), document.documentElement.dataset.theme || ""].join();
 // draw a gridImage: x from the window, y from the lane's screen positions of its rows
 function putImage(ctx, im, w, yTop, yBot, smooth = false) {
   ctx.imageSmoothingEnabled = smooth;
@@ -461,7 +494,8 @@ function drawFilm(ctx, w, h) {
   if (view === "grains") {
     if (M) {
       const pal = Array.from({ length: d.nG }, (_, g) => grainColour(d, S.f, g));
-      putFilm(ctx, filmImage(V, M.nx, M.ny, i => d.gmap[i] < 0 ? LUT.void : pal[d.gmap[i]], w, h, false, aGeo(d, M.pitch_nm)), w);
+      putFilm(ctx, cached(drawFilm, `${d.st}|${viewKey(V, w, h)}|${LUT.void}|${pal.join(";")}`,
+        () => filmImage(V, M.nx, M.ny, { index: d.gmap, pal, none: LUT.void }, w, h, false, aGeo(d, M.pitch_nm))), w);
     } else if (e.grains.outline) {   // no atom coordinates in the bundle: VAMPIRE's Voronoi outlines (approximate)
       world();
       e.grains.outline.forEach((o, g) => { if (!o) return; const c = grainColour(d, S.f, g); ctx.fillStyle = `rgb(${c})`; ctx.beginPath();
@@ -469,6 +503,7 @@ function drawFilm(ctx, w, h) {
       ctx.restore();
       note = "approximate Voronoi outlines (no atom coordinates)";
     }
+    if (shownWrite(d)) note = [note, `${S.M.byId[e.ref].title}, ${e.state ? stateText(e) : "final state"}`].filter(Boolean).join("; ");
   } else {
     let img = pixelImage(d, view, V, w, h);
     const key = `${d.st}|${view}|${S.colour}|${S.layer}|${S.smooth}`;
@@ -822,10 +857,11 @@ function sensorLane() {
     id: "bmap", group: "bottom", title: "Stray B<sub>z</sub>",
     height: filmH, scroll: true,
     draw(ctx, w, h) {
-      const d = cur(), P = d.e.dipole, Bz = dipoleLayer(d, S.z), sc = bScale(Bz), V = filmScale(w, h);
-      putFilm(ctx, filmImage(V, P.nx - 1, P.ny - 1, fieldColour(P, (iy, ix) => Bz[iy * P.nx + ix], sc), w, h, true, cGeo(P, 0), cGeo(P, 1)), w);
+      const d = cur(), P = d.e.dipole, Bz = dipoleLayer(d, S.z), V = filmScale(w, h), vk = `${d.st}|${viewKey(V, w, h)}`;
+      const sc = cached(this.scale = this.scale || {}, `${d.st}|${S.z}`, () => bScale(Bz));
+      putFilm(ctx, cached(this, `${vk}|${S.z}`, () => filmImage(V, P.nx - 1, P.ny - 1, fieldColour(P, (iy, ix) => Bz[iy * P.nx + ix], sc), w, h, true, cGeo(P, 0), cGeo(P, 1))), w);
       if (d.gmap) {   // grain boundaries (pixels without magnetic atoms) for orientation
-        const M = d.e.grain_map, c = filmImage(V, M.nx, M.ny, i => d.gmap[i] < 0 ? [0, 0, 0] : [255, 255, 255], w, h, false, aGeo(d, M.pitch_nm));
+        const M = d.e.grain_map, c = cached(this.edges = this.edges || {}, vk, () => filmImage(V, M.nx, M.ny, { index: d.gmap, pal: Array(d.nG).fill([255, 255, 255]), none: [0, 0, 0] }, w, h, false, aGeo(d, M.pitch_nm)));
         ctx.globalCompositeOperation = "multiply"; ctx.globalAlpha = .18; putFilm(ctx, c, w); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
       }
       ctx.save(); ctx.translate(-S.win.x0 * V.sx, V.y0 * V.sy);
@@ -861,7 +897,8 @@ function bxzLane() {
       ctx.strokeStyle = css("--ink"); ctx.setLineDash([4, 3]); ctx.globalAlpha = .6;
       for (const z of [top, (S.z + .5) * cellNm(P, 2)]) if (z != null) { ctx.beginPath(); ctx.moveTo(0, yz(z)); ctx.lineTo(w, yz(z)); ctx.stroke(); }
       ctx.setLineDash([]); ctx.globalAlpha = 1;
-      setNote("bxz", [`y ${fmt(S.ysec)} nm`, `z 0–${fmt(d.e.size_nm[2], 0)} nm, ×${+(h / d.e.size_nm[2] / (w / span())).toFixed(1)}`, top != null ? `dashed: film top ${fmt(top, 2)} nm, sensor` : "dashed: sensor"]);
+      setNote("bxz", [`y ${fmt(S.ysec)} nm`, `z 0–${fmt(d.e.size_nm[2], 0)} nm, ×${+(h / d.e.size_nm[2] / (w / span())).toFixed(1)}`, top != null ? `dashed: film top ${fmt(top, 2)} nm, sensor` : "dashed: sensor",
+        d.e.input["dipole:field-cells"] === "probe" && "field computed in the probe cells only (dipole:field-cells = probe): the sensor layer and the cells without magnetic atoms"]);
     },
     hover(x, y, ev, h) { return kv([["x", `${fmt(x)} nm`], ["z", `${fmt((1 - y / h) * cur().e.size_nm[2])} nm`]]); },
     yMode: "px",
@@ -890,7 +927,9 @@ function waveLane() {
       wv.forEach((v, ix) => { const xx = X((ix + .5) * cellNm(P, 0), w); ix ? ctx.lineTo(xx, y(v)) : ctx.moveTo(xx, y(v)); }); ctx.stroke();
       ctx.fillStyle = css("--muted"); ctx.font = `500 11px ${css("--font")}`; ctx.textAlign = "left";
       ctx.fillText(`+${fmt(lim * 1e3, 0)} mT`, 4, 12); ctx.fillText(`−${fmt(lim * 1e3, 0)} mT`, 4, h - 4);
-      setNote("wave", [`mean B_z, y ${fmt(S.ysec)} ± ${fmt(S.rw / 2)} nm`, `z ${zText(S.z)}`, "dotted: intended transitions"]);
+      const st = d.e.state, W = st && st.track != null && refD(d), later = W && W.model && wr && W.model.slotOf(trackOfSection(wr.hamr)) > W.model.slotOf(st.track);
+      setNote("wave", [`mean B_z, y ${fmt(S.ysec)} ± ${fmt(S.rw / 2)} nm`, `z ${zText(S.z)}`, "dotted: intended transitions",
+        later && `track ${trackOfSection(wr.hamr) + 1} is not written yet in this state`]);
     },
     hover(x) { const d = cur(), wv = waveform(d), ix = Math.floor(x / cellNm(d.e.dipole, 0)); return kv([["x", `${fmt(x)} nm`], ["B<sub>z</sub>", `${fmt((wv[ix] || 0) * 1e3)} mT`]]); },
   };
@@ -976,6 +1015,7 @@ function laneError(L, ctx, w, h, err) {
 }
 function drawAll() {
   const d = cur();
+  if (!d) return;                                                  // no run loaded yet
   if (d.err) { $("data-error").hidden = false; $("data-error").textContent = `Part of the data could not be read: ${d.err}`; }
   else $("data-error").hidden = true;
   if (!frameReady(d, S.f)) { drawScrub(); drawClock(); return; }   // its block arrives shortly and redraws: keep the last picture
@@ -1124,42 +1164,49 @@ function drawSt() {
       return rgbOf(LUT.m, idxDiv(gmz(d, f, g))); });
     _st = { key, img };
   }
-  ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(_st.img, left, top, pw, rowH * rows.length);
   const t1 = d.steps[d.nF - 1], t0 = d.steps[0], tx = s => left + (s - t0) / (t1 - t0) * pw, ry = r => top + (r + .5) * rowH;
-  if (d.model) {
-    const p = d.model.p;
-    for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {   // bit windows along the top
-      const s0 = p.eq + d.model.slotOf(t) * p.nt + p.ne + b * p.nb, want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz);
-      ctx.fillStyle = css(want > 0 ? "--up" : want < 0 ? "--down" : "--rule"); ctx.fillRect(tx(s0) + .5, 4, tx(s0 + p.nb) - tx(s0) - 1, 6);
+  const bkey = `${_st.key}|${w}|${h}|${dpr()}`;
+  if (_st.bkey !== bkey) {   // everything but the time cursor and the selection, drawn once: redraws (hover) reuse it
+    const bg = off(c.width, c.height), ctx = bg.getContext("2d");
+    ctx.setTransform(dpr(), 0, 0, dpr(), 0, 0);
+    ctx.drawImage(_st.img, left, top, pw, rowH * rows.length);
+    if (d.model) {
+      const p = d.model.p;
+      for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {   // bit windows along the top
+        const s0 = p.eq + d.model.slotOf(t) * p.nt + p.ne + b * p.nb, want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz);
+        ctx.fillStyle = css(want > 0 ? "--up" : want < 0 ? "--down" : "--rule"); ctx.fillRect(tx(s0) + .5, 4, tx(s0 + p.nb) - tx(s0) - 1, 6);
+      }
+      ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.1; ctx.setLineDash([4, 3]); ctx.beginPath();   // laser over each grain
+      rows.forEach((g, r) => { const s = d.model.passStep(d.e.grains.x[g], d.an ? d.an[g].track : 0); r ? ctx.lineTo(tx(s), ry(r)) : ctx.moveTo(tx(s), ry(r)); });
+      ctx.stroke(); ctx.setLineDash([]);
+      if (d.an) {   // decision moments
+        ctx.fillStyle = css("--ink");
+        rows.forEach((g, r) => { const a = d.an[g]; if (a.decision_step != null) ctx.fillRect(tx(a.decision_step) - 1, ry(r) - rowH / 2, 2, Math.max(rowH, 1.5)); });
+      }
     }
-    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.1; ctx.setLineDash([4, 3]); ctx.beginPath();   // laser over each grain
-    rows.forEach((g, r) => { const s = d.model.passStep(d.e.grains.x[g], d.an ? d.an[g].track : 0); r ? ctx.lineTo(tx(s), ry(r)) : ctx.moveTo(tx(s), ry(r)); });
-    ctx.stroke(); ctx.setLineDash([]);
-    if (d.an) {   // decision moments
-      ctx.fillStyle = css("--ink");
-      rows.forEach((g, r) => { const a = d.an[g]; if (a.decision_step != null) ctx.fillRect(tx(a.decision_step) - 1, ry(r) - rowH / 2, 2, Math.max(rowH, 1.5)); });
+    if (d.an && d.model && d.model.p.n_tracks > 1) {   // track separators and names
+      ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.5; ctx.fillStyle = css("--ink"); ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "left";
+      rows.forEach((g, r) => { if (r && d.an[g].track !== d.an[rows[r - 1]].track) { ctx.beginPath(); ctx.moveTo(left - 40, top + r * rowH); ctx.lineTo(left + pw, top + r * rowH); ctx.stroke(); } });
+      for (let t = 0; t < d.model.p.n_tracks; t++) { const r = rows.findIndex(g => d.an[g].track === t); if (r >= 0) ctx.fillText(`track ${t + 1}`, left + 4, top + r * rowH + 11); }
     }
+    ctx.fillStyle = css("--muted"); ctx.font = `500 10.5px ${css("--font")}`; ctx.textAlign = "right";
+    const every = Math.ceil(14 / rowH);
+    rows.forEach((g, r) => { if (r % every === 0) ctx.fillText(fmt(d.e.grains.x[g], 0), left - 5, ry(r) + 3.5); });
+    ctx.textAlign = "center";
+    const tEnd = d.time[d.nF - 1], nice = [1, 2, 5].flatMap(m => [1e-13, 1e-12, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7].map(e => m * e)).sort((a, b) => a - b);
+    const dtick = nice.find(v => v / tEnd * pw >= 80) || tEnd;          // labels at least 80 px apart
+    for (let t = 0; t <= tEnd + 1e-15; t += dtick) ctx.fillText(timeText(d, t), Math.min(w - 20, tx(Math.round(t / d.e.dt))), h - 5);
+    REC.st = { rows: [...rows], pass: d.model ? rows.map(g => d.model.passStep(d.e.grains.x[g], d.an ? d.an[g].track : 0)) : null,
+               dec: d.an ? rows.map(g => d.an[g].decision_step ?? null) : null };
+    $("st-meta").innerHTML = `<span>${rows.length} grains${S.stAll ? "" : " (melted)"}, sorted by x (nm)</span><span>dashed: laser centre passes</span><span>tick: decision</span>`;
+    _st.bg = bg; _st.bkey = bkey;
   }
-  if (d.an && d.model && d.model.p.n_tracks > 1) {   // track separators and names
-    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.5; ctx.fillStyle = css("--ink"); ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "left";
-    rows.forEach((g, r) => { if (r && d.an[g].track !== d.an[rows[r - 1]].track) { ctx.beginPath(); ctx.moveTo(left - 40, top + r * rowH); ctx.lineTo(left + pw, top + r * rowH); ctx.stroke(); } });
-    for (let t = 0; t < d.model.p.n_tracks; t++) { const r = rows.findIndex(g => d.an[g].track === t); if (r >= 0) ctx.fillText(`track ${t + 1}`, left + 4, top + r * rowH + 11); }
-  }
-  ctx.fillStyle = css("--muted"); ctx.font = `500 10.5px ${css("--font")}`; ctx.textAlign = "right";
-  const every = Math.ceil(14 / rowH);
-  rows.forEach((g, r) => { if (r % every === 0) ctx.fillText(fmt(d.e.grains.x[g], 0), left - 5, ry(r) + 3.5); });
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(_st.bg, 0, 0, w, h);
   const rs = rows.indexOf(S.sel);
   if (rs >= 0) { ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.5; ctx.strokeRect(left - .5, ry(rs) - rowH / 2 - 1, pw + 1, rowH + 2); }
-  ctx.textAlign = "center";
-  const tEnd = d.time[d.nF - 1], nice = [1, 2, 5].flatMap(m => [1e-13, 1e-12, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7].map(e => m * e)).sort((a, b) => a - b);
-  const dtick = nice.find(v => v / tEnd * pw >= 80) || tEnd;          // labels at least 80 px apart
-  for (let t = 0; t <= tEnd + 1e-15; t += dtick) ctx.fillText(timeText(d, t), Math.min(w - 20, tx(Math.round(t / d.e.dt))), h - 5);
   const xc = tx(d.steps[S.f]); ctx.fillStyle = css("--ink"); ctx.fillRect(xc - .75, top - 3, 1.5, rowH * rows.length + 6);
   c._map = { rows, left, top, rowH, pw, t0, t1 };
-  REC.st = { rows: [...rows], pass: d.model ? rows.map(g => d.model.passStep(d.e.grains.x[g], d.an ? d.an[g].track : 0)) : null,
-             dec: d.an ? rows.map(g => d.an[g].decision_step ?? null) : null };
-  $("st-meta").innerHTML = `<span>${rows.length} grains${S.stAll ? "" : " (melted)"}, sorted by x (nm)</span><span>dashed: laser centre passes</span><span>tick: decision</span>`;
 }
 function stPick(ev) {
   const c = $("st"), m = c._map, r = c.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
@@ -1222,7 +1269,7 @@ function stageFacts(st) {
   const generic = e.type !== "dipole-read" && e.type !== "hamr";   // a kind of run with no specific views yet
   return [generic && ["program", e.input["sim:program"] || "–"], generic && ["integrator", e.input["sim:integrator"] || "–"],
     generic && ["temperature", `${e.input["sim:temperature"] || "–"} K`], generic && d.nF > 1 && ["steps", Math.round(d.time[d.nF - 1] / e.dt).toLocaleString()],
-    generic && ["grains", d.nG], e.ref && !e.v1 && ["written by", S.M.byId[e.ref].title],
+    generic && ["grains", d.nG], e.ref && !e.v1 && ["written by", S.M.byId[e.ref].title], e.state && ["film read", stateText(e)],
     bits.length && [mk("bits correct", "i"), `${bits.filter(c => bitOk(d, c, d.nF - 1)).length} / ${bits.length}`],
     (e.dipole || !generic) && ["dipole solver", e.input["dipole:solver"] || "–"], e.dipole && ["cells", `${e.dipole.nx - 1} × ${e.dipole.ny - 1} × ${e.dipole.nz - 1}`],
     e.dipole && ["cell size", e.dipole.cell_nm_xyz ? `${e.dipole.cell_nm_xyz.join(" x ")} nm` : `${e.dipole.cell_nm} nm`]];
@@ -1412,6 +1459,7 @@ function drawDetails() {
     if (gs) run.push(["grain magnetisation", gs === "left out" ? "the grains alone, without the cap atoms over them (from grain:material-magnetisation)" : "VAMPIRE's grain:magnetisation, which includes the cap atoms over each grain"]);
     if (only.length) run.push(["cap-only grain IDs", `${only.join(", ")}: cap atoms only (a continuous cap over the gaps, which VAMPIRE numbers as a grain); left out of the analysis`]);
   }
+  if (e.state) run.push(["film read", `${S.M.byId[e.ref].title} ${stateText(e)}: its snapshot ${e.state.snapshot} has this run's starting magnetisation`]);
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
   if (e.analysis) run.push(["freezing T", `${fmt(e.Tc, 0)} K (${tcKind(e)}${e.Tc_n != null ? `, from ${e.Tc_n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
   for (const n of e.notes || []) run.push(["note", n]);
@@ -1434,7 +1482,11 @@ function drawDetails() {
   }
   if (e.grain_map) { const from = e.grain_map.from_run || e.grain_map.from_stage;
     checks.push(["grain outlines", `drawn from the atom positions${from ? ` of the ${from} ${e.grain_map.from_run ? "run" : "stage"}` : ""}; ${e.grain_map.mixed_columns} columns hold atoms of two grains`]); }
-  const rows = Object.entries(e.input).map(([k, v]) => `<div><span>${k}</span><span>${v === "" ? "on" : v}${e.input_units[k] ? " " + e.input_units[k] : ""}</span></div>`).join("");
+  const shortVal = v => {   // a long list (e.g. hamr:bit-sequence) shortened, whole on hover
+    const n = v.split(",").length;
+    return v.length <= 48 ? v : `<span title="${v.replace(/"/g, "&quot;")}">${v.slice(0, 40).replace(/,[^,]*$/, "")}, … (${n} values)</span>`;
+  };
+  const rows = Object.entries(e.input).map(([k, v]) => `<div><span>${k}</span><span>${v === "" ? "on" : shortVal(v)}${e.input_units[k] ? " " + e.input_units[k] : ""}</span></div>`).join("");
   sec.innerHTML = `<h2>Run details</h2><div class="detail-facts">${kv(run)}${checks.length ? `<h3>Checks made when reducing</h3>${kv(checks)}` : ""}</div><div class="params">${rows}</div>`;
 }
 
@@ -1578,6 +1630,7 @@ async function setStage(st) {
   try {
     d = await loadStage(st);
     if (d.e.ref) await loadStage(d.e.ref);                         // intended bits for "vs intended"
+    if (shownWrite(d) && shownWrite(d).ov) await loadFrame(shownWrite(d), writtenFrame(d));   // the state the Written lane shows
   } catch (err) {
     console.error(err);
     $("data-error").hidden = false; $("data-error").textContent = `This run could not be loaded: ${err.message}`;
@@ -1587,7 +1640,7 @@ async function setStage(st) {
   fitWindow(); S.follow = true;
   S.f = S.fa = e.hamr ? 0 : d.nF - 1;
   const C = cellGeom(d);
-  S.ysec = C ? C.p.TW * .5 + C.p.pad : e.size_nm[1] / 2;
+  S.ysec = C ? C.p.TW * (e.state && e.state.track != null ? e.state.track + .5 : .5) + C.p.pad : e.size_nm[1] / 2;   // a read: the track just written
   if (e.dipole) S.z = sensorLayer(d);
   if (S.view !== "grains" && !d.snaps) S.view = "grains";
   if (S.view === "cap" && !d.e.snapshots.cap) S.view = "atoms";
@@ -1611,7 +1664,7 @@ function runSub(e) {
   const T = e.input["sim:temperature"];
   if (e.hamr) return `${(e.hamr.written ?? e.hamr.bits_per_track) * e.hamr.n_tracks} bits, ${fmt(e.hamr.v, 0)} m/s`;
   if (e.type === "monte-carlo") return `${e.input["sim:integrator"] || "relax"}, ${T || ""} K`;
-  if (e.dipole) return "dipole field";
+  if (e.dipole) return e.state ? `field ${stateText(e)}` : "dipole field";
   return e.v1 ? "1 step" : [e.input["sim:integrator"], T && `${T} K`].filter(Boolean).join(", ");
 }
 function buildChain() {

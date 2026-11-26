@@ -309,7 +309,10 @@ which rebuilds every window snapshot from the complete one before it with its ow
 ### Checks against grain.txt, and why they are one step apart
 
 For every snapshot the reducer also forms the per-grain mean spin (Σ s / magnetic atoms) and compares it with
-`grain.txt`'s direction × |m| for the same grain. VAMPIRE writes the two on different counters: `grain.txt` when
+`grain.txt`'s direction × |m| for the same grain. When the grain series includes the cap (no
+`grain:material-magnetisation`), it compares VAMPIRE's moment-weighted mean of the grain and its cap instead,
+(μ_grain Σ_grain s + μ_cap Σ_cap s) / (μ_grain n_grain + μ_cap n_cap), when the grain materials share one moment and the
+cap materials another (else this check is left out). VAMPIRE writes the two on different counters: `grain.txt` when
 `sim::time % grain:output-rate == 0` (`src/vio/grain.cpp`), snapshots when
 `sim::output_rate_counter % config:atoms-output-rate == 0` (`src/config/config.cpp`), which leads by one step. So a
 snapshot is usually written one step after the grain row of the same output. The reducer compares at the same step
@@ -676,6 +679,19 @@ sensor height is cell round(0.55 × 20) = 11, shown as 11.5 nm (the cell centre)
 Checked by `Parsing.test_dipole_cells_default_to_vampire_size`, `Bundles.test_reads_compare_with_the_write_before_them`,
 verify's "dipole cells" checks, `ViewerReadouts` (stray-field tooltips, the waveform series) and `ViewerPixels` (the
 stray-field map's pixels).
+
+### Which state a read-back read
+
+A read-back restarted from a checkpoint (`sim:load-checkpoint = restart`) starts its time at 0, and the checkpoint file
+it loaded is not named in its files (a job script copies `vampire<rank>-track<n>.chk` to `vampire<rank>.chk`). Its first
+output row, the magnetisation of the state it loaded, identifies it: `hamr:save-track-states` writes a spin snapshot of
+the write at the moment it saves that checkpoint, and its `.meta` file holds the same magnetisation. The reducer
+(`read_state`) takes the write snapshot whose x, y, z agree with the read's within 5 × 10⁻⁶ (both are printed to 6
+figures), only when exactly one does. When that snapshot falls at the end of a track time slot,
+eq + k · (steps per track), the state is the one after the k-th track written, `track = order[k − 1]`. The read's
+Written lane then shows the write's grain frame nearest to that moment; without a state, the write's last frame.
+Production run (tracks written 2, 1, 3): the three reads matched snapshots 33, 66 and 99 at 32.32, 64.60 and 96.87 ns,
+the states after tracks 2, 1 and 3, and no other snapshot.
 
 ## 9. Every readout
 
