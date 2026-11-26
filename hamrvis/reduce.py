@@ -734,7 +734,7 @@ def reduce_tables(dirs, out_dir, entry, opts=None, check_steps=frozenset()):
         id=gc[:, 0].astype(int).tolist(), x=np.round(gc[:, 1], 3).tolist(), y=np.round(gc[:, 2], 3).tolist(),
         atoms=gc[:, 3].astype(int).tolist(),
         outline=[None if o is None else np.round(o, 3).tolist() for o in outlines])
-    if not all(os.path.exists(os.path.join(d, "grain.txt")) for d in dirs):
+    if not all(os.path.exists(vp.grain_path(d)) for d in dirs):
         return None, None
     log("  parsing grain.txt")
     opts = opts or {}
@@ -1179,7 +1179,7 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
         if os.path.exists(meta):
             e["n_atoms"] = int(vp._meta_files(meta)[0].get("Number of atoms", "0").split()[0])
         e["source_files"] = {f: [os.path.getsize(os.path.join(run, f)), int(os.path.getmtime(os.path.join(run, f)))]
-                             for f in (inp.name, vp.output_name(run), "grain.txt", "dipole-field.txt")
+                             for f in (inp.name, vp.output_name(run), os.path.basename(vp.grain_path(run)), "dipole-field.txt")
                              if f and os.path.exists(os.path.join(run, f))}
         lead, series = _tables_stage(r, sd, e, opts, work)
         reduce_atoms(r.dirs, sd, e, series, volume, every, workers, layer_factor, opts, work)

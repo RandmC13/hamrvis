@@ -85,6 +85,19 @@ def input_name(run_dir):
     return None
 
 
+def grain_path(run_dir):
+    """Path of a run's grain.txt: 'grain.txt', else the one file renamed from it (grain.txt.<suffix>, e.g. by a job
+    script that keeps each job's tables apart; VAMPIRE writes no header to tell it by), else the absent 'grain.txt'."""
+    p = os.path.join(run_dir, "grain.txt")
+    if os.path.isfile(p):
+        return p
+    found = sorted(f for f in os.listdir(run_dir) if f.startswith("grain.txt.") and os.path.isfile(os.path.join(run_dir, f)))
+    if len(found) > 1:
+        raise SystemExit(f"{run_dir}: several renamed grain files ({', '.join(found)}) and no grain.txt: rename the one to use "
+                         f"to grain.txt (or give each job its own folder)")
+    return os.path.join(run_dir, found[0]) if found else p
+
+
 def output_name(run_dir):
     """File name of a run's 'output' table: --output-file if given and present, else 'output', else the one file of the run
     directory whose second line is VAMPIRE's '# Output file for vampire simulation' (VAMPIRE does not log the
@@ -273,7 +286,7 @@ def grain_columns(run_dir, n_grains, need=0):
     else:
         raise ValueError("the input has no grain:magnetisation, so grain.txt holds no grain magnetisation")
     need = max(need, len(names) + 4 * n_grains)
-    with open(os.path.join(run_dir, "grain.txt"), errors="replace") as f:
+    with open(grain_path(run_dir), errors="replace") as f:
         first = next((l for l in f if l.strip() and not l.startswith("#")), "")
     if len(first.split()) < need:
         raise ValueError(f"grain.txt rows have {len(first.split())} columns, but the input's grain keywords and the "
@@ -303,7 +316,7 @@ def grain_rows(run_dir, n_grains, need=0):
     columns needed, at least need), one row in memory at a time: grain.txt can be tens of GB. A short or damaged
     last row (a job stopped while writing it) is left out; one anywhere else raises ValueError."""
     names, need = grain_columns(run_dir, n_grains, need)
-    path = os.path.join(run_dir, "grain.txt")
+    path = grain_path(run_dir)
 
     def parse(lines):
         return np.loadtxt(lines, usecols=range(need), ndmin=2, dtype=np.float64)

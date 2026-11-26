@@ -15,6 +15,12 @@ UNIT = {"A": (1.0, "length"), "nm": (10.0, "length"), "um": (1e4, "length"), "m"
         "T": (1.0, "field"), "kOe": (0.1, "field"), "m/s": (1e10, "velocity")}
 
 
+def grain_file(run):
+    """grain.txt, else the one file renamed from it (grain.txt.<suffix>), as VAMPIRE writes no header to tell it by."""
+    names = [f for f in os.listdir(run) if f.startswith("grain.txt.")]
+    return os.path.join(run, "grain.txt" if os.path.exists(os.path.join(run, "grain.txt")) or len(names) != 1 else names[0])
+
+
 def parse_input(path):
     """{key: (value, unit)} as VAMPIRE reads its input: all whitespace removed, '#' starts a comment, then
     key:word=value!unit (src/vio/read.cpp tokenises on ':', '=' and '!'). Later lines replace earlier ones."""
@@ -92,7 +98,7 @@ def grain_magnetisation(run, n_grains):
             break
         skip += singles.get(w, 0)
     frames = []
-    for line in open(os.path.join(run, "grain.txt")):
+    for line in open(grain_file(run)):
         if line.strip() and not line.startswith("#"):
             v = [float(x) for x in line.split()]
             frames.append(np.array(v[skip:skip + 4 * n_grains]).reshape(n_grains, 4))
@@ -243,7 +249,7 @@ def grain_magnetisation_alone(run, n_grains, types, grains, leave_out):
                 break
             skip += widths.get(k[6:], 0)
     frames = []
-    for line in open(os.path.join(run, "grain.txt")):
+    for line in open(grain_file(run)):
         if line.strip() and not line.startswith("#"):
             v = [float(x) for x in line.split()]
             out = np.zeros((n_grains, 4))

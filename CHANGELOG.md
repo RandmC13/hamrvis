@@ -32,6 +32,9 @@ Fixed:
   size in the input. A read-back of a film whose size is not a whole number of unit cells (e.g. 99.4 nm with 1 nm cells)
   stopped `reduce` with "dipole-field.txt has ... cells", and the grain map lost the last atom row. hamrvis now uses
   VAMPIRE's size and its macrocell count, ceil((L + 0.01 Å) / cell size) per axis.
+- A write whose grain.txt had been renamed (e.g. to grain.txt.segment1 by a job script keeping each job's tables
+  apart) was reduced without its grain series or write analysis, with no warning: the output table is found by its
+  header, but grain.txt has none. The one file named grain.txt.<suffix> is now used when there is no grain.txt.
 
 ## 1.0.0 (2026-11-12)
 

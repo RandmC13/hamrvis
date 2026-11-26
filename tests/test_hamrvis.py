@@ -306,6 +306,25 @@ class RunDiscovery(unittest.TestCase):
         self.assertEqual([t for _, t, _ in self.found("rewrite")], ["hamr", "dipole-read", "hamr", "dipole-read"])
         self.assertEqual(self.found("llg-relax"), [("anneal", "generic", ["anneal"]), ("write", "hamr", ["write"])])
 
+    def test_renamed_tables_are_found(self):
+        # a job script that keeps each job's tables apart renames output and grain.txt (here to *.segment1): the output
+        # table is known by its header, grain.txt (no header) as the one file named grain.txt.<suffix>
+        with tempfile.TemporaryDirectory() as tmp:
+            src, d = os.path.join(SCEN, "write-only", "write"), os.path.join(tmp, "runs", "write")
+            shutil.copytree(src, d)
+            for f in ("output", "grain.txt"):
+                os.rename(os.path.join(d, f), os.path.join(d, f + ".segment1"))
+            reduce.reduce([os.path.join(tmp, "runs")], os.path.join(tmp, "b"), workers=1, volume=False)
+            reduce.reduce([os.path.join(SCEN, "write-only")], os.path.join(tmp, "a"), workers=1, volume=False)
+            for name in ("grains.i16", "grain_lead.f64", "output.f64"):
+                with open(os.path.join(tmp, "a", "write", name), "rb") as x, open(os.path.join(tmp, "b", "write", name), "rb") as y:
+                    self.assertEqual(x.read(), y.read(), name)
+            e = json.load(open(os.path.join(tmp, "b", "manifest.json")))["runs"][0]
+            self.assertIn("analysis", e)
+            shutil.copy(os.path.join(d, "grain.txt.segment1"), os.path.join(d, "grain.txt.segment2"))
+            with self.assertRaises(SystemExit):
+                vp.grain_path(d)
+
     def test_continued_jobs_are_one_run(self):
         self.assertEqual(self.found("split-write"), [("job1", "hamr", ["job1", "job2"])])
         # the first job on 2 processes with a file each, continued on 1: its input differs in the output mode

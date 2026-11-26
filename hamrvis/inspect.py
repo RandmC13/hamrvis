@@ -80,19 +80,19 @@ def run_report(r, opts):
         say("  grain views   no: no grain-coordinates.txt (VAMPIRE writes it for granular systems only)")
     else:
         nG = len(vp.read_grain_coordinates(d))
-        if not os.path.exists(os.path.join(d, "grain.txt")):
+        if not os.path.exists(vp.grain_path(d)):
             say(f"  grain views   no: {nG} grains but no grain.txt (add grain:magnetisation and grain:real-time)")
         else:
             try:
                 vp.grain_columns(d, nG)
-                frames = sum(_table_rows(os.path.join(x, "grain.txt")) for x in r.dirs)
+                frames = sum(_table_rows(vp.grain_path(x)) for x in r.dirs)
                 fr = -(-frames // opts.get("grain_every", 1))
                 gbytes = fr * nG * 4 * (4 if opts.get("grain_precision", 16) == 32 else 2) + fr * 16
                 if gbytes > red.GRAIN_WHOLE_MAX:
                     gbytes += min(red.OVERVIEW_BINS, fr) * nG * 8
                 size += gbytes
-                sec += sum(os.path.getsize(os.path.join(x, "grain.txt")) for x in r.dirs) / (GRAIN_MB_PER_S * 1e6)
-                est = any(os.path.getsize(os.path.join(x, "grain.txt")) > 1 << 28 for x in r.dirs)   # _table_rows estimates these
+                sec += sum(os.path.getsize(vp.grain_path(x)) for x in r.dirs) / (GRAIN_MB_PER_S * 1e6)
+                est = any(os.path.getsize(vp.grain_path(x)) > 1 << 28 for x in r.dirs)   # _table_rows estimates these
                 say(f"  grain views   yes: {nG} grains x {'~' if est else ''}{frames} frames in grain.txt"
                     f"{' (estimated from the file size)' if est else ''} ({_mb(gbytes)} in the bundle)")
             except ValueError as err:
@@ -100,7 +100,7 @@ def run_report(r, opts):
         caps = red.cap_types(d)
         if caps:
             alone = all(vp.material_block(x, nG, len(red.material_moments(d))) is not None for x in r.dirs)
-            series = "" if not os.path.exists(os.path.join(d, "grain.txt")) else "; grain series " + (
+            series = "" if not os.path.exists(vp.grain_path(d)) else "; grain series " + (
                 "of the grains alone (grain:material-magnetisation)" if alone else "includes the cap (add grain:material-magnetisation for the grains alone)")
             say(f"  cap           materials {', '.join(str(m + 1) for m in caps)} (above the lowest magnetic layer): shown apart from the grains{series}")
     # atoms
