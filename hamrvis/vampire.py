@@ -646,3 +646,10 @@ class Hamr:
     def freeze_lag(self, Tc):
         """Distance (nm) behind the laser centre where the track centre line cools through Tc."""
         return self.sigma_x * math.sqrt(2 * math.log((self.Tmax - self.Tmin) / (Tc - self.Tmin)))
+
+    def laser_tracks(self, steps):
+        """The track the laser is sweeping at the given steps, from the reconstructed march ((steps - eq - 1) //
+        nt). A run that records its head (a MARS/LLB writer_trajectory, llb_head.MarsHead) overrides it with the
+        recorded track."""
+        kk = np.clip(np.asarray(steps, np.int64) - self.eq, 1, None)
+        return (kk - 1) // self.nt

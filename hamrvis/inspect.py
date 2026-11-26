@@ -69,9 +69,14 @@ def run_report(r, opts):
                               "no material:file: every material counts as magnetic"))
     size, sec = 0, 0.0
     try:
-        cols, _ = vp.read_output(d) if oname else (None, None)
-        say(f"  output table  {len(cols)} columns ({', '.join(cols[:6])}{', ...' if len(cols) > 6 else ''})")
-        size += 8 * len(cols) * _lines(os.path.join(d, oname))
+        if oname:
+            cols, _ = vp.read_output(d)
+            say(f"  output table  {len(cols)} columns ({', '.join(cols[:6])}{', ...' if len(cols) > 6 else ''})")
+            size += 8 * len(cols) * _lines(os.path.join(d, oname))
+        else:
+            traj = os.path.join(d, "writer_trajectory.dat")
+            say("  output table  none" + (" (an LLB/MARS run: its head is the recorded "
+                 "trajectory writer_trajectory.dat)" if os.path.exists(traj) else ""))
     except (OSError, ValueError, IndexError) as err:
         say(f"  output table  NOT USABLE: {err}")
     # grains

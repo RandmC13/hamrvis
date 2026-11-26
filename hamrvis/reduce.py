@@ -36,7 +36,7 @@ from . import __version__
 from . import runs as rn
 from . import vampire as vp
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 WORK = ".reduce-work"   # inside the bundle while reducing: per-atom indices and progress; removed at the end
 
 # write analysis thresholds (see docs/how-it-works.md)
@@ -629,9 +629,10 @@ def reduce_atoms(dirs, out_dir, entry, series=None, volume=True, every=1, worker
 
 
 # ------------------------------------------------------------------------------------------------ tables
-def reduce_tables(dirs, out_dir, entry, opts=None, check_steps=frozenset()):
+def reduce_tables(dirs, out_dir, entry, opts=None, check_steps=frozenset(), w_of_step=None):
     """'output' and grain.txt of a run (its segments joined), grain list and outlines. Returns (grain.txt leading columns,
-    {acc: GrainAccumulator, frames: float32 frames at check_steps}), or (None, None) without a grain series."""
+    {acc: GrainAccumulator, frames: float32 frames at check_steps}), or (None, None) without a grain series.
+    w_of_step: the write window of each step (None: no per-window decisions, a run other than a HAMR write)."""
     run_dir, dt = dirs[0], entry["dt"]
     parts = [vp.read_output(d) for d in dirs]
     cols = parts[0][0]
@@ -660,7 +661,7 @@ def reduce_tables(dirs, out_dir, entry, opts=None, check_steps=frozenset()):
     log("  parsing grain.txt")
     opts = opts or {}
     try:
-        return _stream_grains(dirs, out_dir, entry, len(gc), dt, opts, check_steps)
+        return _stream_grains(dirs, out_dir, entry, len(gc), dt, opts, check_steps, w_of_step)
     except ValueError as err:
         for f in ("grains.i16", "grains.f32"):
             with contextlib.suppress(OSError):
@@ -674,19 +675,32 @@ class GrainAccumulator:
     """What the write analysis needs from the grain series, gathered frame by frame so the series itself never has
     to be in memory (float32, as the analysis has always used). A grain's decision depends on the sign of its final
     m_z, unknown until the last frame, so both signs are followed: last frame below the threshold in that direction,
-    and |m| on the frame after it."""
+    and |m| on the frame after it.
 
-    def __init__(self, n_grains, decision):
+    With n_windows > 0 the same is tracked per write window (one track's sweep of a multi-track write): call
+    add(m, window) with the frame's window (-1 outside): a grain heated by two consecutive writes keeps a
+    separate decision, lowest |m| and end state for each (outcome_window)."""
+
+    def __init__(self, n_grains, decision, n_windows=0):
         self.decision = decision
         self.n = 0
+        self.n_windows = n_windows
         self.final = np.zeros(n_grains, np.float32)
         self.last_m = np.zeros(n_grains, np.float32)
         self.min_m = np.full(n_grains, np.inf, np.float32)
         self.max_m = np.zeros(n_grains, np.float32)
         self.last = np.full((2, n_grains), -1, np.int64)            # [0]: direction +, [1]: direction -
         self.after = np.zeros((2, n_grains), np.float32)
+        if n_windows:
+            self.last_w = np.full((2, n_windows, n_grains), -1, np.int32)
+            self.after_w = np.zeros((2, n_windows, n_grains), np.float32)
+            self.min_m_w = np.full((n_windows, n_grains), np.inf, np.float32)
+            self.mz_end = np.zeros((n_windows, n_grains), np.float32)     # m_z, overwritten by every frame of the window
+            self.absm_end = np.zeros((n_windows, n_grains), np.float32)   # |m|, as mz_end
+        self.ARRAYS = ("final", "last_m", "min_m", "max_m", "last", "after") + \
+            (("last_w", "after_w", "min_m_w", "mz_end", "absm_end") if n_windows else ())
 
-    def add(self, m):
+    def add(self, m, window=-1):
         mz, ml = m[:, 2] * m[:, 3], m[:, 3]
         np.minimum(self.min_m, ml, out=self.min_m)
         np.maximum(self.max_m, ml, out=self.max_m)
@@ -694,6 +708,14 @@ class GrainAccumulator:
             arrived = self.last[i] == self.n - 1
             self.after[i][arrived] = ml[arrived]
             self.last[i][v < self.decision] = self.n
+        if self.n_windows and 0 <= window < self.n_windows:
+            w = int(window)
+            np.minimum(self.min_m_w[w], ml, out=self.min_m_w[w])
+            for i, v in enumerate((mz, -mz)):
+                arrived = self.last_w[i, w] == self.n - 1
+                self.after_w[i, w][arrived] = ml[arrived]
+                self.last_w[i, w][v < self.decision] = self.n
+            self.mz_end[w], self.absm_end[w] = mz, ml          # the window's last frame wins
         self.final, self.last_m = mz, ml
         self.n += 1
 
@@ -708,17 +730,32 @@ class GrainAccumulator:
         m_dec = np.where(last + 1 >= self.n, self.last_m, self.after[d, i])
         return final, self.min_m, last >= 0, dec, m_dec
 
-    ARRAYS = ("final", "last_m", "min_m", "max_m", "last", "after")
+    def outcome_window(self, w, f1):
+        """outcome() for one window (the last frame below the threshold in the final direction, taken within the
+        window, the decision frame clamped to the window's last frame f1). f1 is the window's last streamed frame."""
+        final = self.mz_end[w]
+        d = np.where(final < 0, 1, 0)
+        last_of_dir = self.last_w[0, w] + (self.last_w[1, w] - self.last_w[0, w]) * d     # per grain, by direction
+        after_of_dir = self.after_w[0, w] + (self.after_w[1, w] - self.after_w[0, w]) * d
+        last = np.where(final == 0, f1, last_of_dir)      # direction 0: m_z x 0 is below every threshold
+        last = np.where(np.isnan(final), -1, last)
+        dec = np.minimum(np.where(last >= 0, last + 1, 0), f1)
+        m_dec = np.where(last + 1 <= f1, after_of_dir, self.absm_end[w])
+        return final, self.min_m_w[w], last >= 0, dec, m_dec
 
 
-def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
+def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps, w_of_step=None):
     """Write the grain series from the runs' grain.txt, one frame in memory at a time. Returns (lead columns [frames,
-    2], {accumulator, frames at check_steps}), or raises ValueError for an unusable grain.txt."""
+    2], {accumulator, frames at check_steps}), or raises ValueError for an unusable grain.txt.
+
+    w_of_step: for a HAMR write, the write window (the head writing one track) of each step: the accumulator then
+    keeps a decision per window, so a grain heated by two consecutive tracks keeps a decision for each."""
     every = opts.get("grain_every", 1)
     f32 = opts.get("grain_precision", 16) == 32
     name = os.path.join(out_dir, "grains.f32" if f32 else "grains.i16")
     th = dict(THRESHOLDS, **(opts.get("thresholds") or {}))
-    acc = GrainAccumulator(n_grains, th["decision"])
+    n_windows = int(w_of_step.max()) + 1 if w_of_step is not None and np.any(w_of_step >= 0) else 0
+    acc = GrainAccumulator(n_grains, th["decision"], n_windows)
     stops = _resume_steps(dirs)[1:] + [None]
     lead, frames, count, held = [], {}, 0, None
 
@@ -727,8 +764,9 @@ def _stream_grains(dirs, out_dir, entry, n_grains, dt, opts, check_steps):
         # stored from grain.txt's values (float64): quantising a float32 copy could miss the half-step bound
         (m.astype(np.float32) if f32 else np.rint(np.clip(m, -1, 1) * 32767).astype(np.int16)).tofile(out)
         m32 = m.astype(np.float32)                              # the analysis and checks work on float32, as before
-        acc.add(m32)
         step = int(np.rint(row_lead[0] / dt))
+        window = int(w_of_step[step]) if w_of_step is not None and 0 <= step < len(w_of_step) else -1
+        acc.add(m32, window)
         if step in check_steps and step not in frames:
             frames[step] = m32
 
@@ -848,6 +886,27 @@ def on_track_mask(h, grain_y):
     return np.abs(grain_y - track_centres) <= h.TW / 2
 
 
+def write_windows(model, steps):
+    """The run's write windows, in time order: one per contiguous period the head writes one track.
+
+    A window is (track, f0, f1, s0, s1): the track; the first and last of its frames (indices into the frame
+    order of `steps`) and the step of those frames. The track comes from the model's laser_tracks (VAMPIRE: the
+    marched (steps - eq - 1) // nt; a MARS run: its recorded track column), clipped to the written tracks, and
+    frames the model's head is off (approach and clear-and-cool) belong to no window."""
+    steps = np.asarray(steps, np.int64)
+    if not len(steps):
+        return []
+    tracks = np.clip(np.asarray(model.laser_tracks(steps), np.int64), 0, int(model.n_tracks) - 1)
+    key = np.where(np.asarray(model.head(steps)[2], bool), tracks, -1)
+    if not np.any(key >= 0):
+        return []
+    d = np.nonzero(np.diff(key) != 0)[0]
+    starts = np.concatenate(([0], d + 1))
+    ends = np.concatenate((d, [len(key) - 1]))
+    return [(int(t), int(a), int(b), int(steps[a]), int(steps[b])) for t, a, b in zip(key[starts], starts, ends)
+            if t >= 0]
+
+
 def curved_lag(h, lag, dy):
     """The freeze lag at a distance dy from the track centre, for the freeze lag `lag` on the centre line.
 
@@ -859,128 +918,205 @@ def curved_lag(h, lag, dy):
     return np.sqrt(np.maximum(under_root, 0.0))
 
 
+def bit_origin(h, track):
+    """The film x where bit 0 of the track starts: 0 for the VAMPIRE geometry (bits start at x = 0), the
+    recorded origin for a MARS run (the hamr dict's bit_x0, MARS's storage:padding-x past the system
+    origin). The bit-cell and intended-transition formulae subtract it."""
+    o = getattr(h, "bit_x0", None)
+    return 0.0 if o is None else float(o[int(track)])
+
+
 def intended_bit(h, x, y, lag):
     """(track, bit, intended z direction) of a grain at (x, y) for a freeze lag on the track centre.
 
-    Bit b of a track covers b BL - lag(dy) <= x < (b + 1) BL - lag(dy), lag(dy) = curved_lag at the grain's distance
-    dy from the track centre, so the cells curve like the T_f isotherm. The direction is 0 outside the track's bits
-    or where the head field was off."""
+    Bit b of a track covers bit_origin + b BL - lag(dy) <= x < bit_origin + (b + 1) BL - lag(dy), lag(dy) =
+    curved_lag at the grain's distance dy from the track centre, so the cells curve like the T_f isotherm
+    (bit_origin, the hamr dict's bit_x0, shifts the whole grid, e.g. a MARS run's storage:padding-x).
+    The direction is 0 outside the track's bits or where the head field was off."""
     track = int(h.track_of(y))
     lag_here = float(curved_lag(h, lag, y - h.track_y(track))) if lag else 0.0
-    bit = int(math.floor((x + lag_here) / h.BL))
+    bit = int(math.floor((x - bit_origin(h, track) + lag_here) / h.BL))
     cell = track * h.bits_per_track + bit                   # index into the per-cell sequence
     polarity = h.sequence[cell] if 0 <= bit < h.bits_per_track and cell < len(h.sequence) else 0
     return track, bit, int(np.sign(polarity * h.field_uz))
 
 
+NO_WINDOW_LAG_NOTE = ("no freezing temperature between the laser's minimum and maximum (no settled grain decided "
+                      "under the laser, or --tc outside it): grains are scored with no freeze lag")
+
+
 def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
-    """Per-grain outcome of the write: intended polarity, final state, decision moment and its circumstances."""
+    """Per-grain outcome of the write: intended polarity, final state, decision moment and its circumstances.
+
+    For a run that writes several tracks (the head sweeps one track after another), the analysis comes out once
+    per write window - a window being one period the head writes a single track (a contiguous run of one track
+    of the head's laser_tracks, see write_windows). A grain then keeps a decision, a category and a decision
+    temperature for every window it was involved in, and T_f, the freeze lag, the categories and the freezing
+    distribution are per window, over the grains of the window's track: entry["analysis"] is then a list of one
+    block per window (each block's "grains" hold the same fields as before, per window). A single-window write
+    keeps the entry's single-write shape (run-level "Tc" and one "analysis" block)."""
     th = dict(THRESHOLDS, **(thresholds or {}))
     DECISION, HEATED, SETTLED, FULL_FIELD = (th[k] for k in ("decision", "heated", "settled", "full_field"))
     g = entry["grains"]
     gx, gy = np.array(g["x"]), np.array(g["y"])
     steps = np.rint(lead[:, 0] / h.dt).astype(np.int64)
     B = h.field(steps) * h.field_uz                                  # z field inside the box
-    final, minM, any_below, dec, m_dec = series["acc"].outcome()
-    sgn = np.sign(final)
+    acc = series["acc"]
     # grains with no magnetic atoms (e.g. a non-magnetic layer given a grain ID): VAMPIRE writes 0 for them, which
     # would otherwise read as melted; without atom counts (no coordinate files), |m| = 0 in every frame marks them
     na = g.get("magnetic_atoms")
-    empty = np.asarray(na) == 0 if na is not None else series["acc"].max_m == 0
-    heated = (minM < HEATED) & any_below & ~empty
-    # laser temperature at the grain centres: at the decision frame (the frame after the last one below the threshold
-    # in the final direction) and the highest over the run, a block of frames at a time
-    Tdec = h.temperature(gx, gy, steps[dec])
+    empty = np.asarray(na) == 0 if na is not None else acc.max_m == 0
+    # laser temperature at the grain centres: at the decision and the highest over the run, a block of frames at a time
     peak = np.full(len(gx), -np.inf)
     for a in range(0, len(steps), 4096):
         np.maximum(peak, h.temperature(gx[None, :], gy[None, :], steps[a:a + 4096, None]).max(0), out=peak)
-
-    # the freezing population: heated, settled, on-track (|y - track centre| <= TW / 2, what the drive aims at) grains
-    # decided under the laser (above Tmin + 5 % of the rise, not thermal flips far from it). Its median decision
-    # temperature is the freezing temperature T_f (manifest key "Tc"), and its spread the freeze_t distribution below
+    # the freezing population of a window: heated in it, settled at its end (|m_z|m| of the window's last frame
+    # >= settled), on the window's track (|y - track centre| <= TW / 2, what the drive aims at) and decided under
+    # the laser (above Tmin + 5 % of the rise, not thermal flips far from it). Its median decision temperature is
+    # the window's freezing temperature T_f (manifest key "Tc"), and its spread the freeze_t distribution below
     min_decision_T = h.Tmin + 0.05 * (h.Tmax - h.Tmin)
-    on_track = on_track_mask(h, gy)
-    freezing_population = heated & (np.abs(final) >= SETTLED) & on_track & (Tdec > min_decision_T)
-    if Tc is None:
-        decision_temperatures = Tdec[freezing_population]
-        Tc = float(np.median(decision_temperatures)) if len(decision_temperatures) else None
-        entry["Tc_source"] = TF_SOURCE
-        entry["Tc_kind"], entry["Tc_n"] = "inferred", int(len(decision_temperatures))
-    else:
-        entry["Tc_source"] = "given on the command line"
-        entry["Tc_kind"] = "given"
-    entry["Tc"] = Tc
-    lag = h.freeze_lag(Tc) if Tc and h.Tmin < Tc < h.Tmax else 0.0
-    entry["freeze_lag_nm"] = lag
-    if not lag:
-        entry["notes"] = entry.get("notes", []) + ["no freezing temperature between the laser's minimum and maximum "
-                                                   "(no settled grain decided under the laser, or --tc outside it): "
-                                                   "grains are scored with no freeze lag"]
+    windows = write_windows(h, steps)
+    wins = []
+    for wi, (track, fa, fb, s0, s1) in enumerate(windows):
+        f0 = int(np.searchsorted(steps, s0, "left"))
+        f1 = int(np.searchsorted(steps, s1, "right")) - 1
+        if f0 > f1:
+            continue
+        wins.append((int(track), wi, f0, f1, round(s0 * h.dt * 1e9, 6), round((s1 + 1) * h.dt * 1e9, 6)))
+    if not wins:                                          # the head was off throughout: one window over the whole run
+        final, minM, any_below, dec, m_dec = acc.outcome()
+        wins = [(None, -1, 0, len(steps) - 1, round(float(steps[0]) * h.dt * 1e9, 6),
+                 round(float(steps[-1] + 1) * h.dt * 1e9, 6))]
+    single = len(wins) == 1
 
-    res = []
-    for i in range(len(gx)):
-        t, b, want = intended_bit(h, gx[i], gy[i], lag)
-        r = dict(track=t, bit=b, intended=want, final=round(float(final[i]), 4),
-                 peakT=round(float(peak[i]), 1), minM=round(float(minM[i]), 4))
-        if empty[i]:
-            r["category"] = "empty"
-        elif not heated[i]:
-            r["category"] = "unheated"
-        elif abs(final[i]) < SETTLED:
-            r["category"] = "undecided"
+    blocks = []
+    for (t_w, wi, f0, f1, t0, t1) in wins:
+        if wi >= 0:
+            final, minM, any_below, dec, m_dec = acc.outcome_window(wi, f1)
         else:
-            d = int(dec[i])
-            hx, hy, _ = h.head(steps[d])
-            bz = float(B[d]) if h.in_field_box(gx[i], gy[i], steps[d]) else 0.0
-            bd = float(h.field(steps[d]))
-            r["category"] = ("zero-field" if bd == 0 else "reversal" if abs(bd) < FULL_FIELD * h.Hpeak
-                             else "full-field")
-            r.update(decision_frame=d, decision_step=int(steps[d]), Bz_dec=round(bz, 3), B_dec=round(bd, 3),
-                     T_dec=round(float(Tdec[i]), 1), m_dec=round(float(m_dec[i]), 4),
-                     lag_dec=round(float(hx - gx[i]), 3), dy=round(float(gy[i] - hy), 3))
-        r["correct"] = bool(r["category"] not in ("unheated", "undecided", "empty") and want != 0 and sgn[i] == want)
-        res.append(r)
-    entry["analysis"] = dict(grains=res, thresholds=dict(decision=DECISION, heated=HEATED, settled=SETTLED,
-                                                         full_field=FULL_FIELD))
-    # freezing-temperature distribution: the laser temperature at each grain of the freezing population at its
-    # decision moment (the per-grain T_f, of which the median is the T_f above), and the switching curve of the
-    # intended grains of that population, P(correct) = Phi((T_dec - T_sw) / sigma_sw) (manifest key sigma_t)
-    Tfs = Tdec[freezing_population]
-    ft = dict(n=int(len(Tfs)), values=np.round(Tfs, 1).tolist(), median=None, std=None, min=None, max=None,
-              t_sw=None, sigma_t=None, n_wrong=0, n_correct=0)
-    if len(Tfs):
-        ft.update(median=round(float(np.median(Tfs)), 1), std=round(float(np.std(Tfs)), 1),
-                  min=round(float(Tfs.min()), 1), max=round(float(Tfs.max()), 1))
-        ind = np.array([r["intended"] for r in res])
-        im = ind[freezing_population] != 0           # within the Tfs subset: grains the write addressed
-        y = (sgn[freezing_population] == ind[freezing_population])[im].astype(np.float64)   # 1 = switched to intended
-        tf = Tfs[im]
-        ft.update(n_correct=int(y.sum()), n_wrong=int(len(y) - y.sum()))
-        if len(y) >= 30 and 0 < y.sum() < len(y):
-            f = _fit_switch(tf, y, float(tf.min()) - 20, float(tf.max()) + 20)
-            if f:
-                ft["t_sw"], ft["sigma_t"] = round(f[0], 1), round(f[1], 1)
-                log(f"  freezing: {ft['n']} settled on-track grains, T_f (median T_dec) {ft['median']} K; "
-                    f"P(correct | T_dec) = Phi((T_dec - T_sw {f[0]:.0f})/sigma_sw {f[1]:.0f}): {int(y.sum())} of {len(y)} intended grains switched")
-    entry["analysis"]["freeze_t"] = ft
-    cats = {}
-    for r in res:
-        cats[r["category"]] = cats.get(r["category"], 0) + 1
-    written = [r for r in res if r["intended"] != 0 and r["category"] not in ("unheated", "empty")]
-    log(f"  T_f {Tc or 0:.0f} K, lag {lag:.2f} nm; categories {cats}; correct {sum(r['correct'] for r in res)}"
-        f" of {len(written)} heated grains inside the bit windows")
+            final = acc.final
+        sgn = np.sign(final)
+        heated = (minM < HEATED) & any_below & ~empty
+        Tdec = h.temperature(gx, gy, steps[dec])
+        on_track = (np.abs(gy - h.track_y(t_w)) <= h.TW / 2) if t_w is not None else on_track_mask(h, gy)
+        freezing_population = heated & (np.abs(final) >= SETTLED) & on_track & (Tdec > min_decision_T)
+        if Tc is None:
+            decision_temperatures = Tdec[freezing_population]
+            Tc_w = float(np.median(decision_temperatures)) if len(decision_temperatures) else None
+            source, kind, n = TF_SOURCE, "inferred", int(len(decision_temperatures))
+        else:
+            Tc_w, source, kind, n = Tc, "given on the command line", "given", 0
+        lag_w = h.freeze_lag(Tc_w) if Tc_w and h.Tmin < Tc_w < h.Tmax else 0.0
+
+        res = []
+        for i in range(len(gx)):
+            # the window gives a grain its intended bit on its own track (the track this window writes); a grain of
+            # another track is not addressed by this write
+            own_track = int(h.track_of(gy[i]))
+            if t_w is None or own_track == t_w:
+                t_b, b, want = intended_bit(h, gx[i], gy[i], lag_w)
+            else:
+                t_b, b, want = own_track, None, None
+            r = dict(track=t_b, bit=b, intended=want, final=round(float(final[i]), 4),
+                     peakT=round(float(peak[i]), 1), minM=round(float(minM[i]), 4))
+            if empty[i]:
+                r["category"] = "empty"
+            elif not heated[i]:
+                r["category"] = "unheated"
+            elif abs(final[i]) < SETTLED:
+                r["category"] = "undecided"
+            else:
+                d = int(dec[i])
+                hx, hy, _ = h.head(steps[d])
+                bz = float(B[d]) if h.in_field_box(gx[i], gy[i], steps[d]) else 0.0
+                bd = float(h.field(steps[d]))
+                r["category"] = ("zero-field" if bd == 0 else "reversal" if abs(bd) < FULL_FIELD * h.Hpeak
+                                 else "full-field")
+                r.update(decision_frame=d, decision_step=int(steps[d]), Bz_dec=round(bz, 3), B_dec=round(bd, 3),
+                         T_dec=round(float(Tdec[i]), 1), m_dec=round(float(m_dec[i]), 4),
+                         lag_dec=round(float(hx - gx[i]), 3), dy=round(float(gy[i] - hy), 3))
+            r["correct"] = bool(r["category"] not in ("unheated", "undecided", "empty") and want is not None
+                                and want != 0 and sgn[i] == want)
+            res.append(r)
+        # freezing-temperature distribution: the laser temperature at each grain of the freezing population at its
+        # decision moment (the per-grain T_f, of which the median is the T_f above), and the switching curve of the
+        # intended grains of that population, P(correct) = Phi((T_dec - T_sw) / sigma_sw) (manifest key sigma_t)
+        Tfs = Tdec[freezing_population]
+        ft = dict(n=int(len(Tfs)), values=np.round(Tfs, 1).tolist(), median=None, std=None, min=None, max=None,
+                  t_sw=None, sigma_t=None, n_wrong=0, n_correct=0)
+        if len(Tfs):
+            ft.update(median=round(float(np.median(Tfs)), 1), std=round(float(np.std(Tfs)), 1),
+                      min=round(float(Tfs.min()), 1), max=round(float(Tfs.max()), 1))
+            ind = np.array([0 if r["intended"] is None else r["intended"] for r in res])
+            im = ind[freezing_population] != 0           # within the Tfs subset: grains the write addressed
+            y = (sgn[freezing_population] == ind[freezing_population])[im].astype(np.float64)   # 1 = switched to intended
+            tf = Tfs[im]
+            ft.update(n_correct=int(y.sum()), n_wrong=int(len(y) - y.sum()))
+            if len(y) >= 30 and 0 < y.sum() < len(y):
+                f = _fit_switch(tf, y, float(tf.min()) - 20, float(tf.max()) + 20)
+                if f:
+                    ft["t_sw"], ft["sigma_t"] = round(f[0], 1), round(f[1], 1)
+                    log(f"  freezing: {ft['n']} settled on-track grains, T_f (median T_dec) {ft['median']} K; "
+                        f"P(correct | T_dec) = Phi((T_dec - T_sw {f[0]:.0f})/sigma_sw {f[1]:.0f}): "
+                        f"{int(y.sum())} of {len(y)} intended grains switched")
+        cats = {}
+        for r in res:
+            cats[r["category"]] = cats.get(r["category"], 0) + 1
+        written = [r for r in res if r["intended"] is not None and r["intended"] != 0
+                   and r["category"] not in ("unheated", "empty")]
+        if single:
+            head = f"T_f {Tc_w or 0:.0f} K, lag {lag_w:.2f} nm"
+        else:
+            head = f"write window {len(blocks) + 1}/{len(wins)} (track {t_w}, {t0:g} to {t1:g} ns): " \
+                   f"T_f {Tc_w or 0:.0f} K, lag {lag_w:.2f} nm"
+        log(f"  {head}; categories {cats}; correct {sum(r['correct'] for r in res)}"
+            f" of {len(written)} heated grains inside the bit windows")
+        blocks.append(dict(track=t_w, window=[t0, t1], Tc_source=source, Tc_kind=kind, Tc_n=n, Tc=Tc_w,
+                           lag=lag_w, grains=res, freeze_t=ft, note=None if lag_w else NO_WINDOW_LAG_NOTE))
+
+    if single:
+        b = blocks[0]
+        entry["Tc_source"] = b["Tc_source"]
+        entry["Tc_kind"] = b["Tc_kind"]
+        if b["Tc_kind"] == "inferred":
+            entry["Tc_n"] = b["Tc_n"]
+        entry["Tc"] = b["Tc"]
+        entry["freeze_lag_nm"] = b["lag"]
+        if b["note"]:
+            entry["notes"] = entry.get("notes", []) + [b["note"]]
+        entry["analysis"] = dict(grains=b["grains"], thresholds=dict(decision=DECISION, heated=HEATED,
+                                                                     settled=SETTLED, full_field=FULL_FIELD))
+        entry["analysis"]["freeze_t"] = b["freeze_t"]
+    else:
+        entry["analysis"] = []
+        for b in blocks:
+            block = dict(track=b["track"], window=b["window"], Tc_source=b["Tc_source"], Tc_kind=b["Tc_kind"],
+                         Tc_n=b["Tc_n"], Tc=b["Tc"], freeze_lag_nm=b["lag"],
+                         analysis=dict(grains=b["grains"], thresholds=dict(decision=DECISION, heated=HEATED,
+                                                                           settled=SETTLED, full_field=FULL_FIELD)))
+            if b["note"]:
+                block["notes"] = [b["note"]]
+            block["analysis"]["freeze_t"] = b["freeze_t"]
+            entry["analysis"].append(block)
 
 
-def jitter_stage(out, manifest, lag="measured"):
+def jitter_stage(out, manifest, lag="measured", pixel=None):
     """Transition jitter, curvature and side-track erasure of every HAMR write (hamrvis/jitter.py), from the finished
     bundle, stored under the run's "jitter" key as `hamrvis jitter` would. lag: "measured" (the isotherm the transitions
-    lie on, the T_f lag if too few are found), "tf" or a number (nm). A failure is noted on the run, not raised: the
-    bundle is complete without it, and `hamrvis jitter` can be run on it later."""
+    lie on, the T_f lag if too few are found), "tf" or a number (nm). pixel: the granular (MARS/LLB) run's pixel-mesh
+    pitch (nm, default 0.5): the per-window analysis and the re-analyses both read the film on this mesh (the run's
+    "jitter" windows' "reanalyses" and its "pixel" mesh). A failure is noted on the run, not raised: the bundle is
+    complete without it, and `hamrvis jitter` can be run on it later."""
     from . import jitter
     for run in manifest["runs"]:
         if not (run.get("hamr") and run.get("analysis")):
             continue
         log(f"{run['id']}: jitter and side-track erasure")
+        if run.get("type") == "llb":
+            # the per-window analysis reads the pixel profile at this pitch (llb_reanalyses below fills in the full mesh)
+            base = dict(run.get("pixel") or {})
+            base["pitch"] = pixel if pixel else 0.5
+            run["pixel"] = base
         try:
             result, _ = jitter.analyse(out, run["id"], run, lag=None if lag == "tf" else lag)
         except Exception as error:                   # noqa: BLE001  (the bundle stands without it)
@@ -988,14 +1124,25 @@ def jitter_stage(out, manifest, lag="measured"):
             run["notes"] = run.get("notes", []) + [f"jitter not computed ({message}); run hamrvis jitter"]
             log(f"  WARNING: jitter not computed: {message}")
             continue
-        result.pop("date", None)                     # the bundle's own "created" dates it: reduces stay reproducible
-        result["computed_by"] = "hamrvis reduce"
+        for r in (result if isinstance(result, list) else [result]):
+            r.pop("date", None)                      # the bundle's own "created" dates it: reduces stay reproducible
+            r["computed_by"] = "hamrvis reduce"
         run["jitter"] = result
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             jitter.report(run["id"], run, result, None)
         for line in printed.getvalue().splitlines()[1:]:   # the first line repeats the run's name
             log(line)
+        if run.get("type") == "llb":
+            # the granular write's re-analyses: the tracks written earlier, re-read after each later adjacent write
+            # (the profile then, profile only), attached to the window results; also the run's pixel-mesh geometry
+            # (hamrvis/jitter.llb_reanalyses)
+            try:
+                jitter.llb_reanalyses(out, run["id"], run, result, pitch=pixel if pixel else 0.5)
+            except Exception as error:                     # noqa: BLE001  (the bundle stands without it)
+                message = f"{type(error).__name__}: {error}"
+                run["notes"] = run.get("notes", []) + [f"re-analyses not computed ({message}); run hamrvis jitter"]
+                log(f"  WARNING: re-analyses not computed: {message}")
     _write_manifest(out, manifest)
 
 
@@ -1060,8 +1207,9 @@ def _prepare_out(out, request):
 
 
 # ------------------------------------------------------------------------------------------------ driver
-def _tables_stage(r, sd, e, opts, work):
-    """reduce_tables, or its saved results if an interrupted reduce got past it (grain.txt may take long to parse)."""
+def _tables_stage(r, sd, e, opts, work, w_of_step=None):
+    """reduce_tables, or its saved results if an interrupted reduce got past it (grain.txt may take long to parse).
+    w_of_step: the write window of each step (the accumulator's per-window decisions, a HAMR write)."""
     state = os.path.join(work, "tables.json")
     if os.path.exists(state):
         s = json.load(open(state))
@@ -1071,7 +1219,7 @@ def _tables_stage(r, sd, e, opts, work):
         if not s["series"]:
             return None, None
         with np.load(os.path.join(work, "tables.npz")) as z:
-            acc = GrainAccumulator(len(e["grains"]["id"]), s["decision"])
+            acc = GrainAccumulator(len(e["grains"]["id"]), s["decision"], s.get("n_windows", 0))
             acc.n = s["n"]
             for k in acc.ARRAYS:
                 setattr(acc, k, z[k])
@@ -1082,7 +1230,7 @@ def _tables_stage(r, sd, e, opts, work):
         for _, t, *_ in run_snapshots(r.dirs, e["dt"]):
             step = int(round(t / e["dt"]))
             check_steps.update((step, step - 1))
-    lead, series = reduce_tables(r.dirs, sd, e, opts, check_steps)
+    lead, series = reduce_tables(r.dirs, sd, e, opts, check_steps, w_of_step)
     if series:
         acc = series["acc"]
         steps = sorted(series["frames"])
@@ -1092,7 +1240,8 @@ def _tables_stage(r, sd, e, opts, work):
                      **{k: getattr(acc, k) for k in acc.ARRAYS})
         os.replace(os.path.join(work, "tables.tmp"), os.path.join(work, "tables.npz"))
     _save_json(state, dict(entry=e, series=bool(series), n=series["acc"].n if series else 0,
-                           decision=series["acc"].decision if series else 0))
+                           decision=series["acc"].decision if series else 0,
+                           n_windows=series["acc"].n_windows if series else 0))
     return lead, series
 
 
@@ -1155,10 +1304,18 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
         e["source_files"] = {f: [os.path.getsize(os.path.join(run, f)), int(os.path.getmtime(os.path.join(run, f)))]
                              for f in (inp.name, vp.output_name(run), "grain.txt", "dipole-field.txt")
                              if f and os.path.exists(os.path.join(run, f))}
-        lead, series = _tables_stage(r, sd, e, opts, work)
-        reduce_atoms(r.dirs, sd, e, series, volume, every, workers, layer_factor, opts, work)
+        w_of_step, h = None, None
         if r.type == "hamr":
             h = vp.Hamr(run, r.dirs)
+            steps_grid = np.arange(h.eq, h.eq + max(int(h.laser_steps), 0) + 1, dtype=np.int64)
+            wins = write_windows(h, steps_grid)
+            if wins:
+                w_of_step = np.full(int(steps_grid.max()) + 1, -1, np.int16)
+                for wi, (_, _, _, s0, s1) in enumerate(wins):
+                    w_of_step[s0:s1 + 1] = wi
+        lead, series = _tables_stage(r, sd, e, opts, work, w_of_step)
+        reduce_atoms(r.dirs, sd, e, series, volume, every, workers, layer_factor, opts, work)
+        if r.type == "hamr":
             e["hamr"] = h.params()
             if h.written_source == "formula":
                 e["notes"] = e.get("notes", []) + [f"bits written per track ({h.written} of {h.bits_per_track}) taken from "

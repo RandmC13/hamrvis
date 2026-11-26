@@ -6,6 +6,6 @@ abstract: "Reduce and view VAMPIRE heat-assisted magnetic recording simulations.
 authors:
   - family-names: Jenkins
     given-names: Sam
-version: 1.0.0
-date-released: 2026-11-12
+version: 1.2.0
+date-released: 2026-11-23
 license: BSD-2-Clause

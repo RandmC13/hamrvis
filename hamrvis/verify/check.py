@@ -14,6 +14,10 @@ stored encodings and roundings:
     dipole cells          float32 of dipole-field.txt's fields, atoms per cell exact
     head parameters       input values in VAMPIRE's units
 
+MARS/LLB runs: the reference reader has no MARS counterpart (it would duplicate hamrvis.llb), so a
+type-"llb" run is checked for internal consistency only -- the grain series files match the manifest's
+frames and grains, and the frame lead's times are strictly increasing.
+
 Run on a bundle next to the run directories it was made from (their paths are the manifest's segments):
     hamrvis verify <bundle> [--run ID ...] [--every N] [--json FILE]
 --every N compares every N-th snapshot (lowest |m| is then not checked). The result is stored in the manifest
@@ -70,6 +74,28 @@ def check_run(bundle, e, res, every=1, log=None):
     """Every check of one run (manifest entry e) of the bundle."""
     rid, d, src, segs = e["id"], os.path.join(bundle, e["id"]), e["source"], e["segments"]
     say = log or (lambda m: None)
+
+    if e["type"] == "llb":
+        # the independent reader covers VAMPIRE runs only (a MARS file reader would just duplicate
+        # hamrvis.llb); for a MARS/LLB run check the bundle's internal consistency instead
+        res.add(rid, "MARS/LLB run", 0, 0.0, "not checked against raw files", True,
+                "(verify's reference reader covers VAMPIRE runs only)")
+        gs = e.get("grain_series") or {}
+        nF, nG = int(gs.get("frames", 0)), len(e["grains"]["id"])
+        is32 = gs.get("dtype") == "f32"
+        gname = "grains.f32" if is32 else "grains.i16"
+        gsize = nF * nG * 4 * (4 if is32 else 2)
+        gpath, lpath = os.path.join(d, gname), os.path.join(d, "grain_lead.f64")
+        ok = (os.path.isfile(gpath) and os.path.getsize(gpath) == gsize
+              and os.path.isfile(lpath) and os.path.getsize(lpath) == nF * 2 * 8)
+        res.add(rid, "grain series files", 4 * nF * nG, 0.0, "exact", ok,
+                f"{gname}: {nF} frames x {nG} grains x 4, lead {nF} x 2")
+        if ok:
+            t = np.fromfile(lpath, np.float64).reshape(-1, 2)[:, 0]
+            up = bool((np.diff(t) > 0).all())
+            res.add(rid, "frame times increasing", len(t), 0.0, "strictly increasing", up,
+                    f"{t[0] * 1e9:g} to {t[-1] * 1e9:g} ns" if up else "not strictly increasing")
+        return
 
     # output table
     cols, parts = None, []

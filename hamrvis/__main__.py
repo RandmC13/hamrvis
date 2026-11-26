@@ -74,6 +74,9 @@ def main():
     r.add_argument("--jitter-lag", default="measured", metavar="measured|tf|NM",
                    help="freeze lag for the jitter results: measured (default: the isotherm the transitions lie on), "
                         "tf (from T_f) or a lag in nm")
+    r.add_argument("--pixel", type=float, metavar="NM",
+                   help="pixel-mesh pitch (nm) a granular (MARS/LLB) run is read on: its per-window analysis and "
+                        "its re-analyses (default 0.5; ignored for VAMPIRE runs)")
     for k, what in (("decision", "m_z|m| below this in the final direction = not yet decided"),
                     ("heated", "|m| below this at some point = the grain was melted"),
                     ("settled", "|final m_z|m|| below this = still disordered at the end"),
@@ -109,10 +112,18 @@ def main():
         from . import inspect
         inspect.inspect(a.runs, a.order, _opts(a))
     elif a.cmd == "reduce":
+        from . import llb
         opts = _opts(a)
-        opts.update(jitter=not a.no_jitter, jitter_lag=_jitter_lag(a.jitter_lag))
-        red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, Tc=a.tc, workers=a.workers, name=a.name,
-                   layer_factor=a.layer_factor, order=a.order, opts=opts)
+        if llb.run_dirs(a.runs):
+            if red.rn.candidates(a.runs):
+                raise SystemExit("a mix of VAMPIRE and MARS/LLB runs: reduce each kind in its own bundle "
+                                 "(the bundles hold different kinds of data)")
+            opts = dict(opts, tc=a.tc, jitter=not a.no_jitter, jitter_lag=_jitter_lag(a.jitter_lag), pixel=a.pixel)
+            llb.reduce(a.runs, a.out, name=a.name, opts=opts)
+        else:
+            opts.update(jitter=not a.no_jitter, jitter_lag=_jitter_lag(a.jitter_lag))
+            red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, Tc=a.tc, workers=a.workers, name=a.name,
+                       layer_factor=a.layer_factor, order=a.order, opts=opts)
     elif a.cmd == "verify":
         if a.every < 1:
             raise SystemExit("--every must be 1 or more")

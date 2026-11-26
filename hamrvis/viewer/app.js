@@ -1,8 +1,11 @@
 // hamrvis viewer: loads a bundle made by `hamrvis reduce` (docs/bundle-format.md) and draws it.
 // Data comes from bundle/<path> over HTTP (`hamrvis view`) or from window.HV_EMBED (`hamrvis export`).
 "use strict";
-const HAMRVIS_VERSION = "1.0.0"; // same as hamrvis/__init__.py (a test checks)
-const ANALYSIS_MODEL = "0.9.1";   // first hamrvis version whose write analysis matches the current one (docs/how-it-works.md)
+const HAMRVIS_VERSION = "1.2.0"; // same as hamrvis/__init__.py (a test checks)
+const ANALYSIS_MODEL = "1.2.0";   // first hamrvis version whose write analysis matches the current one (docs/how-it-works.md):
+                                  // the analysed per-track write — one window per track write, the earlier-written
+                                  // tracks re-read (profile only) after each later adjacent write; the 1.1.x
+                                  // per-set spatial analysis retires with it
 const older = v => !v || v.split(".").map(Number).reduce((c, x, i) => c || x - (+ANALYSIS_MODEL.split(".")[i] || 0), 0) < 0;
 
 // ------------------------------------------------------------------------------------------------ bundle access
@@ -35,7 +38,7 @@ async function tryBuf(path) { try { return await getBuf(path); } catch (e) { ret
 // ------------------------------------------------------------------------------------------------ state
 const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", layer: 0, smooth: 1, sel: -1, hov: -1, ysec: 0,
             z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
-            win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, follow: true,
+            win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, dy: null, follow: true, wv: 0, setSel: 0, reSel: -1,
             lag: { mode: "measured", custom: 0, centres: "" } };   // freeze lag used to score the write (viewer state only)
 const D = {};                                                    // per-stage data, filled by loadStage
 const REC = {};                                                  // the values each chart last drew, read back by the tests
@@ -88,6 +91,51 @@ function Model(p) {
   const passStep = (x, track) => p.eq + track * p.nt + Math.round((x + p.BL / 2 + p.NPS) / p.step_nm) - 1;
   return { p, head, field, T, inBox, bit, peakT, passStep, trackY };
 }
+// The head model for MARS/LLB runs. What Model() reconstructs for VAMPIRE -- the head position,
+// the applied field, the grain temperature -- is *recorded* by MARS: the writer_trajectory.dat
+// row at the frame's time gives the writer/laser/field centres (traj.f32, 10 columns: time,
+// writer x/y, laser x/y, field x/y, track, |field|, field z) and the per-grain snapshot
+// temperatures give each grain's heat. e.hamr holds the measured geometry (bit length, tracks,
+// the field offset behind the laser, the fitted laser widths) and the recorded bit cells tell
+// which bit the field is over. Film x was rebased (bit 0's left edge at x = 0) so the recorded
+// field centre lands exactly on the 0-based bit cells a viewer overlay draws from head().
+function LlbModel(e) {
+  const p = e.hamr, L = e.llb, nc = L.traj.columns.length, rows = L.traj.rows;
+  const iT = 0, iWX = 1, iWY = 2, iLX = 3, iLY = 4, iFX = 5, iFY = 6, iTrack = 7, iFA = 8, iFZ = 9;
+  const gMemo = new Map();                                          // (x, y) -> grain: the grain history asks one grain, every frame
+  const gAt = (x, y) => { const k = x + " \x00" + y; if (!gMemo.has(k)) gMemo.set(k, grainAt(x, y)); return gMemo.get(k); };
+  const d0 = () => cur();
+  const rowOf = (d, t) => Math.max(0, Math.min(rows - 1, Math.round((t - d.llbT[iT]) / ((rows > 1 ? (d.llbT[(rows - 1) * nc + iT] - d.llbT[iT]) / (rows - 1) : 1e-9)))));
+  const frame = (d, step) => Math.max(0, Math.min(d.nF - 1, Math.round(step) - 1));
+  const tracksY = (L.tracks || []).map(t => t.y);
+  const head = step => {                                           // the laser centre; the field box is drawn at x - NPS (see the film code)
+    const d = d0(), f = frame(d, step), r = rowOf(d, d.time[f]) * nc;
+    return { x: d.llbT[r + iLX], y: d.llbT[r + iLY], on: d.llbT[r + iFA] > 1e-6, track: d.llbT[r + iTrack] | 0, j: 0, wx: d.llbT[r + iWX] };
+  };
+  const field = step => { const d = d0(), r = rowOf(d, d.time[frame(d, step)]) * nc;
+    return d.llbT[r + iFZ] / p.field_uz; };                        // the recorded |B| along the field; * field_uz gives the recorded field z (T)
+  const T = (x, y, step) => { const d = d0(), g = gAt(x, y); return g >= 0 && d.gT ? d.gT[frame(d, step) * d.nG + g] : p.Tmin; };
+  const peakT = (x, y) => { const d = d0(), g = gAt(x, y); return g >= 0 && d.peakT ? d.peakT[g] : p.Tmax; };
+  const inBox = (x, y, h) => h.on && Math.abs(x - (h.x - p.NPS)) <= p.box_x / 2 && Math.abs(y - h.y) <= p.box_y / 2;
+  const bit = step => {                                            // [track, bit] the field is over, or null
+    const d = d0(), r = rowOf(d, d.time[frame(d, step)]) * nc, fx = d.llbT[r + iFX], track = d.llbT[r + iTrack] | 0;
+    for (const b of L.bits || []) if (b.track === track && fx >= b.x0 && fx < b.x1) return [track, b.bit];
+    return null;
+  };
+  const passMemo = new Map();                                      // the scan is static per stage: (x, track) -> step, kept after the first sweep
+  const passStep = (x, track) => {                                 // the last step the laser centre was over this x of the track
+    const k = track + " \x00 " + x;
+    const m = passMemo.get(k);
+    if (m !== undefined) return m;
+    const d = d0(); let res = null;
+    for (let f = d.nF - 1; f >= 0; f--) { const r = rowOf(d, d.time[f]) * nc;
+      if (Math.abs(d.llbT[r + iLX] - x) < p.BL / 2 && (d.llbT[r + iTrack] | 0) === track) { res = f + 1; break; } }
+    passMemo.set(k, res);
+    return res;
+  };
+  const trackY = t => tracksY.length ? tracksY[Math.min(t, tracksY.length - 1)] : p.pad + (t + .5) * p.TW;
+  return { p, head, field, T, inBox, bit, peakT, passStep, trackY };
+}
 
 // ------------------------------------------------------------------------------------------------ write scoring
 // the freeze lag at a distance dy from the track centre (reduce.curved_lag): the T_f isotherm through the lag on the
@@ -95,13 +143,13 @@ function Model(p) {
 const curvedLag = (p, lag, dy) => Math.sqrt(Math.max(0, lag * lag - (p.sigma_x / p.sigma_y) ** 2 * dy * dy));
 const trackCentre = (p, t) => p.TW * (Math.floor(t * (p.written ?? p.bits_per_track) / Math.max(p.bits_per_track, 1)) + 0.5) + p.pad;
 // Port of reduce.write_analysis's grain-to-bit assignment (reduce.intended_bit): grain g lies in bit
-// floor((x + lag(dy)) / BL) of its track and is intended to point along that bit's field. Category, decision and final
-// state do not depend on the lag.
+// floor((x + lag(dy) - x0) / BL) of its track (x0 = p.bit_x0, the cell origin, e.g. the MARS padding-x fit)
+// and is intended to point along that bit's field. Category, decision and final state do not depend on the lag.
 function scoreGrains(e, lag) {
   const p = e.hamr, seq = p.sequence, n = p.bits_per_track;
   return e.analysis.grains.map((a, g) => {
     const cl = lag ? curvedLag(p, lag, e.grains.y[g] - trackCentre(p, a.track)) : 0;
-    const b = Math.floor((e.grains.x[g] + cl) / p.BL), k = a.track * n + b;
+    const b = Math.floor((e.grains.x[g] + cl - ((p.bit_x0 && p.bit_x0[a.track]) || 0)) / p.BL), k = a.track * n + b;
     const intended = Math.sign((b >= 0 && b < n && k < seq.length ? seq[k] : 0) * p.field_uz) || 0;
     const scored = a.category !== "unheated" && a.category !== "undecided" && a.category !== "empty";
     return { ...a, bit: b, intended, correct: scored && intended !== 0 && Math.sign(a.final) === intended };
@@ -182,9 +230,26 @@ async function loadStage(st) {
     d.top = new Map(); d.vol = new Map();
   }
   if (e.dipole) d.B = new Float32Array(await getBuf(`${st}/dipole.f32`));
-  if (e.hamr) d.model = Model(e.hamr);
-  d.an0 = e.analysis && e.hamr ? e.analysis.grains : null;            // as reduced; d.an is rescored at the lag in use
-  d.an = d.an0 ? scoreGrains(e, lagOf(e).lag) : e.analysis ? e.analysis.grains : null;
+  if (e.llb) {                                                     // the recorded MARS curves the model below reads
+    d.llbT = new Float32Array(await getBuf(`${st}/${e.llb.traj.file}`));
+    if (e.llb.grain_T) {
+      d.gT = new Float32Array(await getBuf(`${st}/${e.llb.grain_T}`));
+      d.peakT = new Float32Array(d.nG);
+      for (let f = 0; f < d.nF; f++) { const o = f * d.nG; for (let g = 0; g < d.nG; g++) if (d.gT[o + g] > d.peakT[g]) d.peakT[g] = d.gT[o + g]; }
+    }
+    if (e.sets && e.pixel) {                                        // the per-set pixel profiles (the stratified spatial analysis)
+      const sp = await tryBuf(`${st}/${e.pixel.profile_file || "set_profiles.f32"}`);
+      if (sp) { d.setProf = new Float32Array(sp); d.setNx = e.pixel.nx; }
+    }
+  }
+  d.model = e.hamr ? (e.llb ? LlbModel(e) : Model(e.hamr)) : null;
+  // one view per write window (each window: the head writing one track). A multi-window run's entry keeps its
+  // per-window analyses (with their own T_f, lag and grain decisions) and jitter results in lists, one per view;
+  // each view's merged entry carries that window's keys, so every read below works unchanged per window
+  d.views = Array.isArray(e.analysis)
+    ? e.analysis.map((w, i) => ({ label: `Track ${w.track} (${fmt(w.window[0], 1)}–${fmt(w.window[1], 1)} ns)`, e: Object.assign({}, e, w, { jitter: Array.isArray(e.jitter) ? e.jitter[i] : e.jitter }) }))
+    : [{ label: "All", e }];
+  recomputeAn(d);                                                  // as reduced; d.an is rescored at the lag in use
   return (D[st] = d);
 }
 // snapshot grid encodings (reduce --precision): array type, scale, empty-pixel marker
@@ -295,11 +360,28 @@ function lagOf(W) {
 }
 const lagText = W => { const l = lagOf(W); return `lag ${fmt(l.lag, 2)} nm (${l.src})`; };
 const writeOf = d => d.e.hamr ? d.e : d.e.ref ? S.M.byId[d.e.ref] : null;
+// ------------------------------------------------------------------------------------------------ write view
+// A run's write views, one per write window (the head writing one track): each view's merged entry carries
+// that window's T_f, freeze lag, decisions and jitter, and every analysis read below goes through viewE(d).
+// A single-window run has one view ("All") with the entry itself.
+const viewE = d => { const vs = d.views || [], i = Math.max(0, Math.min(S.wv || 0, vs.length - 1)); return vs[i] ? vs[i].e : d.e; };
+const viewLabel = d => { const vs = d.views || [], i = Math.max(0, Math.min(S.wv || 0, vs.length - 1)); return vs[i] ? vs[i].label : "All"; };
+function recomputeAn(d) {   // the analysed grains and scored an at the active view + lag in use
+  const ve = viewE(d);
+  d.an0 = ve.analysis && ve.hamr ? ve.analysis.grains : null;
+  d.an = d.an0 ? scoreGrains(ve, lagOf(ve).lag) : (ve.analysis ? ve.analysis.grains : null);
+  delete d.bitIdx;
+}
 function applyLag() {   // rescore every loaded write and drop what was built from the old lag
-  for (const d of Object.values(D)) if (d.an0) { d.an = scoreGrains(d.e, lagOf(d.e).lag); delete d.bitIdx; }
+  for (const d of Object.values(D)) if (d.an0) { d.an = scoreGrains(viewE(d), lagOf(viewE(d)).lag); delete d.bitIdx; }
   for (const k in _cells) delete _cells[k];
   _st = null;                                                     // the space-time image colours against the intended bit
-  syncControls(); drawAnalysis(); drawDetails(); redraw();
+  syncControls(); drawAnalysis(); drawSets(); drawDetails(); redraw();
+}
+function setView(d) {   // switch the run's active write window: rescore at its lag and drop what was built from the old one
+  recomputeAn(d);
+  _st = null;
+  syncControls(); drawAnalysis(); drawSets(); drawDetails(); redraw();
 }
 // Pixel geometry along one axis: pixel i spans o + i p to o + (i + 1) p (nm). The reducer puts an atom at x in column
 // rint(x / a) // f (a: atom spacing, f atoms per pixel), so atom grids start half an atom spacing below 0 (aGeo);
@@ -390,8 +472,9 @@ function putImage(ctx, im, w, yTop, yBot, smooth = false) {
 }
 
 // ------------------------------------------------------------------------------------------------ film window
-// One x window (S.win, nm) for every lane on the film axis. Lanes on the film show it at the true aspect ratio; a film
-// taller than its lane scrolls in y (S.y0: y at the bottom of the lane), one too flat for its lane is stretched in y.
+// One x window (S.win, nm) for every lane on the film axis, and the film's shown y range: S.y0..S.y0 + S.dy (S.dy
+// null or Ly(): the whole film; smaller: a band, at its own vertical scale). Lanes show that rectangle x and y each
+// at their own scale; with S.dy at Ly() and the default x window that is the film at its true aspect ratio.
 const MIN_FILM_PX = 120;
 const span = () => S.win.x1 - S.win.x0;
 const isDefaultWindow = () => S.win.x0 === 0 && S.win.x1 === S.dspan;
@@ -409,14 +492,26 @@ function setWindow(x0, x1) {
 }
 const pixelNm = () => { const d = cur(); return d.grid ? d.grid.pitch_nm : d.e.grain_map ? d.e.grain_map.pitch_nm : 0.25; };
 function zoomAt(x, factor) { setWindow(x - (x - S.win.x0) * factor, x + (S.win.x1 - x) * factor); }
+// the exact window edges, kept in step with S.win / S.y0 + S.dy (the user's typing is left alone until it is committed)
+function syncWindowInputs() {
+  const a = $("win-x0"), b = $("win-x1");
+  if (!a) return;
+  if (document.activeElement !== a) a.value = +S.win.x0.toFixed(3);
+  if (document.activeElement !== b) b.value = +S.win.x1.toFixed(3);
+  const dy = S.dy == null ? Ly() : Math.max(S.dy, 1), c = $("win-y0"), e = $("win-y1");
+  if (document.activeElement !== c) c.value = +S.y0.toFixed(3);
+  if (document.activeElement !== e) e.value = +(S.y0 + dy).toFixed(3);
+}
 function filmH(w) {
-  const h = Math.round(w * Ly() / S.dspan);
+  const dy = S.dy == null ? Ly() : Math.max(S.dy, 1);
+  const h = Math.round(w * dy / span());
   return Ly() > Lx() ? Math.min(h, Math.round(.6 * innerHeight)) : h;
 }
 function filmScale(w, h) {
-  const sx = w / span(), full = Ly() * sx <= h + 1;
-  const sy = full ? h / Ly() : sx, y0 = full ? 0 : Math.max(0, Math.min(Ly() - h / sy, S.y0));
-  return { sx, sy, y0, y1: full ? Ly() : y0 + h / sy, scrolled: !full, py: y => h - (y - y0) * sy };
+  const dy = S.dy == null ? Ly() : Math.max(S.dy, 1);
+  const y0 = Math.max(0, Math.min(Ly() - dy, S.y0));
+  return { sx: w / span(), sy: h / dy, y0, y1: y0 + dy, scrolled: dy < Ly() - 1e-9,
+           py: y => h - (y - y0) * (h / dy) };
 }
 function filmImage(V, nx, ny, colour, w, h, smooth, gx, gy = gx) {
   const im = gridImage(nx, ny, colour, gx, gy, V.y0, V.y1, w, h);
@@ -489,7 +584,7 @@ function drawFilm(ctx, w, h) {
       e.grains.outline.forEach((o, g) => { if (!o) return; const c = grainColour(d, S.f, g); ctx.fillStyle = `rgb(${c})`; ctx.beginPath();
         o.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, h - y * sy) : ctx.moveTo(x * sx, h - y * sy)); ctx.fill(); });
       ctx.restore();
-      note = "approximate Voronoi outlines (no atom coordinates)";
+      note = d.e.llb ? "exact cell polygons (an LLB run has no atom grid)" : "approximate Voronoi outlines (no atom coordinates)";
     }
   } else {
     let img = pixelImage(d, view, V, w, h);
@@ -534,12 +629,21 @@ function drawFilm(ctx, w, h) {
   }
   setNote("map", [note, `section y ${fmt(S.ysec)} nm`, scrollNote(V)]);
 }
+// The write entry the stage's write reads go through: the active write window's merged entry (on a
+// multi-window run it carries that window's own T_f and lag), the entry itself for a single-window run;
+// for a read stage, its referenced write's (from the manifest, since the write needs not be loaded).
+const writeEntry = d => {
+  const w = d.e.hamr ? d.e : (d.e.ref ? S.M.byId[d.e.ref] : null);
+  if (!w || !w.hamr) return null;
+  const A = w.analysis, n = Array.isArray(A) ? A.length : 1, i = Math.max(0, Math.min(S.wv || 0, n - 1));
+  return Array.isArray(A) ? Object.assign({}, w, A[i], { jitter: Array.isArray(w.jitter) ? w.jitter[i] : w.jitter }) : w;
+};
 // bit cells: each bit's region (shifted upstream by the freeze lag) on every track; the band hotter than T_f
 function cellGeom(d = cur()) {
-  const W = d.e.hamr ? d.e : d.e.ref && S.M.byId[d.e.ref]; if (!W || !W.hamr) return null;
-  const p = W.hamr, lag = lagOf(W).lag, Tc = W.Tc;
+  const W = writeEntry(d); if (!W || !W.hamr) return null;
+  const p = W.hamr, L = lagOf(W), Tc = W.Tc;
   const half = Tc > p.Tmin && Tc < p.Tmax ? p.sigma_y * Math.sqrt(2 * Math.log((p.Tmax - p.Tmin) / (Tc - p.Tmin))) : 0;
-  return { p, lag, Tc, half };
+  return { p, lag: L.lag, src: L.src, Tc, half };
 }
 // atom-weighted grain shares of every bit cell, inside the writable band (|y - track centre| <= half, or the
 // whole track without a T_f): [{t, b, want, parts: [[grain, weight], ...]}], from the grain map when there is one
@@ -548,17 +652,17 @@ function cellParts(d) {
   if (_cells[d.st]) return _cells[d.st];
   const C = cellGeom(d), p = C.p, out = [], M = d.e.grain_map, e = d.e;
   for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {
-    const yc = p.pad + (t + .5) * p.TW, hw = C.half || p.TW / 2, cl = dy => C.lag ? curvedLag(p, C.lag, dy) : 0;
+    const yc = p.pad + (t + .5) * p.TW, hw = C.half || p.TW / 2, cl = dy => C.lag ? curvedLag(p, C.lag, dy) : 0, x0t = (p.bit_x0 && p.bit_x0[t]) || 0;
     const w = new Map();
     if (M && d.gmap) {
       const gg = aGeo(d, M.pitch_nm), cx = pixC(d, M.pitch_nm);
       for (let iy = Math.max(0, pixOf(gg, yc - hw)); iy < Math.min(M.ny, pixOf(gg, yc + hw) + 1); iy++) if (Math.abs(cx(iy) - yc) <= hw) {
-        const x0 = b * p.BL - cl(cx(iy) - yc), x1 = x0 + p.BL;
+        const x0 = x0t + b * p.BL - cl(cx(iy) - yc), x1 = x0 + p.BL;
         for (let ix = Math.max(0, pixOf(gg, x0)); ix < Math.min(M.nx, pixOf(gg, x1) + 1); ix++) if (cx(ix) >= x0 && cx(ix) < x1) {
           const g = d.gmap[iy * M.nx + ix]; if (g >= 0) w.set(g, (w.get(g) || 0) + 1);
         }
       }
-    } else e.grains.x.forEach((x, g) => { const y = e.grains.y[g], x0 = b * p.BL - cl(y - yc); if (x >= x0 && x < x0 + p.BL && Math.abs(y - yc) <= hw) w.set(g, e.grains.atoms[g]); });
+    } else e.grains.x.forEach((x, g) => { const y = e.grains.y[g], x0 = x0t + b * p.BL - cl(y - yc); if (x >= x0 && x < x0 + p.BL && Math.abs(y - yc) <= hw) w.set(g, e.grains.atoms[g]); });
     out.push({ t, b, want: Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), parts: [...w] });
   }
   return (_cells[d.st] = out);
@@ -569,40 +673,40 @@ function drawCells(ctx, sx, sy, h) {
   const C = cellGeom(); if (!C) return "";
   const { p, lag, Tc, half } = C;
   // bit b's border on a track centred at yc, from dy0 to dy1 (curved like the T_f isotherm), as one path
-  const border = (b, yc, dy0, dy1, first = true) => { for (let i = 0; i <= 24; i++) { const dy = dy0 + (dy1 - dy0) * i / 24, X = (b * p.BL - curvedLag(p, lag, dy)) * sx, Y = h - (yc + dy) * sy;
+  const border = (b, yc, dy0, dy1, first = true, X0 = 0) => { for (let i = 0; i <= 24; i++) { const dy = dy0 + (dy1 - dy0) * i / 24, X = (X0 + b * p.BL - curvedLag(p, lag, dy)) * sx, Y = h - (yc + dy) * sy;
     if (i === 0 && first) ctx.moveTo(X, Y); else ctx.lineTo(X, Y); } };
   ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "center";
   for (let t = 0; t < p.n_tracks; t++) {
-    const y0 = p.pad + t * p.TW, y1 = y0 + p.TW, yc = y0 + p.TW / 2;
+    const y0 = p.pad + t * p.TW, y1 = y0 + p.TW, yc = y0 + p.TW / 2, x0t = (p.bit_x0 && p.bit_x0[t]) || 0;
     ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1; ctx.globalAlpha = .7; ctx.setLineDash([3, 3]);
-    for (let b = 0; b <= p.bits_per_track; b++) { ctx.beginPath(); border(b, yc, y0 - yc, y1 - yc); ctx.stroke(); }
-    ctx.setLineDash([]); ctx.strokeRect(-lag * sx, h - y1 * sy, p.bits_per_track * p.BL * sx, p.TW * sy);
+    for (let b = 0; b <= p.bits_per_track; b++) { ctx.beginPath(); border(b, yc, y0 - yc, y1 - yc, true, x0t); ctx.stroke(); }
+    ctx.setLineDash([]); ctx.strokeRect((x0t - lag) * sx, h - y1 * sy, p.bits_per_track * p.BL * sx, p.TW * sy);
     if (half) { ctx.lineWidth = 1.6; ctx.globalAlpha = .9;
-      for (const yy of [yc - half, yc + half]) { ctx.beginPath(); ctx.moveTo(-lag * sx, h - yy * sy); ctx.lineTo((p.bits_per_track * p.BL - lag) * sx, h - yy * sy); ctx.stroke(); } }
+      for (const yy of [yc - half, yc + half]) { ctx.beginPath(); ctx.moveTo((x0t - lag) * sx, h - yy * sy); ctx.lineTo((x0t + p.bits_per_track * p.BL - lag) * sx, h - yy * sy); ctx.stroke(); } }
     ctx.globalAlpha = 1; ctx.fillStyle = css("--ink");
-    for (let b = 0; b < p.bits_per_track; b++) if (p.BL * sx > 14) ctx.fillText(b + 1, ((b + .5) * p.BL - lag) * sx, h - y1 * sy + 12);
+    for (let b = 0; b < p.bits_per_track; b++) if (p.BL * sx > 14) ctx.fillText(b + 1, ((x0t + (b + .5) * p.BL - lag) * sx), h - y1 * sy + 12);
   }
   const d = cur();
   if (S.pol && d.g) {   // outline each cell's writable part in the colour of its mean m_z; mark it against the bit
     const hw = half || p.TW / 2;
     for (const c of cellParts(d)) {
-      const v = cellMz(d, c, S.f), yc = p.pad + (c.t + .5) * p.TW;
-      const outline = () => { ctx.beginPath(); border(c.b, yc, -hw, hw); border(c.b + 1, yc, hw, -hw, false); ctx.closePath(); };
+      const v = cellMz(d, c, S.f), yc = p.pad + (c.t + .5) * p.TW, X0 = (p.bit_x0 && p.bit_x0[c.t]) || 0;
+      const outline = () => { ctx.beginPath(); border(c.b, yc, -hw, hw, true, X0); border(c.b + 1, yc, hw, -hw, false, X0); ctx.closePath(); };
       ctx.strokeStyle = css("--ink"); ctx.lineWidth = 5; outline(); ctx.stroke();              // halo
       ctx.strokeStyle = Math.abs(v) < .05 ? css("--mid") : css(v > 0 ? "--up" : "--down"); ctx.lineWidth = 3; outline(); ctx.stroke();
       if (c.want && p.BL * sx > 10) {
-        const ok = bitOk(d, c, S.f), tx = ((c.b + .5) * p.BL - curvedLag(p, lag, hw)) * sx, ty = h - (yc - hw) * sy + 16;
+        const ok = bitOk(d, c, S.f), tx = (X0 + (c.b + .5) * p.BL - curvedLag(p, lag, hw)) * sx, ty = h - (yc - hw) * sy + 16;
         ctx.font = `800 14px ${css("--font")}`; ctx.lineWidth = 3; ctx.strokeStyle = css("--lane");
         ctx.strokeText(ok ? "✓" : "✗", tx, ty); ctx.fillStyle = css(ok ? "--ok" : "--bad"); ctx.fillText(ok ? "✓" : "✗", tx, ty);
       }
     }
   }
-  return `bit cells shifted ${fmt(lag)} nm upstream on the track centre (${lagOf(writeOf(cur())).src}), curved like the T_f isotherm; solid: ${fmt(Tc, 0)} K band, ±${fmt(half)} nm` +
+  return `bit cells shifted ${fmt(lag)} nm upstream on the track centre (${C.src}), curved like the T_f isotherm; solid: ${fmt(Tc, 0)} K band, ±${fmt(half)} nm` +
     (S.pol ? "; outline: sign of the cell's mean m_z inside the band (grey: |m_z| < 0.05)" : "");
 }
 // laser isotherms drawn on the film and keyed in the legend: freezing T solid, then dashed, dash-dot, dotted with falling T
 function isotherms(d) {
-  const p = d.model.p, Tc = d.e.Tc, dashes = [[10, 4], [6, 3, 1.5, 3], [1.5, 3]];
+  const p = d.model.p, Tc = viewE(d).Tc, dashes = [[10, 4], [6, 3, 1.5, 3], [1.5, 3]];
   const others = [600, 500, 400].filter(T => T > p.Tmin && T < p.Tmax && Math.abs(T - Tc) > 15);
   return [...(Tc > p.Tmin && Tc < p.Tmax ? [{ T: Tc, w: 2.4, dash: [] }] : []), ...others.map((T, i) => ({ T, w: 1.4, dash: dashes[i] }))];
 }
@@ -710,8 +814,8 @@ function filmTip(x, y) {
   }
   if (d.model) rows.push([mk("laser T now", "c"), `${fmt(d.model.T(x, y, d.steps[S.f]), 0)} K`], [mk("peak laser T", "c"), `${fmt(d.model.peakT(x, y), 0)} K`]);
   if (S.cells && S.pol && d.g && cellGeom(d)) {
-    const C = cellGeom(d), p = C.p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW)));
-    const b = Math.floor((x + (C.lag ? curvedLag(p, C.lag, y - (p.pad + (t + .5) * p.TW)) : 0)) / p.BL);
+    const C = cellGeom(d), p = C.p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW))), X0 = (p.bit_x0 && p.bit_x0[t]) || 0;
+    const b = Math.floor((x + (C.lag ? curvedLag(p, C.lag, y - (p.pad + (t + .5) * p.TW)) : 0) - X0) / p.BL);
     const c = b >= 0 && b < p.bits_per_track ? cellParts(d)[t * p.bits_per_track + b] : null;
     if (c) rows.push([mk(`bit ${b + 1} mean m<sub>z</sub>`, "i"), `${fmt(cellMz(d, c, S.f), 3)} ${c.want ? (bitOk(d, c, S.f) ? "✓" : "✗") : ""}`]);
   }
@@ -777,14 +881,14 @@ function bitsLane() {
     id: "bits", group: "top", title: "Bits", yMode: "px",
     height: () => row(cur().model.p) * shown(cur().model.p),
     draw(ctx, w, h) {
-      const d = cur(), p = d.model.p, lag = lagOf(d.e).lag, bt = d.model.bit(d.steps[S.f]), f = S.f;
+      const d = cur(), we = writeEntry(d), p = d.model.p, lag = we && we.hamr ? lagOf(we).lag : 0, bt = d.model.bit(d.steps[S.f]), f = S.f;
       ctx.clearRect(0, 0, w, h);
       ctx.font = `600 11.5px ${css("--font")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
       const t0 = firstTrack(d, p);
       for (let t = t0; t < t0 + shown(p); t++) {
-        const y0 = (shown(p) - 1 - (t - t0)) * row(p) + head(p);
+        const y0 = (shown(p) - 1 - (t - t0)) * row(p) + head(p), x0t = (p.bit_x0 && p.bit_x0[t]) || 0;
         for (let b = 0; b < p.bits_per_track; b++) {
-          const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), x0 = X(b * p.BL - lag, w), x1 = X((b + 1) * p.BL - lag, w);
+          const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), x0 = X(x0t + b * p.BL - lag, w), x1 = X(x0t + (b + 1) * p.BL - lag, w);
           if (x1 < 0 || x0 > w) continue;
           ctx.fillStyle = want ? rgb(LUT.m, idxDiv(want * .45)) : css("--rule"); ctx.fillRect(x0 + .5, y0 + 2, x1 - x0 - 1, 18);
           const gs = bitGrains(d, t, b), ok = gs.filter(g => okAt(d, f, d.an[g], g)).length;
@@ -799,22 +903,22 @@ function bitsLane() {
           }
           if (x1 - x0 > 9) { ctx.fillStyle = css("--ink"); ctx.fillText(want > 0 ? "↑" : want < 0 ? "↓" : "0", (x0 + x1) / 2, y0 + 11); }
         }
-        if (bt && bt[0] === t) { ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2; ctx.strokeRect(X(bt[1] * p.BL - lag, w) + 1, y0 + 1, X(p.BL, w) - 2, 20); }
+        if (bt && bt[0] === t) { ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2; ctx.strokeRect(X(x0t + bt[1] * p.BL - lag, w) + 1, y0 + 1, X(p.BL, w) - 2, 20); }
         if (p.n_tracks > 1) {
           const label = `track ${t + 1}`;
           ctx.save(); ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "left";
           ctx.fillStyle = css(bt && bt[0] === t ? "--ink" : "--muted"); ctx.fillText(bt && bt[0] === t ? `${label} · writing` : label, 4, y0 - 6); ctx.restore();
         }
       }
-      setNote("bits", [p.n_tracks > MAX_ROWS ? `tracks ${t0 + 1}–${t0 + shown(p)} of ${p.n_tracks}` : "", p.n_tracks > 1 ? `${p.n_tracks} tracks, as on the film; box: bit under the head` : "", `✓ / melted grains at ${timeText(d, d.time[S.f])}`, lagText(d.e), "grey: not yet written"]);
+      setNote("bits", [p.n_tracks > MAX_ROWS ? `tracks ${t0 + 1}–${t0 + shown(p)} of ${p.n_tracks}` : "", p.n_tracks > 1 ? `${p.n_tracks} tracks, as on the film; box: bit under the head` : "", `✓ / melted grains at ${timeText(d, d.time[S.f])}`, we ? lagText(we) : "", "grey: not yet written"]);
     },
     hover(x, py) {
-      const d = cur(), p = d.model.p, lag = lagOf(d.e).lag, t = rowTrack(d, p, py), b = Math.floor((x + lag) / p.BL);
+      const d = cur(), we = writeEntry(d), p = d.model.p, lag = we && we.hamr ? lagOf(we).lag : 0, t = rowTrack(d, p, py), X0 = (p.bit_x0 && p.bit_x0[t]) || 0, b = Math.floor((x + lag - X0) / p.BL);
       if (b < 0 || b >= p.bits_per_track) return "";
       const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), gs = bitGrains(d, t, b);
       return kv([["bit", `${b + 1} / ${p.bits_per_track}`], p.n_tracks > 1 && ["track", t + 1], [mk("intended", "i"), want > 0 ? "up (+z)" : want < 0 ? "down (−z)" : "no field"],
-        [mk("x", "i"), `${fmt(b * p.BL - lag)}–${fmt((b + 1) * p.BL - lag)} nm`], !written(d, S.f, gs) && ["written", "not yet"], [mk(`✓ at ${timeText(d, d.time[S.f])}`, "i"), `${gs.filter(g => okAt(d, S.f, d.an[g], g)).length} / ${gs.length}`],
-        [mk("✓ at end", "i"), `${gs.filter(g => d.an[g].correct).length} / ${gs.length}`], ["", lagText(d.e)]]);
+        [mk("x", "i"), `${fmt(X0 + b * p.BL - lag)}–${fmt(X0 + (b + 1) * p.BL - lag)} nm`], !written(d, S.f, gs) && ["written", "not yet"], [mk(`✓ at ${timeText(d, d.time[S.f])}`, "i"), `${gs.filter(g => okAt(d, S.f, d.an[g], g)).length} / ${gs.length}`],
+        [mk("✓ at end", "i"), `${gs.filter(g => d.an[g].correct).length} / ${gs.length}`], ["", we ? lagText(we) : ""]]);
     },
   };
 }
@@ -889,8 +993,8 @@ function waveLane() {
       ctx.clearRect(0, 0, w, h);
       const y = v => h / 2 - v / lim * (h / 2 - 8);
       ctx.strokeStyle = css("--rule"); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, y(0)); ctx.lineTo(w, y(0)); ctx.stroke();
-      const wr = cellGeom(d) && (d.e.hamr ? d.e : S.M.byId[d.e.ref]);
-      if (wr) {
+      const wr = writeEntry(d);
+      if (cellGeom(d) && wr) {
         const p = wr.hamr, lag = lagOf(wr).lag, t = trackOfSection(p);
         ctx.strokeStyle = css("--muted"); ctx.setLineDash([2, 3]);
         for (let b = 1; b < p.bits_per_track; b++) if (p.sequence[t * p.bits_per_track + b] !== p.sequence[t * p.bits_per_track + b - 1]) {
@@ -941,7 +1045,7 @@ function buildLanes() {
       const [px, , w, h] = pos(ev), V = filmScale(w, h);
       if (ev.ctrlKey) { ev.preventDefault(); S.follow = false; zoomAt(XI(px, w), Math.exp(ev.deltaY * .004)); return; }   // pinch, or ctrl + wheel
       if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) { if (span() < Lx()) { ev.preventDefault(); S.follow = false; setWindow(S.win.x0 + ev.deltaX * span() / w, S.win.x1 + ev.deltaX * span() / w); } return; }
-      if (L.scroll && V.scrolled) {                                // scroll the film inside the lane; at its ends the page scrolls
+      if (L.scroll && V.scrolled) {                                // pan the shown y band; at its ends the page scrolls
         const y = Math.max(0, Math.min(Ly() - (V.y1 - V.y0), V.y0 - ev.deltaY / V.sy));
         if (y !== V.y0) { ev.preventDefault(); S.follow = false; S.y0 = y; redraw(); }
       }
@@ -998,7 +1102,7 @@ function drawAll() {
     try { g = fit(L.canvas, L.height(w)); L.draw(g.ctx, w, g.h); }
     catch (err) { if (g) laneError(L, g.ctx, w, g.h, err); else console.error(err); }
   }
-  drawMinimap();
+  drawMinimap(); syncWindowInputs();
   drawAxis("axis-top"); if (!$("lanes-bottom").hidden) drawAxis("axis-bottom");
   drawScrub(); drawClock(); drawSt(); drawInspector();
   if (S.tip) S.tip();
@@ -1039,10 +1143,10 @@ function drawScrub() {
   // frames (every bundle so far), drifts after --grain-every keeps an extra last frame. Place by time if that matters.
   const tx = f => f / (d.nF - 1) * w;
   if (d.model) {
-    const p = d.model.p;
+    const p = d.model.p, wo = d.e.llb && d.e.llb.write_order;   // MARS slices the sequence by track id, the laser sweeps them in write order
     for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {
-      const s0 = p.eq + t * p.nt + p.ne + b * p.nb + 1, x0 = tx(frameAt(d, s0)), x1 = tx(frameAt(d, s0 + p.nb - 1));
-      ctx.fillStyle = rgb(LUT.m, idxDiv(Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz) * .3)); ctx.fillRect(x0, 0, x1 - x0, h);
+      const tt = wo ? wo[t] : t, s0 = p.eq + t * p.nt + p.ne + b * p.nb + 1, x0 = tx(frameAt(d, s0)), x1 = tx(frameAt(d, s0 + p.nb - 1));
+      ctx.fillStyle = rgb(LUT.m, idxDiv(Math.sign(p.sequence[tt * p.bits_per_track + b] * p.field_uz) * .3)); ctx.fillRect(x0, 0, x1 - x0, h);
     }
   }
   if (d.out) {
@@ -1140,9 +1244,9 @@ function drawSt() {
   ctx.drawImage(_st.img, left, top, pw, rowH * rows.length);
   const t1 = d.steps[d.nF - 1], t0 = d.steps[0], tx = s => left + (s - t0) / (t1 - t0) * pw, ry = r => top + (r + .5) * rowH;
   if (d.model) {
-    const p = d.model.p;
+    const p = d.model.p, wo = d.e.llb && d.e.llb.write_order;   // MARS slices the sequence by track id, the laser sweeps them in write order
     for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {   // bit windows along the top
-      const s0 = p.eq + t * p.nt + p.ne + b * p.nb, want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz);
+      const tt = wo ? wo[t] : t, s0 = p.eq + t * p.nt + p.ne + b * p.nb, want = Math.sign(p.sequence[tt * p.bits_per_track + b] * p.field_uz);
       ctx.fillStyle = css(want > 0 ? "--up" : want < 0 ? "--down" : "--rule"); ctx.fillRect(tx(s0) + .5, 4, tx(s0 + p.nb) - tx(s0) - 1, 6);
     }
     ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.1; ctx.setLineDash([4, 3]); ctx.beginPath();   // laser over each grain
@@ -1191,12 +1295,18 @@ function drawInspector() {
     ["magnetic atoms", (e.grains.magnetic_atoms || e.grains.atoms)[g].toLocaleString()]];
   if (d.g) rows.push([mk("m<sub>z</sub>", "r"), fmt(gmz(d, S.f, g), 3)], [mk("|m|", "r"), fmt(gml(d, S.f, g), 3)]);
   if (a) {
-    if (a.intended) rows.push([mk("intended", "i"), `${a.intended > 0 ? "↑ +z" : "↓ −z"}, bit ${a.bit + 1}`], [mk("freeze lag", "i"), lagText(e).slice(4)]);
+    if (a.intended) rows.push([mk("intended", "i"), `${a.intended > 0 ? "↑ +z" : "↓ −z"}, bit ${a.bit + 1}`], [mk("freeze lag", "i"), lagText(viewE(d)).slice(4)]);
     rows.push([mk("final m<sub>z</sub>", "r"), fmt(a.final, 3)]);
     if (a.decision_step != null) rows.push([mk("decided", "i"), timeText(d, a.decision_step * e.dt)], [mk("T then", "c"), `${fmt(a.T_dec, 0)} K`],
       [mk("head B<sub>z</sub> then", "c"), `${sgn(+(a.B_dec * e.hamr.field_uz).toFixed(2))} T (${CAT[a.category]})`],
       a.Bz_dec != null && [mk("B<sub>z</sub> at grain then", "c"), `${sgn(+a.Bz_dec.toFixed(2))} T${a.Bz_dec === 0 && a.B_dec !== 0 ? " (outside the field box)" : ""}`],
       [mk("behind laser", "c"), `${fmt(a.lag_dec)} nm`], [mk("off track centre", "c"), `${fmt(a.dy)} nm`]);
+    // a boundary grain keeps a decision per write window that heated it: the other windows' decisions, when any
+    if (d.views.length > 1) d.views.forEach((v, i) => {
+      if (i === S.wv) return;
+      const gw = v.e.analysis && v.e.analysis.grains && v.e.analysis.grains[g];
+      if (gw && gw.decision_step != null) rows.push([mk(`decided (track ${v.e.track})`, "i"), `${timeText(d, gw.decision_step * e.dt)}, T ${fmt(gw.T_dec, 0)} K`]);
+    });
     rows.push([mk("peak T", "c"), `${fmt(a.peakT, 0)} K`], [mk("lowest |m|", "r"), fmt(a.minM, 3)]);
   }
   el.innerHTML = `<h2>Grain ${e.grains.id[g]} ${chip}</h2>` + kv(rows) +
@@ -1211,7 +1321,9 @@ function bitsText(p, short) {
   const rep = p.bits_per_track * p.n_tracks, w = (p.written ?? p.bits_per_track) * p.n_tracks;
   if (short) return !p.written_source ? `${rep} reported` : w === rep ? `${rep}` : `${w} of ${rep} reported`;
   if (!p.written_source) return `${rep} reported (bits written not recorded by this bundle's hamrvis)`;
-  const src = p.written_source === "log" ? "counted in the log" : "from VAMPIRE's bit loop, the log has no whole track";
+  const src = p.written_source === "log" ? "counted in the log"
+    : (p.written_source || "").includes("MARS") ? "from the run's input.cfg (storage:data-sequence)"
+    : "from VAMPIRE's bit loop, the log has no whole track";
   return w === rep && p.written_source === "log" ? `${rep} (${src})` : `${w} written of ${rep} reported (${src})`;
 }
 function stageFacts(st) {
@@ -1224,7 +1336,7 @@ function stageFacts(st) {
       ...(() => { const cs = cellParts(d).filter(c => c.want && c.parts.length); if (!cs.length) return [];
         const n = f => cs.filter(c => bitOk(d, c, f)).length;
         return [[mk("bits correct now", "i"), `${n(S.f)} / ${cs.length}`], [mk("bits correct at end", "i"), `${n(d.nF - 1)} / ${cs.length}`]]; })(),
-      [mk("freeze lag", "i"), `${fmt(lagOf(e).lag, 2)} nm`], [mk("freezing T<sub>f</sub>", "i"), `${fmt(e.Tc, 0)} K`],
+      [mk("freeze lag", "i"), `${fmt(lagOf(viewE(d)).lag, 2)} nm`], [mk("freezing T<sub>f</sub>", "i"), `${fmt(viewE(d).Tc, 0)} K`],
       ["head field", `${fmt(e.hamr.Hpeak, 2)} T`], ["head speed", `${fmt(e.hamr.v, 0)} m/s`],
       ["bits written", bitsText(e.hamr, true)], ["bit length", `${fmt(e.hamr.BL)} nm`], ["laser T", `${fmt(e.hamr.Tmin, 0)}–${fmt(e.hamr.Tmax, 0)} K`]];
   }
@@ -1241,7 +1353,7 @@ function stageFacts(st) {
 }
 function legendHtml() {
   const d = cur(), iso = isotherms(d).sort((a, b) => b.T - a.T).map(({ T, w, dash }) =>
-    `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${fmt(T, 0)} K${T === d.e.Tc ? " (T<sub>f</sub>)" : ""}</span>`).join("");
+    `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${fmt(T, 0)} K${T === viewE(d).Tc ? " (T<sub>f</sub>)" : ""}</span>`).join("");
   return `<div class="legend-mini"><b>laser isotherms</b>${iso}<span><i class="box"></i>head-field box: red ↑, blue ↓, dashed 0 T</span></div>`;
 }
 
@@ -1304,6 +1416,13 @@ function drawStory(d, g, a) {
   });
   const df = a && a.decision_step != null ? frameAt(d, a.decision_step) : null;
   if (df != null && df >= f0 && df <= f1) el("line", { x1: tx(df), x2: tx(df), y1: top, y2: H - bot, stroke: css("--ok"), "stroke-width": 1.2 });
+  // the other write windows' decisions for this grain (a boundary grain is decided once per window that heated it)
+  if (d.views.length > 1) d.views.forEach((v, i) => {
+    if (i === S.wv) return;
+    const gw = v.e.analysis && v.e.analysis.grains && v.e.analysis.grains[g];
+    const f2 = gw && gw.decision_step != null ? frameAt(d, gw.decision_step) : null;
+    if (f2 != null && f2 >= f0 && f2 <= f1) el("line", { x1: tx(f2), x2: tx(f2), y1: top, y2: H - bot, stroke: css("--down"), "stroke-dasharray": "2 2", "stroke-width": 1.2 });
+  });
   if (S.f >= f0 && S.f <= f1) el("line", { x1: tx(S.f), x2: tx(S.f), y1: top, y2: H - bot, stroke: css("--ink"), "stroke-width": 1 });
   for (const f of [f0, f1]) {
     const t = el("text", { x: tx(f), y: H - 3, fill: css("--muted"), "font-size": 11, "font-family": css("--font"), "text-anchor": f === f0 ? "start" : "end" });
@@ -1314,7 +1433,7 @@ function drawStory(d, g, a) {
 
 // ------------------------------------------------------------------------------------------------ sections
 function drawAnalysis() {
-  const sec = $("analysis"), d = cur(), e = d.e;
+  const sec = $("analysis"), d = cur(), e = viewE(d);
   if (!e.analysis) { sec.hidden = true; return; }
   sec.hidden = false;
   const an = d.an, sc = scoreOf(an), L = lagOf(e), p = e.hamr;
@@ -1323,9 +1442,12 @@ function drawAnalysis() {
   const hasMeasured = !!(e.jitter && e.jitter.measured_lag), mode = S.lag.mode === "measured" && !hasMeasured ? "inferred" : S.lag.mode;
   const opt = (m, label, extra = "") => `<label><input type="radio" name="lag" value="${m}" ${mode === m ? "checked" : ""}> ${label}</label>${extra}`;
   const sub = x => `<sub>${x}</sub>`;
-  sec.innerHTML = `<h2>Write analysis</h2>
-    ${older(S.M.hamrvis_version) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "older than 0.9"}, before the current analysis model (${ANALYSIS_MODEL}):
-      its grain outcomes and freezing temperature may differ from what this version computes. Reduce the run again for current numbers.</p>` : ""}
+  sec.innerHTML = `<h2>Write analysis${d.views.length > 1 ? ` · track ${e.track} (${fmt(e.window[0], 1)}–${fmt(e.window[1], 1)} ns)` : ""}</h2>
+    ${d.views.length > 1 ? `<p class="note">This run writes ${d.views.length} tracks in separate write windows; one analysis per window (its own T_f, freeze lag, decisions and jitter) — the others are in the write-window control above.</p>` : ""}
+    ${older(S.M.hamrvis_version) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "an older hamrvis"}, before the current analysis model (${ANALYSIS_MODEL}):
+      its write numbers and its re-reads of the earlier-written tracks may differ from what this version computes
+      (before ${ANALYSIS_MODEL} the granular write's per-window analysis and the per-set spatial analysis carried different
+      lags). Reduce the run again — or run <code>hamrvis jitter</code> on the bundle — for current numbers.</p>` : ""}
     <div class="stats">
       <div class="stat"><b>${sc.ok} / ${sc.n} (${fmt(100 * sc.ok / sc.n, 0)} %)</b><span>${mk("melted grains correct", "i")}${sc.out ? ` · ${sc.out} outside the bits not counted` : ""}</span></div>
       <div class="stat"><b>${fmt(e.Tc, 0)} K</b><span>${mk(given ? "freezing T<sub>f</sub> (--tc)" : "freezing T<sub>f</sub>", "i")}</span></div>
@@ -1379,14 +1501,196 @@ function drawAnalysis() {
   sec.querySelectorAll('input[name="lag"]').forEach(r => r.onchange = () => { S.lag.mode = r.value; applyLag(); });
   $("lag-custom").onchange = ev => { S.lag.custom = +ev.target.value || 0; S.lag.mode = "custom"; applyLag(); };
   $("lag-centres").onchange = ev => { S.lag.centres = ev.target.value; S.lag.mode = "centres"; applyLag(); };
+  sec.querySelectorAll('input[name="ram"]').forEach(r => r.onchange = () => { S.reSel = +r.value; drawReanalysis(d); });
   drawLagScan(d, L.lag);
   drawScatter(d, an);
   drawFreezeT(d);
-  drawJitter(d);
+  e.jitter ? drawJitter(d) : null;
+}
+// The per-set spatial analysis of a granular (MARS/LLB) write as reduced by 1.1.0–1.1.1, kept only as a fallback
+// for those legacy bundles: once a bundle is reduced (or refreshed by `hamrvis jitter`) at the per-track-write
+// model the section is gone — the own-write profile and the re-reads of the earlier-written tracks live in the
+// per-window Write analysis (the *How each transition is found* chart and its re-analysis state selector).
+function drawSets() {
+  const sec = $("sets"); if (!sec) return;
+  const d = cur(), e = d.e;
+  const refreshed = (Array.isArray(e.jitter) ? e.jitter : [e.jitter]).some(r => r && Array.isArray(r.reanalyses));
+  if (!e || !e.sets || !e.pixel || !d.setProf || !e.llb || refreshed) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const N = e.sets.length, p0 = e.hamr;
+  if (S.setSel < 0 || S.setSel >= N) S.setSel = 0;
+  const si = S.setSel, st = e.sets[si], rb = st.readback;
+  const radios = e.sets.map((s2, i) =>
+    `<label><input type="radio" name="set" value="${i}" ${i === si ? "checked" : ""}> ${s2.label}
+     <span class="note">frame ${s2.frame}</span></label>`).join("");
+  sec.innerHTML = `<h2>Spatial analysis by set · granular (MARS/LLB)</h2>
+    <p class="note">Each set reads one track's down-track magnetisation at one frame, on a ${fmt(e.pixel.pitch, 2)} nm pixel mesh
+    (area-weighted m<sub>z</sub>|m|). A <b>write</b> set is the state a track's own write left — the data its T<sub>f</sub>, lag,
+    jitter and cross-read are taken from. A <b>damage</b> set is an earlier-written track read after a later adjacent sweep:
+    what that write did to it. Each set's lag is the transition one (the centre-line lag whose intended transition
+    positions the transitions read on this pixel profile sit on), with the cross-read (right / weak / wrong, weak
+    ${fmt(e.pixel.weak, 2)}) and jitter measured at that lag.</p>
+    <div class="lagctl" role="radiogroup" aria-label="Set">
+      <b>Set</b>${radios}
+    </div>
+    <div class="stats">
+      <div class="stat"><b>${st.Tf_K == null ? "–" : fmt(st.Tf_K, 0) + " K"}</b><span>${mk("freezing T<sub>f</sub> (the track's own write)", "i")}</span></div>
+      <div class="stat"><b>${fmt(st.lag_nm, 2)} nm</b><span>${mk("transition lag", "i")}</span></div>
+      <div class="stat"><b>${st.jitter_nm == null ? "–" : fmt(st.jitter_nm, 2) + " nm"}</b><span>${mk("jitter", "i")}</span></div>
+      <div class="stat"><b>${st.transitions.detected} / ${st.transitions.intended}</b><span>transitions detected / intended</span></div>
+      <div class="stat"><b>${rb.right}R · ${rb.weak}W · ${rb.wrong}X</b><span>cross-read of ${p0.bits_per_track} bits (right / weak / wrong)</span></div>
+    </div>
+    <div class="figs">
+      <div class="fig wide"><h3>Down-track magnetisation · ${st.label}</h3>
+        <svg id="setprof" role="img" aria-label="Down-track pixel magnetisation of the set"></svg>
+        <div class="figkey"><span><i class="line solid"></i>column mean m<sub>z</sub>|m| (${fmt(e.pixel.pitch, 2)} nm pixels)</span>
+          <span><i style="background:var(--ok)"></i>bit cell, written +</span><span><i style="background:var(--bad)"></i>written −</span>
+          <span>bit cells at the transition lag ${fmt(st.lag_nm, 2)} nm</span></div></div>
+      <div class="fig wide"><h3>Decision temperature T<sub>dec</sub> in the laser-offset plane · ${st.label}</h3>
+        <svg id="setdec" role="img" aria-label="Decision temperature vs the laser-offset at each grain's decision"></svg>
+        <div class="figkey"><span>x = distance behind the laser centre, y = off the laser centre, at the grain's own decision frame
+          (the track's own write window)</span><span>coloured by T<sub>dec</sub></span><span>○ does not follow its bit at this frame</span></div></div>
+    </div>
+    <details class="how"><summary>How these are worked out</summary><ul>
+      <li><b>Set</b>: the film read once per (track, frame). A <b>write</b> set is the track at the end of its own sweep; a <b>damage</b>
+        set is an earlier-written track adjacent to a later sweep, read at that later sweep's end (two tracks are adjacent when their
+        centres are a track width apart in y, to within 2 %). Only the adjacent earlier-written tracks are kept — tracks a whole track
+        apart do not interfere.</li>
+      <li><b>Transition lag</b>: the standard transition search (the centre of the change on the pixel profile, between the middles of
+        the runs either side) is run at the track's own T<sub>f</sub> lag; the mean of (detected − intended) is how far the transitions
+        sit from their intended positions, and the centre-line lag is shifted by it so the transitions lie on their intended positions.
+        The jitter is the std of (detected − intended) re-measured at that lag.</li>
+      <li><b>Cross-read</b>: bit b of a track is the cell origin − lag + b·BL ≤ x &lt; origin − lag + (b+1)·BL; its value is the mean of the
+        finite pixel columns inside the cell. Right = it has the written bit's sign and |value| ≥ ${fmt(e.pixel.weak, 2)}; weak = the right
+        sign but |value| &lt; ${fmt(e.pixel.weak, 2)}; wrong = the other sign.</li>
+      <li><b>Decision plane</b>: each grain of the track is plotted at the laser centre's offset when it froze — x = laser_x − grain_x and
+        y = grain_y − laser_y at the grain's decision frame — coloured by T<sub>dec</sub>: the grains that sit closer to the laser centre
+        when they decide are hotter, so the points lie on the laser's isotherms. A ring marks a grain that does not follow the bit it was
+        given at this set's frame (rising for a damage set as the adjacent writes go on).</li>
+    </ul></details>`;
+  sec.querySelectorAll('input[name="set"]').forEach(r => r.onchange = () => { S.setSel = +r.value; drawSets(); });
+  drawSetProfile(d, st);
+  drawSetScatter(d, st);
+}
+// The track a write window writes: its centre y, bit-cell origin (film nm; the MARS film origin, 0 for VAMPIRE)
+// and the written polarity of each bit.
+function trackWriteInfo(e, track) {
+  const t = ((e.llb || {}).tracks || []).find(x => x.track === track) || {};
+  const n = e.hamr.bits_per_track, seq = e.hamr.sequence, uz = e.hamr.field_uz || 1;
+  const signs = [];
+  for (let b = 0; b < n; b++) { const k = track * n + b; signs.push(seq && k < seq.length ? Math.sign(seq[k] * uz) : 0); }
+  return { y: t.y, origin: t.origin_film == null ? 0 : t.origin_film, signs };
+}
+// The track a set reads: its centre y, bit-cell origin (film nm) and the written polarity of each bit.
+function setTrackInfo(d, st) {
+  const e = d.e, t = (e.llb.tracks || []).find(x => x.track === st.track) || {};
+  const n = e.hamr.bits_per_track, seq = e.hamr.sequence, uz = e.hamr.field_uz || 1;
+  const signs = [];
+  for (let b = 0; b < n; b++) { const k = st.track * n + b; signs.push(seq && k < seq.length ? Math.sign(seq[k] * uz) : 0); }
+  return { y: t.y, origin: t.origin_film == null ? 0 : t.origin_film, signs };
+}
+function drawSetProfile(d, st) {
+  const svg = $("setprof"); if (!svg || !d.setProf || !d.setNx) { if (svg) svg.innerHTML = ""; return; }
+  const e = d.e, p = e.pixel, p0 = e.hamr, info = setTrackInfo(d, st);
+  const si = e.sets.indexOf(st), nx = d.setNx, lag = st.lag_nm, BL = p0.BL;
+  const prof = j => d.setProf[si * nx + j], xs = j => p.x0 + (j + 0.5) * p.pitch;
+  const w = svg.clientWidth || 860, h = 220, NS = "http://www.w3.org/2000/svg";
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px"; svg.innerHTML = "";
+  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (let k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
+  const L = 44, R = 10, T = 12, B = 38, Lx0 = Math.max(0, p.x0), Lx1 = p.x0 + nx * p.pitch;
+  const sx = v => L + (v - Lx0) / Math.max(1e-9, Lx1 - Lx0) * (w - L - R), sy = v => T + (1 - (v + 1.25) / 2.5) * (h - T - B);
+  const cellY = h - B - 6;
+  for (let b = 0; b < p0.bits_per_track; b++) {
+    if (!info.signs[b]) continue;
+    const a0 = Math.max(Lx0, info.origin - lag + b * BL), a1 = Math.min(Lx1, info.origin - lag + (b + 1) * BL);
+    if (a1 <= a0) continue;
+    el("rect", { x: sx(a0), y: cellY, width: Math.max(0.5, sx(a1) - sx(a0) - 0.6), height: 5,
+      fill: info.signs[b] > 0 ? css("--ok") : css("--bad"), "fill-opacity": .85 });
+  }
+  const dx = [1, 2, 5, 10, 20, 25, 50, 100, 200].find(v => (Lx1 - Lx0) / v <= 9) || 200;
+  for (let v = Math.ceil(Lx0 / dx) * dx; v <= Lx1 + 1e-9; v += dx) {
+    el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") });
+    el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 10.5 }, v);
+  }
+  for (const v of [-1, 0, 1]) {
+    el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: v === 0 ? css("--ink") : css("--rule"), "stroke-opacity": v === 0 ? .5 : 1 });
+    el("text", { x: L - 5, y: sy(v) + 3.5, "text-anchor": "end", fill: css("--muted"), "font-size": 10.5 }, v);
+  }
+  el("text", { x: (L + w - R) / 2, y: h - 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, "x (nm)");
+  el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11,
+    transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "column mean m_z|m|");
+  let seg = [], flush = () => {
+    if (seg.length > 1) el("path", { d: seg.map((q, i) => (i ? "L" : "M") + sx(q[0]).toFixed(1) + " " + sy(q[1]).toFixed(1)).join(""),
+      fill: "none", stroke: css("--focus"), "stroke-width": 1.5 });
+    else if (seg.length === 1) el("circle", { cx: sx(seg[0][0]), cy: sy(seg[0][1]), r: 1.6, fill: css("--focus") });
+    seg = [];
+  };
+  let finite = 0;
+  for (let j = 0; j < nx; j++) { const v = prof(j); if (!isFinite(v)) { flush(); continue; } seg.push([xs(j), v]); finite++; }
+  flush();
+  REC.setprof = { si, nx, finite, lag };
+}
+function drawSetScatter(d, st) {
+  const svg = $("setdec"); if (!svg) return;
+  const e = d.e, p0 = e.hamr, info = setTrackInfo(d, st);
+  const blk = Array.isArray(e.analysis)
+    ? e.analysis.find(bb => bb.track === st.track)
+    : (e.analysis && { analysis: e.analysis });
+  const gl = blk && blk.analysis ? blk.analysis.grains : null;
+  if (!gl) { svg.innerHTML = ""; return; }
+  const gy = e.grains.y;
+  let tmin = Infinity, tmax = -Infinity, maxdx = 0, maxdy = 0;
+  const pts = [];
+  for (let g = 0; g < gl.length; g++) {
+    const a = gl[g]; if (!a || a.T_dec == null || a.lag_dec == null || a.dy == null) continue;
+    if (Math.abs(gy[g] - info.y) > p0.TW / 2) continue;
+    const dx = a.lag_dec, dy = a.dy;               // the recorded offset of the grain from the laser centre at its decision
+    pts.push([dx, dy, a.T_dec, a.intended || 0]);
+    if (a.T_dec < tmin) tmin = a.T_dec; if (a.T_dec > tmax) tmax = a.T_dec;
+    if (dx > maxdx) maxdx = dx; if (Math.abs(dy) > maxdy) maxdy = Math.abs(dy);
+  }
+  const w = svg.clientWidth || 860, h = 300, NS = "http://www.w3.org/2000/svg";
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px"; svg.innerHTML = "";
+  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (let k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
+  if (!pts.length) { el("text", { x: w / 2, y: h / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 12 }, "no decided on-track grains for this track"); return; }
+  const L = 44, R = 14, T = 14, B = 34;
+  const xmax = Math.max(15, Math.ceil(maxdx / 5) * 5), ymax = Math.max(p0.TW / 2, Math.ceil(maxdy / 5) * 5);
+  const sx = v => L + (xmax - v) / xmax * (w - L - R);          // 0 at the right: the laser centre
+  const sy = v => T + (1 - (v + ymax) / (2 * ymax)) * (h - T - B);
+  for (let v = 0; v <= xmax + 1e-9; v += xmax / 5) {
+    el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") });
+    el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 10.5 }, Math.round(v));
+  }
+  const yy = [ymax, ymax / 2, 0, -ymax / 2, -ymax];
+  for (const v of yy) {
+    el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: v === 0 ? css("--ink") : css("--rule"), "stroke-opacity": v === 0 ? .5 : 1 });
+    el("text", { x: L - 5, y: sy(v) + 3.5, "text-anchor": "end", fill: css("--muted"), "font-size": 10.5 }, Math.round(v));
+  }
+  el("text", { x: (L + w - R) / 2, y: h - 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, "x distance behind the laser centre (nm)");
+  el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11,
+    transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "y offset from the laser centre (nm)");
+  const hue = v => 240 - (v - tmin) / Math.max(1, tmax - tmin) * 240;   // cold (blue) → hot (red)
+  const canFrame = d.g && d.g.BYTES_PER_ELEMENT && !d.ov && (st.frame || 0) < d.nF;
+  for (const q of pts) {                                                // the points, coloured by T_dec
+    const x = Math.max(0, Math.min(xmax, q[0])), y = Math.max(-ymax, Math.min(ymax, q[1]));
+    el("circle", { cx: sx(x), cy: sy(y), r: 2.4, fill: `hsl(${hue(q[2]) | 0} 70% 50%)`, "fill-opacity": .9 });
+  }
+  let nflip = 0;
+  if (canFrame)                                    // the grains that do not follow their bit at this set's frame, in ring
+    for (let g = 0; g < gl.length; g++) {
+      const a = gl[g]; if (!a || a.T_dec == null || a.lag_dec == null || a.dy == null || !a.intended) continue;
+      if (Math.abs(gy[g] - info.y) > p0.TW / 2) continue;
+      const s = Math.sign(gmz(d, st.frame, g));
+      if (s === 0 || s === Math.sign(a.intended)) continue;
+      const x = Math.max(0, Math.min(xmax, a.lag_dec)), y = Math.max(-ymax, Math.min(ymax, a.dy));
+      el("circle", { cx: sx(x), cy: sy(y), r: 4.4, fill: "none", stroke: "#fff", "stroke-width": 1.3, "stroke-opacity": .9 });
+      nflip++;
+    }
+  REC.setdec = { si: e.sets.indexOf(st), npts: pts.length, tmin, tmax, xmax, ymax, nflip };
 }
 // share of melted grains matching their bit at each lag from 0 to 3 bits (or twice the inferred lag)
 function drawLagScan(d, now) {
-  const svg = $("lagscan"), w = svg.clientWidth || 480, h = 280, NS = "http://www.w3.org/2000/svg", e = d.e, inf = e.freeze_lag_nm || 0;
+  const svg = $("lagscan"), w = svg.clientWidth || 480, h = 280, NS = "http://www.w3.org/2000/svg", e = viewE(d), inf = e.freeze_lag_nm || 0;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
   const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
   const xmax = Math.max(3 * e.hamr.BL, 2 * inf, now * 1.2, 1), N = 150;
@@ -1411,7 +1715,7 @@ function drawLagScan(d, now) {
   svg.onmouseleave = hideTip;
 }
 function drawScatter(d, an) {
-  const svg = $("scatter"), w = svg.clientWidth || 960, h = 420, NS = "http://www.w3.org/2000/svg", e = d.e, p = e.hamr;
+  const svg = $("scatter"), w = svg.clientWidth || 960, h = 420, NS = "http://www.w3.org/2000/svg", e = viewE(d), p = e.hamr;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
   const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
   const pts = an.filter(a => a.lag_dec != null && a.intended);
@@ -1594,10 +1898,22 @@ function jitterBlock(run, lagInUse) {
   const detectedBy = summary.detector === "erf" ? "centre of the erf fit" : "centre of the change between the end levels (dotted)";
   const fitCharts = (result.profiles || []).length && hasTransitions ? `<div class="figs"><div class="fig wide"><h3>How each transition is found</h3>
       <svg id="jit-prof" role="img" aria-label="Cross-track mean m_z along the track with the transitions"></svg>
-      <div class="figkey"><span><i class="line solid"></i>mean m<sub>z</sub> across the on-track pixels, last frame</span><span><i class="line solid"></i>top ticks: intended transitions (grey: left out)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>bottom ticks: detected</span><span><i class="band"></i>fit window of the selected transition</span></div>
+      <div class="figkey"><span><i class="line solid"></i>mean m<sub>z</sub> across the on-track pixels, last frame</span><span><i class="line solid"></i>top ticks: intended transitions (grey: left out)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>bottom ticks: detected</span><span><i style="background:var(--ok)"></i>bit cell, written +</span><span><i style="background:var(--bad)"></i>written − (at the stored lag ${fmt(result.lag_nm, 2)} nm)</span><span><i class="band"></i>fit window of the selected transition</span></div>
       <svg id="jit-fit" role="img" aria-label="The selected transition's profile and fitted erf"></svg>
       <div class="figkey"><span><i style="background:var(--muted)"></i>mean m<sub>z</sub> of each pixel column</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>detected: ${detectedBy}</span><span><i class="line solid" style="border-top-color:var(--muted)"></i>erf fit B + A erf((x − x<sub>0</sub>)/(√2 w)), for its width</span><span><i class="line"></i>intended: the curved boundary b·BL − lag(dy) averaged across the track</span></div>
       <p class="jit-src" id="jit-fit-note"></p></div></div>` : "";
+  const rams = Array.isArray(result.reanalyses) ? result.reanalyses : [];
+  const reanalysis = (rams.length && (result.profiles || []).length) ? `<div class="figs"><div class="fig wide">
+      <h3>The track's profile, re-read after a later adjacent write</h3>
+      <div class="lagctl" role="radiogroup" aria-label="Profile state">
+        <b>State</b>
+        <label><input type="radio" name="ram" value="-1" ${S.reSel == null || S.reSel === -1 ? "checked" : ""}> own write (${fmt(result.lag_nm, 2)} nm lag)</label>
+        ${rams.map((ra, i) => `<label><input type="radio" name="ram" value="${i}" ${S.reSel === i ? "checked" : ""}> after track ${ra.after} wrote (frame ${ra.frame})</label>`).join("")}
+      </div>
+      <svg id="jit-ram" role="img" aria-label="The track's down-track magnetisation in the selected state"></svg>
+      <div class="figkey"><span><i class="line solid"></i>selected state: down-track mean m<sub>z</sub> (own write at the last frame of its sweep; a re-read at the later sweep's end)</span><span><i class="line" style="border-top-style:dashed"></i>other state, for comparison</span><span><i style="background:var(--ok)"></i>bit cell, written +</span><span><i style="background:var(--bad)"></i>written − (the own-write cells, at the stored lag ${fmt(result.lag_nm, 2)} nm)</span></div>
+      <p class="jit-src">A re-read carries the profile only: no write to the track happens on that frame, so there is no lag, jitter or transitions there — those above are the write's. It exists to be looked at: the degradation the adjacent write did to the profile.</p>
+    </div></div>` : "";
 
   return `<h3>Jitter and side-track erasure</h3>
     ${source}
@@ -1606,13 +1922,14 @@ function jitterBlock(run, lagInUse) {
     ${summary.note ? `<p class="jit-src">${summary.note}</p>` : ""}
     <div class="figs">${residualChart}${erasureChart}</div>
     ${curvatureChart}
-    ${fitCharts}`;
+    ${fitCharts}
+    ${reanalysis}`;
 }
 
 // Fill the charts of jitterBlock(): residuals, erasure across the track, curvature, and (drawJitterFit) the fits.
 // loaded is the loaded run (cur()): loaded.e its manifest entry.
 function drawJitter(loaded) {
-  const result = loaded.e.jitter;
+  const result = viewE(loaded).jitter;
   if (!result) return;
   const hamr = loaded.e.hamr, margin = { left: 48, right: 12, top: 10, bottom: 32 };
   const chartFor = id => { const svg = $(id); return svg ? svgChart(svg, 260, 480) : null; };
@@ -1707,12 +2024,71 @@ function drawJitter(loaded) {
     }
   }
   drawJitterFit(loaded);
+  drawReanalysis(loaded);
+}
+
+// The window's track re-read after each later adjacent-track write: the selected state's down-track profile
+// (S.reSel: −1 the own write = the window's own profile at the stored lag, i the reanalyses[i] profile at the
+// later sweep's end) with both states' profiles (the other dashed) and the own-write bit cells. Profile only:
+// a re-read measures nothing of a write (no lag, jitter or transitions — the write's, above).
+function drawReanalysis(loaded) {
+  const e = viewE(loaded), result = e.jitter;
+  const rams = Array.isArray(result && result.reanalyses) ? result.reanalyses : [];
+  const svg = $("jit-ram");
+  if (!svg || !rams.length) return;
+  if (S.reSel != null && S.reSel !== -1 && (S.reSel < 0 || S.reSel >= rams.length)) S.reSel = -1;
+  const S0 = S.reSel == null ? -1 : S.reSel;
+  const own = (result.profiles || [])[0];
+  const sel = S0 === -1 ? own : rams[S0].profile;
+  const other = S0 === -1 ? rams[0].profile : own;
+  const chart = svgChart(svg, 200, 960);
+  const margin = { left: 48, right: 12, top: 12, bottom: 30 };
+  const span = pf => [pf.x0, pf.x0 + (pf.m.length - 1) * pf.dx];
+  const [xMin, xMax] = [Math.min(...span(own), ...span(sel)), Math.max(...span(own), ...span(sel))];
+  const stateName = S0 === -1 ? "own write (last frame of its sweep)" : `after track ${rams[S0].after} wrote (frame ${rams[S0].frame})`;
+  const to = profileAxes(chart, margin, xMin, xMax, `film x (nm), track ${e.track + 1}: ${stateName}`);
+  const drawLine = (pf, colour, dash, width) => chart.add("path",
+    { d: svgPath(pf.m.map((v, i) => [pf.x0 + pf.dx * i, v]), to.toX, to.toY), fill: "none", stroke: colour,
+      "stroke-width": width, ...(dash ? { "stroke-dasharray": dash } : {}) });
+  if (S0 !== -1) drawLine(own, css("--muted"), "5 3", 1.2);      // the own write, for comparison
+  drawLine(sel, css("--ink"), "", 1.4);
+  const info = trackWriteInfo(e, e.track), BL = e.hamr.BL, lag = result.lag_nm, cellY = chart.h - margin.bottom - 5;
+  for (let b = 0; b < e.hamr.bits_per_track; b++) {              // the own-write's bit cells, as a spatial reference
+    if (!info.signs[b]) continue;
+    const a0 = Math.max(xMin, info.origin - lag + b * BL), a1 = Math.min(xMax, info.origin - lag + (b + 1) * BL);
+    if (a1 <= a0) continue;
+    chart.add("rect", { x: to.toX(a0), y: cellY, width: Math.max(0.5, to.toX(a1) - to.toX(a0) - 0.6), height: 4,
+      fill: info.signs[b] > 0 ? css("--ok") : css("--bad"), "fill-opacity": .85 });
+  }
+  REC.ram = { state: S0, frame: S0 === -1 ? null : rams[S0].frame, x0: sel.x0, dx: sel.dx,
+    nfinite: sel.m.filter(v => v != null && isFinite(v)).length };
+}
+
+// Grid of a down-track profile chart (drawJitterFit and drawReanalysis share the scale): film x across the top,
+// mean m_z from −1 to 1; returns the data-to-pixel maps {toX, toY}.
+function profileAxes(chart, margin, xMin, xMax, xTitle) {
+  const { left, right, top, bottom } = margin;
+  const toX = v => left + (v - xMin) / (xMax - xMin || 1) * (chart.w - left - right);
+  const toY = v => top + (1 - (v + 1.05) / 2.1) * (chart.h - top - bottom);
+  const spacing = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500].find(v => (xMax - xMin) / v <= 10) || 1000;
+  for (let v = Math.ceil(xMin / spacing) * spacing; v <= xMax + 1e-9; v += spacing) {
+    chart.add("line", { x1: toX(v), x2: toX(v), y1: top, y2: chart.h - bottom, stroke: css("--rule") });
+    chart.add("text", { x: toX(v), y: chart.h - bottom + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, +v.toFixed(2));
+  }
+  for (const v of [-1, -0.5, 0, 0.5, 1]) {
+    chart.add("line", { x1: left, x2: chart.w - right, y1: toY(v), y2: toY(v), stroke: css("--rule"), "stroke-width": v === 0 ? 1.4 : 1 });
+    chart.add("text", { x: left - 6, y: toY(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, v);
+  }
+  chart.add("text", { x: (left + chart.w - right) / 2, y: chart.h - 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, xTitle);
+  const yMiddle = (top + chart.h - bottom) / 2;
+  chart.add("text", { x: 12, y: yMiddle, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${yMiddle})` }, "mean m_z");
+  return { toX, toY };
 }
 
 // "How each transition is found": the track's cross-track mean m_z profile with every intended and detected
 // transition, and below it the selected transition (S.jitSel) close up with its window, levels and fit.
 function drawJitterFit(loaded) {
-  const result = loaded.e.jitter;
+  const result = viewE(loaded).jitter;
   const transitions = (result && result.transitions) || [], profiles = (result && result.profiles) || [];
   const trackSvg = $("jit-prof"), closeUpSvg = $("jit-fit");
   if (!trackSvg || !closeUpSvg || !transitions.length || !profiles.length) return;
@@ -1723,29 +2099,11 @@ function drawJitterFit(loaded) {
   const erf = u => 2 * normCdf(u * Math.SQRT2) - 1;
   const erfFitAt = (t, x) => t.level + t.amplitude * erf((x - (t.x_erf ?? t.x_detected)) / (Math.SQRT2 * t.width));   // older results: no x_erf
   const margin = { left: 48, right: 12, top: 12, bottom: 30 };
-  const drawProfileAxes = (chart, xMin, xMax, xTitle) => {    // mean m_z from -1 to 1 against film x
-    const { left, right, top, bottom } = margin;
-    const toX = v => left + (v - xMin) / (xMax - xMin || 1) * (chart.w - left - right);
-    const toY = v => top + (1 - (v + 1.05) / 2.1) * (chart.h - top - bottom);
-    const spacing = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500].find(v => (xMax - xMin) / v <= 10) || 1000;
-    for (let v = Math.ceil(xMin / spacing) * spacing; v <= xMax + 1e-9; v += spacing) {
-      chart.add("line", { x1: toX(v), x2: toX(v), y1: top, y2: chart.h - bottom, stroke: css("--rule") });
-      chart.add("text", { x: toX(v), y: chart.h - bottom + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, +v.toFixed(2));
-    }
-    for (const v of [-1, -0.5, 0, 0.5, 1]) {
-      chart.add("line", { x1: left, x2: chart.w - right, y1: toY(v), y2: toY(v), stroke: css("--rule"), "stroke-width": v === 0 ? 1.4 : 1 });
-      chart.add("text", { x: left - 6, y: toY(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, v);
-    }
-    chart.add("text", { x: (left + chart.w - right) / 2, y: chart.h - 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, xTitle);
-    const yMiddle = (top + chart.h - bottom) / 2;
-    chart.add("text", { x: 12, y: yMiddle, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${yMiddle})` }, "mean m_z");
-    return { toX, toY };
-  };
 
   // the whole track: the profile, intended transitions (top ticks, grey if left out), detected ones (bottom ticks),
   // and the selected transition's window shaded
   const trackChart = svgChart(trackSvg, 200, 960);
-  const track = drawProfileAxes(trackChart, columnX[0], columnX[columnX.length - 1],
+  const track = profileAxes(trackChart, margin, columnX[0], columnX[columnX.length - 1],
     `film x (nm), track ${profile.track + 1}: mean m_z across |y − track centre| ≤ TW/2 at the last frame`);
   trackChart.add("rect", { x: track.toX(selected.window[0]), y: margin.top, width: track.toX(selected.window[1]) - track.toX(selected.window[0]), height: trackChart.h - margin.top - margin.bottom, fill: css("--focus"), "fill-opacity": .18 });
   trackChart.add("path", { d: svgPath(columnX.map((x, i) => [x, profile.m[i]]), track.toX, track.toY), fill: "none", stroke: css("--ink"), "stroke-width": 1 });
@@ -1753,6 +2111,19 @@ function drawJitterFit(loaded) {
     trackChart.add("line", { x1: track.toX(t.x_intended), x2: track.toX(t.x_intended), y1: margin.top, y2: margin.top + 10, stroke: css(t.left_out ? "--muted" : "--ink"), "stroke-width": 1.4 });
     if (t.x_detected != null && !t.left_out)
       trackChart.add("line", { x1: track.toX(t.x_detected), x2: track.toX(t.x_detected), y1: trackChart.h - margin.bottom - 10, y2: trackChart.h - margin.bottom, stroke: css("--focus"), "stroke-width": 1.6 });
+  }
+  // the written bit cells (green + / red −) at the bottom, at the lag the result was stored at: the written
+  // polarity of each bit of the window's track (both sources)
+  {
+    const e2 = viewE(loaded), info = trackWriteInfo(e2, profile.track), BL = e2.hamr.BL, lag = result.lag_nm;
+    const cellY = trackChart.h - margin.bottom - 5, x0 = columnX[0], x1 = columnX[columnX.length - 1];
+    for (let b = 0; b < e2.hamr.bits_per_track; b++) {
+      if (!info.signs[b]) continue;
+      const a0 = Math.max(x0, info.origin - lag + b * BL), a1 = Math.min(x1, info.origin - lag + (b + 1) * BL);
+      if (a1 <= a0) continue;
+      trackChart.add("rect", { x: track.toX(a0), y: cellY, width: Math.max(0.5, track.toX(a1) - track.toX(a0) - 0.6), height: 4,
+        fill: info.signs[b] > 0 ? css("--ok") : css("--bad"), "fill-opacity": .85 });
+    }
   }
   trackSvg.onclick = ev => {                        // select the transition nearest the click
     const box = trackSvg.getBoundingClientRect();
@@ -1765,7 +2136,7 @@ function drawJitterFit(loaded) {
   // the selected transition: its window, each pixel column, the end levels, the erf fit, intended and detected
   const closeUp = svgChart(closeUpSvg, 240, 960), [windowStart, windowEnd] = selected.window;
   const padding = (windowEnd - windowStart) * 0.08;
-  const view = drawProfileAxes(closeUp, windowStart - padding, windowEnd + padding, "film x (nm)");
+  const view = profileAxes(closeUp, margin, windowStart - padding, windowEnd + padding, "film x (nm)");
   closeUp.add("rect", { x: view.toX(windowStart), y: margin.top, width: view.toX(windowEnd) - view.toX(windowStart), height: closeUp.h - margin.top - margin.bottom, fill: css("--focus"), "fill-opacity": .08 });
   const columnsInView = columnX.map((x, i) => [x, profile.m[i]]).filter(([x]) => x >= windowStart - padding && x <= windowEnd + padding);
   for (const [x, mz] of columnsInView) if (mz != null) closeUp.add("circle", { cx: view.toX(x), cy: view.toY(mz), r: 1.8, fill: css("--muted") });
@@ -1804,7 +2175,7 @@ const normCdf = x => {                                          // Phi(x), Abram
 const _sw = new WeakMap();
 const DECIDED = ["full-field", "zero-field", "reversal"];
 function switchPop(d) {          // [T_dec, right?] of the decided, settled, on-track grains with an intended bit
-  const e = d.e, p = e.hamr, th = e.analysis.thresholds, cut = p.Tmin + 0.05 * (p.Tmax - p.Tmin), out = [];
+  const e = viewE(d), p = e.hamr, th = e.analysis.thresholds, cut = p.Tmin + 0.05 * (p.Tmax - p.Tmin), out = [];
   d.an.forEach((a, g) => {
     if (a.T_dec == null || !a.intended || !DECIDED.includes(a.category) || Math.abs(a.final) < th.settled || a.T_dec <= cut) return;
     if (Math.abs(e.grains.y[g] - trackCentre(p, a.track)) > p.TW / 2) return;
@@ -1813,10 +2184,10 @@ function switchPop(d) {          // [T_dec, right?] of the decided, settled, on-
   return out;
 }
 function switchFit(d) {
-  if (!d.an || !d.e.analysis) return null;
+  if (!d.an || !viewE(d).analysis) return null;
   if (_sw.has(d.an)) return _sw.get(d.an);
   const pop = switchPop(d), n = pop.length, ok = pop.reduce((s, q) => s + q[1], 0);
-  const r = { n, n_ok: ok, t_sw: null, sigma: null, r2: null, lag: lagOf(d.e).lag };
+  const r = { n, n_ok: ok, t_sw: null, sigma: null, r2: null, lag: lagOf(viewE(d)).lag };
   if (n >= 30 && ok > 0 && ok < n) {
     const ts = pop.map(q => q[0]), lo = Math.min(...ts) - 20, hi = Math.max(...ts) + 20;
     const sig = Array.from({ length: 32 }, (_, i) => 5 * Math.pow(60, i / 31));
@@ -1836,9 +2207,9 @@ const swText = sw => !sw ? "" : sw.t_sw == null ? (sw.n < 30 ? `not fitted: ${sw
   : `T_sw ${fmt(sw.t_sw, 1)} K, σ_sw ${fmt(sw.sigma, 1)} K, R² ${fmt(sw.r2, 2)}${swGood(sw) ? "" : ": a single switching temperature does not describe these grains at this lag"}`;
 // f(T_dec): the saved per-grain decision temperatures, with the wrong-polarity share and the fitted Phi in each bin
 function drawFreezeT(d) {
-  const ft = d.e.analysis.freeze_t, svg = $("freet");
+  const ft = viewE(d).analysis.freeze_t, svg = $("freet");
   if (!ft || !ft.n || !ft.values.length || !svg) return;
-  const w = svg.clientWidth || 960, h = 250, NS = "http://www.w3.org/2000/svg", e = d.e, p = e.hamr, th = e.analysis.thresholds;
+  const w = svg.clientWidth || 960, h = 250, NS = "http://www.w3.org/2000/svg", e = viewE(d), p = e.hamr, th = e.analysis.thresholds;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
   const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
   const T = ft.values;
@@ -1915,7 +2286,15 @@ function drawDetails() {
   if (older(S.M.hamrvis_version) && S.M.runs.some(r => r.analysis)) run.push(["warning", `reduced before the current analysis model (hamrvis ${ANALYSIS_MODEL}): reduce again for current write analysis numbers`]);
   if (e.hamr) run.push(["bits", bitsText(e.hamr)]);
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
-  if (e.analysis) run.push(["freezing T<sub>f</sub>", `${fmt(e.Tc, 0)} K (${tcKind(e)}${e.Tc_n != null ? `, from ${e.Tc_n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
+  // a multi-window run keeps one T_f and lag per write window; a single one has them on the entry
+  if (e.analysis) {
+    const ws = Array.isArray(e.analysis) ? e.analysis : [e];
+    ws.forEach((w, i) => { const multi = Array.isArray(e.analysis);   // the window entry lacks hamr/jitter: the run's
+      const lagW = multi ? Object.assign({ hamr: e.hamr, jitter: Array.isArray(e.jitter) ? e.jitter[i] : e.jitter }, w) : w;
+      run.push([multi ? `freezing T<sub>f</sub> (track ${w.track})` : "freezing T<sub>f</sub>",
+        `${fmt(w.Tc, 0)} K (${tcKind(w)}${w.Tc_n != null ? `, from ${w.Tc_n} grains` : ""})`],
+        [multi ? `freeze lag (track ${w.track})` : "freeze lag", lagText(lagW).slice(4)]); });
+  }
   if (e.analysis && cur().an) run.push(["switching T (fit at the lag in use)", swText(switchFit(cur()))]);
   for (const n of e.notes || []) run.push(["note", n]);
   if (e.grain_time_note) run.push(["note", e.grain_time_note]);
@@ -1984,6 +2363,9 @@ function syncControls() {
   $("st-all").checked = S.stAll;
   $("cells-ctl").hidden = !cellGeom(d);   // nothing written yet
   $("pol-ctl").hidden = $("cells-ctl").hidden || !S.cells || !d.g;
+  const nWv = (d.views || []).length;                                        // the run's write windows (its tracks)
+  $("wv-ctl").hidden = nWv <= 1;
+  if (nWv > 1) { if (S.wv > nWv - 1) S.wv = nWv - 1; $("wv").value = String(S.wv); }
 }
 function bindControls() {
   [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"]].forEach(([id, v]) => $(id).onclick = () => { S.view = v; syncControls(); redraw(); });
@@ -1998,6 +2380,7 @@ function bindControls() {
   $("to-end").onclick = () => seek(cur().nF - 1);
   $("cells").onchange = ev => { S.cells = ev.target.checked; syncControls(); redraw(); };
   $("pol").onchange = ev => { S.pol = ev.target.checked; redraw(); };
+  $("wv").onchange = ev => { S.wv = +ev.target.value; setView(cur()); };     // the write window (track) this stage analyses
   $("theme").onclick = () => {   // header button; the artifact host may also set data-theme
     const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
     root.dataset.theme = dark ? "light" : "dark";
@@ -2029,7 +2412,26 @@ function bindControls() {
   });
   $("zoom-in").onclick = () => { S.follow = false; zoomAt((S.win.x0 + S.win.x1) / 2, 1 / 1.6); };
   $("zoom-out").onclick = () => { S.follow = false; zoomAt((S.win.x0 + S.win.x1) / 2, 1.6); };
-  $("zoom-fit").onclick = () => { S.follow = false; S.win = { x0: 0, x1: Lx() }; S.y0 = 0; redraw(); };
+  $("zoom-fit").onclick = () => { S.follow = false; S.win = { x0: 0, x1: Lx() }; S.y0 = 0; S.dy = null; redraw(); };
+  function applyWindowInputs() {   // both edges in nm (the field kept at its shown value supplies the unedited one)
+    const x0 = parseFloat($("win-x0").value), x1 = parseFloat($("win-x1").value);
+    if (isFinite(x0) && isFinite(x1) && x0 < x1) { S.follow = false; setWindow(x0, x1); }
+    syncWindowInputs();            // an invalid or clamped window is corrected next draw in any case
+  }
+  function applyWindowYInputs() {
+    const y0 = parseFloat($("win-y0").value), y1 = parseFloat($("win-y1").value);
+    if (isFinite(y0) && isFinite(y1) && y0 < y1) {
+      S.dy = y1 - y0;
+      S.follow = false;            // a manual y band, like any other, takes the film off the head
+      S.y0 = Math.max(0, Math.min(Ly() - S.dy, y0));
+      redraw();
+    }
+    syncWindowInputs();
+  }
+  $("win-x0").addEventListener("change", applyWindowInputs);
+  $("win-x1").addEventListener("change", applyWindowInputs);
+  $("win-y0").addEventListener("change", applyWindowYInputs);
+  $("win-y1").addEventListener("change", applyWindowYInputs);
   $("follow").onchange = ev => { S.follow = ev.target.checked; redraw(); };
   const mini = $("minimap");
   const miniTo = ev => { const r = mini.getBoundingClientRect(), n = span(), x = (ev.clientX - r.left) / r.width * Lx(); S.follow = false; setWindow(x - n / 2, x + n / 2); };
@@ -2038,9 +2440,9 @@ function bindControls() {
   new ResizeObserver(() => document.documentElement.style.setProperty("--controls-h", $("controls").offsetHeight + "px")).observe($("controls"));   // the inspector sticks below the sticky controls
   $("save-png").hidden = !!EMB;
   $("save-png").onclick = savePng;
-  window.addEventListener("resize", () => { if (isDefaultWindow()) fitWindow(); redraw(); });
+  window.addEventListener("resize", () => { if (cur() && isDefaultWindow()) fitWindow(); redraw(); });   // not while the stage is still loading
 }
-function themeChanged() { buildLuts(); _st = null; redraw(); drawAnalysis(); }
+function themeChanged() { buildLuts(); _st = null; redraw(); drawAnalysis(); drawSets(); }
 let _last = 0;
 function togglePlay() {
   S.playing = !S.playing; $("play").textContent = S.playing ? "❚❚" : "▶"; $("play").setAttribute("aria-label", S.playing ? "Pause" : "Play");
@@ -2096,8 +2498,8 @@ function savePng() {
   const W = Math.max(...cs.map(c => c.width)), H = cs.reduce((s, c) => s + c.height + 6 * r, head);
   const out = off(W, H), x = out.getContext("2d");
   x.fillStyle = css("--bg"); x.fillRect(0, 0, W, H);
-  x.fillStyle = css("--ink"); x.font = `700 ${18 * r}px ${css("--font")}`; const wr = writeOf(cur());
-  x.fillText(`${S.M.name}: ${stageTitle(S.stage)}, ${timeText(cur(), cur().time[S.f])}${wr && wr.analysis ? `, ${lagText(wr)}` : ""}`, 0, 24 * r);
+  x.fillStyle = css("--ink"); x.font = `700 ${18 * r}px ${css("--font")}`; const wr = writeOf(cur()), wd = cur();
+  x.fillText(`${S.M.name}: ${stageTitle(S.stage)}, ${timeText(wd, wd.time[S.f])}${wr && wr.analysis ? `, ${lagText(wr === wd.e && Array.isArray(wd.e.analysis) ? viewE(wd) : wr)}` : ""}`, 0, 24 * r);
   let y = head; for (const c of cs) { x.drawImage(c, 0, y); y += c.height + 6 * r; }
   const a = document.createElement("a"); a.href = out.toDataURL("image/png");
   a.download = `${S.M.name}-${S.stage}-${S.f}.png`; a.click();
@@ -2105,7 +2507,7 @@ function savePng() {
 
 // ------------------------------------------------------------------------------------------------ stages
 async function setStage(st) {
-  S.stage = st; S.sel = -1; S.hov = -1; _st = null;
+  S.stage = st; S.sel = -1; S.hov = -1; S.wv = 0; _st = null;
   let d;
   try {
     d = await loadStage(st);
@@ -2126,7 +2528,8 @@ async function setStage(st) {
   if ((S.colour === "peak" && !d.model) || (S.colour === "agree" && !C)) S.colour = "mz";
   document.querySelectorAll("#chain button").forEach(b => b.setAttribute("aria-pressed", b.dataset.stage === st));
   try { history.replaceState(null, "", "#" + st); } catch (err) { /* sandboxed */ }
-  buildLanes(); syncControls(); drawAnalysis(); drawDetails(); redraw();
+  $("wv").innerHTML = d.views.map((v, i) => `<option value="${i}">${v.label}</option>`).join("");   // the run's write windows
+  buildLanes(); syncControls(); drawAnalysis(); drawSets(); drawDetails(); redraw();
 }
 // one tab per run, in run order; the line under the title says what the run is
 function runSub(e) {

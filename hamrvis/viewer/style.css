@@ -99,12 +99,16 @@ button, select, input { font: inherit; color: inherit; }
 .lane-head { color: var(--ink); font-weight: 600; font-size: 13px; }
 .lane canvas { display: block; width: 100%; background: var(--lane); border-radius: 3px; }
 .note { grid-column: 2; display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 12px; color: var(--muted); padding: 3px 2px 0; min-height: 1.4em; }
-.axis { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); }
+.axis { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr) auto; }
 .axis canvas { display: block; width: 100%; height: 22px; grid-column: 2; }
 .axis span { font-size: 12px; color: var(--muted); padding-top: 3px; }
 .axis .zoom { display: flex; align-items: flex-start; gap: 2px; }
 .axis .zoom button { margin-left: 2px; width: 18px; height: 17px; padding: 0; line-height: 1; font-size: 12px; color: var(--ink); background: transparent; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
 .axis .zoom button:first-of-type { margin-left: 6px; }
+.axis .xrange { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding: 1px 6px 0 0; font-size: 11px; }
+.axis .xrange .rg { display: flex; align-items: center; gap: 1px; }
+.axis .xrange .rg small { color: var(--muted); margin-right: 1px; }
+.axis .xrange input { width: 58px; height: 17px; margin: 0 1px 0 2px; padding: 0 4px; font: 500 11px var(--font); color: var(--ink); background: transparent; border: 1px solid var(--rule); border-radius: 3px; }
 #mini-row[hidden] { display: none; }
 #minimap { height: 16px; cursor: grab; touch-action: none; border-radius: 3px; }
 .data-error { margin-bottom: 8px; padding: 6px 10px; border: 1px solid var(--bad); border-radius: 4px; color: var(--bad); font-size: 13px; }

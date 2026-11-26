@@ -40,6 +40,7 @@ import time
 import numpy as np
 
 from . import __version__
+from . import llb_head
 from . import reduce as red
 from . import vampire as vp
 
@@ -68,9 +69,12 @@ curved_lag = red.curved_lag   # freeze lag at a distance dy from the track centr
 #   finding a transition   _erf, fit_transition, centroid, _detect, intended_transitions
 #   jitter                 the per-transition detection and the summary (jitter)
 #   curvature              curvature
-#   measured lag           fit_measured_lag
+#   measured lag           fit_measured_lag, write_temperature
 #   side-track erasure     laser_progress, clear_distance, before_frames, _half_width, erasure
+#   granular (MARS/LLB)    pixel_profile, transition_lag, llb_reanalyses: the pixel mesh and the re-reads
+#                          (reanalyses) of the write's tracks after the later adjacent-track writes
 #   one run                analyse: all of the above, written into the run's manifest entry
+#                          (_reanalyses_windows: the later-adjacent-write profiles of a film-grid run's window)
 #   report and command     _f, the _print_* helpers, report, main
 
 
@@ -78,11 +82,12 @@ curved_lag = red.curved_lag   # freeze lag at a distance dy from the track centr
 def add_arguments(parser):
     parser.add_argument("bundle", help="bundle directory made by 'reduce'")
     parser.add_argument("--run", nargs="+", help="run ids (default: every HAMR write)")
-    parser.add_argument("--lag", type=_lag_arg, metavar="NM|measured|tf",
+    parser.add_argument("--lag", type=_lag_arg, default="measured", metavar="NM|measured|tf",
                         help="freeze lag on the track centre for the intended transition positions and bit cells "
-                             "(default: tf, from the on-track T_f); 'measured': the lag of the isotherm the transitions "
-                             "are found on, fitted to their mean position across the track, and the write temperature "
-                             "it implies")
+                             "(default: measured -- the lag of the isotherm the transitions are found on, fitted to "
+                             "their mean position across the track, and the write temperature it implies; a "
+                             "MARS/LLB film gets the transition lag on its pixel profile); 'tf': from the on-track "
+                             "T_f")
     parser.add_argument("--skip-first", type=int, default=0, metavar="N",
                         help="leave out the first N transitions of each track (turn-on transient; default 0)")
     parser.add_argument("--detector", choices=DETECTORS, default="centroid",
@@ -112,6 +117,25 @@ def head_model(params):
     model = object.__new__(vp.Hamr)
     model.__dict__.update(params)
     return model
+
+
+def head_for(bundle_dir, run_id, run):
+    """The run's head model: the standard parametric Hamr, or the MarsHead that reads the run's own recorded
+    trajectory when the run is a MARS/LLB write (its bundle entry has a llb.traj block pointing at the recorded
+    rows, and the bundle stored them)."""
+    recorded = (run.get("llb") or {}).get("traj")
+    if recorded is None:
+        return head_model(run["hamr"])
+    return llb_head.MarsHead(run["hamr"], _load_traj(bundle_dir, run_id, recorded))
+
+
+def _load_traj(bundle_dir, run_id, recorded):
+    """The recorded trajectory rows as {column name: array}, from the bundle's traj file (one row per output
+    frame)."""
+    cols = recorded["columns"]
+    data = np.fromfile(os.path.join(bundle_dir, run_id, recorded["file"]), np.float32) \
+        .reshape(recorded["rows"], len(cols))
+    return {c: data[:, i] for i, c in enumerate(cols)}
 
 
 # ------------------------------------------------------------------------------------------------ freezing temperature
@@ -170,14 +194,20 @@ def update_tf(model, run):
 
 def rescore(model, run, lag):
     """Give every grain its track, bit, intended direction and outcome again at a freeze lag, against the curved bit
-    cells (as the reducer scores). Returns how many grains changed outcome."""
+    cells (as the reducer scores). run with a "track" is one write window's analysis: a grain of another track is
+    not addressed by that window and keeps intended None. Returns how many grains changed outcome."""
+    window_track = run["track"] if isinstance(run.get("analysis"), dict) and "track" in run else None
     n_changed = 0
     for grain, x, y in zip(run["analysis"]["grains"], run["grains"]["x"], run["grains"]["y"]):
-        track, bit, intended = red.intended_bit(model, x, y, lag)
-        correct = bool(grain["category"] not in ("unheated", "undecided", "empty") and intended != 0
-                       and np.sign(grain["final"]) == intended)
+        if window_track is not None and grain.get("track") != window_track:
+            correct = False
+        else:
+            track, bit, intended = red.intended_bit(model, x, y, lag)
+            correct = bool(grain["category"] not in ("unheated", "undecided", "empty") and intended != 0
+                           and np.sign(grain["final"]) == intended)
+            grain["track"], grain["bit"], grain["intended"] = track, bit, intended
         n_changed += correct != grain.get("correct")
-        grain.update(track=track, bit=bit, intended=intended, correct=correct)
+        grain["correct"] = correct
     return n_changed
 
 
@@ -222,6 +252,28 @@ def track_profile(model, map_info, grain_map, grain_mz, track, dy_lo=None, dy_hi
     column_mean = np.where(pixels_per_column > 0,
                            np.where(has_grain, pixel_mz, 0).sum(0) / np.maximum(pixels_per_column, 1), np.nan)
     return centre_of(np.arange(map_info["nx"])), column_mean
+
+
+def grain_track_profile(model, grain_x, grain_y, grain_mz, track, dy_lo=None, dy_hi=None):
+    """The track's mz profile for a grain-based run (MARS/LLB bundles have no grain map: the magnetic unit is
+    the grain itself). The grains within half a track width of the track's centre (or with dy_lo <= dy < dy_hi
+    when given) are binned in equal columns along x; each column's value is its grains' mean m_z, NaN where a
+    column holds no grain. Same output as track_profile: (x of every column, the column means)."""
+    grain_x = np.asarray(grain_x, float)
+    grain_y = np.asarray(grain_y, float)
+    dy = grain_y - model.track_y(track)
+    rows = (np.abs(dy) <= model.TW / 2) if dy_lo is None else (dy >= dy_lo) & (dy < dy_hi)
+    x = grain_x[rows]
+    m = grain_mz[rows]
+    p = max(1.5, model.TW / 8)          # column width (nm): a fraction of a bit (BL), the detector's resolution
+    n = int(math.ceil(model.Lx / p))
+    idx = np.clip(np.floor(np.asarray(x) / p).astype(np.int64), 0, n - 1)
+    count = np.zeros(n, np.int64)
+    total = np.zeros(n, np.float64)
+    np.add.at(count, idx, 1)
+    np.add.at(total, idx, m)
+    column_mean = np.where(count > 0, total / np.maximum(count, 1), np.nan)
+    return p * (np.arange(n) + 0.5), column_mean
 
 
 # ------------------------------------------------------------------------------------------------ finding a transition
@@ -352,13 +404,25 @@ def intended_transitions(model, track):
 
 
 # ------------------------------------------------------------------------------------------------ jitter
-def jitter(model, map_info, grain_map, grain_mz, lag, skip_first=0, detector="centroid", reach=None, slices=6):
-    """Find every intended transition in the track profiles and measure the jitter (module docstring).
+def jitter(h, M, gm, mz, lag, skip_first=0, detector="centroid", reach=None, slices=6, track_subset=None):
+    """(per-transition list, summary, per-track profiles {track, x0, dx, m}) (module docstring). M/gm/mz: the
+    bundle's grain map (its info, the grain id per pixel and the final m_z per grain), each track's profile the
+    pixel columns' means. reach(t): the largest x of track t the laser had passed and left to cool by the last
+    frame (default: all of it). track_subset: the tracks to include (default: all; one write window's own
+    track)."""
+    def profile_of_track(track, dy_lo=None, dy_hi=None):
+        return track_profile(h, M, gm, mz, track, dy_lo, dy_hi)
+    return _jitter(h, profile_of_track, M["pitch_nm"] / 4, lag, skip_first, detector, reach, slices, track_subset)
 
-    lag is the freeze lag on the track centre. reach(track), when given, is the largest x of a track the laser had
-    passed and left to cool by the last frame; transitions beyond it are left out (a partly written track).
-    Returns (transitions, summary, profiles): one dict per intended transition, the jitter summary (with the
-    curvature when slices > 0), and each track's profile {track, x0, dx, m} for the viewer."""
+
+def _jitter(model, profile_of_track, w_min, lag, skip_first=0, detector="centroid", reach=None, slices=6,
+            track_subset=None):
+    """The transition search of jitter() on pre-built profiles: profile_of_track(track, dy_lo, dy_hi) ->
+    (x of every column, the column's m_z) and w_min the smallest transition width the fit attempts
+    (the profile's resolution). Bundle entry: the grain map's pixels (jitter), or, for a grain-based run
+    (no grain map), the track's grains binned in columns (grain_track_profile called from analyse).
+    track_subset: the tracks to include (default: all, as for a pooled analysis; a window's own track for a
+    per-window one)."""
     # The intended position of a transition is the curved boundary b BL - lag(dy) averaged across the track, as the
     # detected position is a cross-track mean: b BL - mean_curved_lag. (A model without sigmas: the straight lag.)
     if hasattr(model, "sigma_x") and lag > 0:
@@ -366,8 +430,8 @@ def jitter(model, map_info, grain_map, grain_mz, lag, skip_first=0, detector="ce
     else:
         mean_curved_lag = lag
     profiles, tracks = [], []
-    for track in range(model.n_tracks):
-        x, profile = track_profile(model, map_info, grain_map, grain_mz, track)
+    for track in (track_subset if track_subset is not None else range(model.n_tracks)):
+        x, profile = profile_of_track(track)
         profiles.append(dict(track=track, x0=round(float(x[0]), 4),
                              dx=round(float(x[1] - x[0]), 6) if len(x) > 1 else 0.0,
                              m=[None if not np.isfinite(v) else round(float(v), 4) for v in profile]))
@@ -379,7 +443,7 @@ def jitter(model, map_info, grain_map, grain_mz, lag, skip_first=0, detector="ce
         for track, x, profile in tracks:
             written_up_to = reach(track) if reach else math.inf
             for index, (bit, direction, run_before, run_after) in enumerate(intended_transitions(model, track)):
-                x_intended = bit * model.BL - mean_curved_lag
+                x_intended = bit * model.BL - mean_curved_lag + red.bit_origin(model, track)
                 window_start = x_intended + shift - run_before * model.BL / 2
                 window_end = x_intended + shift + run_after * model.BL / 2
                 if index < skip_first:
@@ -423,7 +487,7 @@ def jitter(model, map_info, grain_map, grain_mz, lag, skip_first=0, detector="ce
         if reason:
             entry["left_out"] = reason
         else:
-            for key, value in _detect(x, profile, start, end, direction, detector, map_info["pitch_nm"] / 4).items():
+            for key, value in _detect(x, profile, start, end, direction, detector, w_min).items():
                 if key == "left_out":
                     entry[key] = value
                 elif isinstance(value, list):
@@ -454,12 +518,12 @@ def jitter(model, map_info, grain_map, grain_mz, lag, skip_first=0, detector="ce
                               std_nm=round(float(np.std(values, ddof=1)), 4) if len(values) > 1 else None)
             for length, values in sorted(by_length.items())}
     if slices and detected and hasattr(model, "sigma_x"):
-        summary["curvature"] = curvature(model, map_info, grain_map, grain_mz, lag, detected, tracks, slices)
+        summary["curvature"] = curvature(model, profile_of_track, lag, detected, tracks, slices)
     return transitions, summary, profiles
 
 
 # ------------------------------------------------------------------------------------------------ curvature
-def curvature(model, map_info, grain_map, grain_mz, lag, detected, tracks, slices):
+def curvature(model, profile_of_track, lag, detected, tracks, slices):
     """The mean shape of the transitions across the track.
 
     The track is cut into `slices` equal bands of dy. In each band the profile is built from that band's pixels only,
@@ -476,8 +540,7 @@ def curvature(model, map_info, grain_map, grain_mz, lag, detected, tracks, slice
     edges[-1] += 1e-9                                        # so the last band includes its upper edge
     offsets_per_band = [[] for _ in range(slices)]
     for track, x, _ in tracks:
-        band_profiles = [track_profile(model, map_info, grain_map, grain_mz, track, edges[i], edges[i + 1])[1]
-                         for i in range(slices)]
+        band_profiles = [profile_of_track(track, dy_lo=edges[i], dy_hi=edges[i + 1])[1] for i in range(slices)]
         for t in (t for t in detected if t["track"] == track):
             x_detected = t["x_detected"]
             start = x_detected - t["run_before"] * model.BL / 2
@@ -546,12 +609,18 @@ def fit_measured_lag(model, lag0, offset, curvature_result):
     within = np.where(misfit <= threshold)[0]
     lag = float(trial_lags[best])
     error = float((trial_lags[within].max() - trial_lags[within].min()) / 2) if len(within) > 1 else MEASURED_LAG_STEP
-    gaussian = math.exp(-lag ** 2 / (2 * model.sigma_x ** 2))
-    t_write = model.Tmin + (model.Tmax - model.Tmin) * gaussian
-    dt_dlag = (model.Tmax - model.Tmin) * gaussian * lag / model.sigma_x ** 2
+    t_write, dt_dlag = write_temperature(model, lag)
     return dict(lag_nm=round(lag, 4), err_nm=round(error, 4), T_write_K=round(t_write, 1),
                 T_write_err_K=round(dt_dlag * error, 1), bands=n_bands, chi2=round(float(misfit[best]), 4),
                 weights="1/sem^2" if weighted_by_sem else "transitions found")
+
+
+def write_temperature(model, lag):
+    """(T_write_K, dT_write_d_lag): the laser temperature on the track centre lag nm behind the laser centre -- the
+    isotherm the transitions lie on: T = T_min + (T_max - T_min) exp(-lag^2 / 2 sigma_x^2)."""
+    gaussian = math.exp(-lag ** 2 / (2 * model.sigma_x ** 2))
+    t_write = model.Tmin + (model.Tmax - model.Tmin) * gaussian
+    return t_write, (model.Tmax - model.Tmin) * gaussian * lag / model.sigma_x ** 2
 
 
 # ------------------------------------------------------------------------------------------------ side-track erasure
@@ -560,7 +629,7 @@ def laser_progress(model, steps):
     track * track_spacing + head x. A point x of a track has been passed by a distance d once
     progress >= track * track_spacing + x + d."""
     head_x, _, _ = model.head(steps)
-    head_track = (np.clip(np.asarray(steps, np.int64) - model.eq, 1, None) - 1) // model.nt
+    head_track = model.laser_tracks(steps)
     track_spacing = 10 * (model.Lx + model.BL + model.NPS + 100)   # larger than any head x, so tracks never overlap
     return head_track * track_spacing + head_x, track_spacing
 
@@ -592,34 +661,63 @@ def _half_width(bins, key):
     return None
 
 
-def erasure(model, run, series, scale, lead_columns, lag, settled, bin_nm=None):
+def erasure(model, run, series, scale, lead_columns, lag, settled, bin_nm=None, window=None):
     """Did writing this track destroy the data beside it?
 
-    Each grain is compared with itself: its sign just before the laser came near (before_frames) against its sign at
-    the last frame. Only grains the laser has passed, with |m_z| >= settled before it came, take part.
+    Each grain is compared with itself: its sign just before the laser came near (before_frames) against its sign
+    at the last frame. Only grains the laser has passed, with |m_z| >= settled before it came, take part.
       erased      = 1 - mean(sign before x sign after): 0 when every grain kept its sign, about 1 when none of the
                     old data is left (scrambled or overwritten; half of erased is the share that flipped)
       overwritten = mean(sign after x the written track's bit at that place, curved cells): how much of a region now
                     follows the track being written ("written" in the bins)
     Both in bins of |dy| and of signed dy, with the erased half-width, how far erasure reaches past the track edge,
-    and the shares on the track, in the adjacent track (TW/2 < |dy| <= 3TW/2) and beyond it."""
+    and the shares on the track, in the adjacent track (TW/2 < |dy| <= 3TW/2) and beyond it.
+
+    window = (track, f0, f1) restricts the measurement to one write window: "before" is the last frame before this
+    window's own sweep came near the grain (the other tracks' sweeps, before or after it, do not count), "after" is
+    the window's last frame, and dy and the written bits are taken against the window's track."""
     grain_x, grain_y = np.asarray(run["grains"]["x"], float), np.asarray(run["grains"]["y"], float)
     n_grains, n_frames = len(grain_x), series.shape[0]
     magnetic_atoms = run["grains"].get("magnetic_atoms")
     is_magnetic = np.asarray(magnetic_atoms) > 0 if magnetic_atoms is not None else np.ones(n_grains, bool)
-    dy = grain_y - np.array([model.track_y(int(track)) for track in model.track_of(grain_y)])
-    abs_dy = np.abs(dy)
     steps = np.rint(lead_columns[:, 0] / model.dt).astype(np.int64)
     progress, track_spacing = laser_progress(model, steps)
-    # the laser went past and the grain cooled again by the last frame
-    passed = progress[-1] >= model.track_of(grain_y) * track_spacing + grain_x + clear_distance(model)
-    mz_final = mz_at(series, scale, np.full(n_grains, n_frames - 1), np.arange(n_grains))
-    before_frame = before_frames(model, steps, grain_x, grain_y)
-    mz_before = np.where(before_frame >= 0, mz_at(series, scale, np.maximum(before_frame, 0), np.arange(n_grains)),
+    if window:
+        t_w, f0, f1 = window
+        on_track_mask = model.laser_tracks(steps) == t_w
+        progress = np.where(on_track_mask, progress, -np.inf)
+        centre = model.track_y(t_w)
+        dy = grain_y - centre
+        final_frame = f1
+        reached_at = t_w * track_spacing + grain_x - clear_distance(model)
+        passed = progress[f1] >= t_w * track_spacing + grain_x + clear_distance(model)
+        before_frame = np.searchsorted(progress, reached_at, side="right") - 1
+        before_ok = (before_frame >= f0) & (before_frame <= f1)
+    else:
+        dy = grain_y - np.array([model.track_y(int(track)) for track in model.track_of(grain_y)])
+        final_frame = n_frames - 1
+        before_frame = before_frames(model, steps, grain_x, grain_y)
+        passed = progress[-1] >= model.track_of(grain_y) * track_spacing + grain_x + clear_distance(model)
+        before_ok = before_frame >= 0
+    abs_dy = np.abs(dy)
+    mz_final = mz_at(series, scale, np.full(n_grains, final_frame), np.arange(n_grains))
+    mz_before = np.where(before_ok, mz_at(series, scale, np.maximum(before_frame, 0), np.arange(n_grains)),
                          np.nan)
-    ordered = is_magnetic & passed & (before_frame >= 0) & (np.abs(mz_before) >= settled) & np.isfinite(mz_final)
+    ordered = is_magnetic & passed & before_ok & (np.abs(mz_before) >= settled) & np.isfinite(mz_final)
     kept_sign = np.sign(mz_before) * np.sign(mz_final)                    # +1 kept, -1 flipped
-    intended = np.array([red.intended_bit(model, x, y, lag)[2] for x, y in zip(grain_x, grain_y)])   # curved cells
+    if window:
+        # the written track's bit at each place, curved cells, at the window's track (a grain of the adjacent track
+        # in this window's bit cells has now been overwritten by it)
+        t_w = window[0]
+        origin = red.bit_origin(model, t_w)
+        lag_here = red.curved_lag(model, lag, dy) if lag else 0.0
+        bits = np.floor((grain_x - origin + lag_here) / model.BL).astype(int)
+        cell = t_w * model.bits_per_track + bits
+        seq = np.asarray(model.sequence[: model.n_tracks * model.bits_per_track] or [0])
+        pol = np.where(cell < len(seq), seq[np.clip(cell, 0, len(seq) - 1)], 0)
+        intended = np.where((bits >= 0) & (bits < model.bits_per_track), np.sign(pol * model.field_uz), 0)
+    else:
+        intended = np.array([red.intended_bit(model, x, y, lag)[2] for x, y in zip(grain_x, grain_y)])
     in_bit_cell = is_magnetic & passed & (intended != 0) & np.isfinite(mz_final)
     follows_bit = np.sign(mz_final) * intended                            # +1 follows the written track's bit
     bin_nm = bin_nm or model.TW / 4
@@ -663,21 +761,113 @@ def analyse(bundle_dir, run_id, run, lag=None, skip_first=0, bin_nm=None, detect
 
     lag: None (the T_f lag), a number (nm), or "measured" (fitted to the transitions found at the T_f lag by
     fit_measured_lag, then used for everything that depends on the lag: intended positions, curvature model,
-    overwritten share, thermal model). The run's stored T_f, lag and scores are only changed when lag is None or
-    "measured" (update_tf, rescore)."""
-    model = head_model(run["hamr"])
+    overwritten share, thermal model); the CLI default is "measured". The lag is set from the measured
+    transitions, not inferred: a MARS/LLB run is read on the pixel mesh (the grain outlines rasterised,
+    pixel_profile) and, for lag None or "measured", its lag is the transition lag -- the centre-line lag whose
+    intended positions the transitions read on the pixel profile sit on (transition_lag, lag_source "transition").
+    The run's stored T_f, lag and scores are only changed when lag is None or "measured" (update_tf, rescore).
+
+    A multi-track write's bundle (its "analysis" a block per write window) is analysed per write window: result
+    is then one list of per-window results, each measured on the window's own track, against its own sweep and
+    with its own T_f and lag, tagged "track"/"window"; a window whose track was written earlier also carries its
+    reanalyses (the track's down-track profile after each later adjacent-track write, profile only: the re-read
+    a window makes of an earlier-written adjacent track is the granular one, llb_reanalyses, attached to these
+    results)."""
+    model = head_for(bundle_dir, run_id, run)
+    series, scale, lead_columns = grain_series(bundle_dir, run_id, run)
+    windows = red.write_windows(model, np.rint(lead_columns[:, 0] / model.dt).astype(np.int64))
+    if isinstance(run.get("analysis"), list) and len(windows) == len(run["analysis"]):
+        results = []
+        for block, window in zip(run["analysis"], windows):
+            sub = dict(run, **block)                    # the window block: its T_f, lag and per-window grain scores
+            r, _ = _analyse_window(bundle_dir, run_id, model, sub, series, scale, lead_columns,
+                                   window, windows,
+                                   lag, skip_first, bin_nm, detector, slices)
+            results.append(r)
+        return results, None
+    return _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns, None, windows,
+                           lag, skip_first, bin_nm, detector, slices)
+
+
+def _reanalyses_windows(model, map_info, grain_map, series, scale, n_grains, window, windows):
+    """The window's track, re-read after each later adjacent-track write: its down-track magnetisation profile at
+    the last frame of that later sweep, nothing else. A re-analysis makes no measurement of any write (no lag
+    -- the lag comes from the write the transitions and the jitter are measured on; no transitions either; no
+    decisions, no readback), it exists to be looked at: the shape of the profile after the adjacent write,
+    against the window's own. blocks [{after, frame, profile {x0, dx, m}}] (empty for the later-written or
+    non-adjacent tracks); None without a window or a grain map. windows: the run's write windows in time order
+    (track, f0, f1, s0, s1); the later sweep's end is that window's last frame."""
+    if not window or not windows or map_info is None:
+        return None
+    t_w = window[0]
+    centre = model.track_y(t_w)
+    own = windows.index(window)
+    blocks = []
+    for window2 in windows[own + 1:]:
+        t2, f12 = window2[0], window2[2]
+        if t2 == t_w or abs(model.track_y(t2) - centre) > 1.02 * model.TW:
+            continue
+        mz_later = mz_at(series, scale, np.full(n_grains, f12), np.arange(n_grains))
+        x, col = track_profile(model, map_info, grain_map, mz_later, t_w)
+        blocks.append(dict(after=int(t2), frame=int(f12), profile=dict(
+            x0=round(float(x[0]), 4), dx=round(float(x[1] - x[0]), 6) if len(x) > 1 else 0.0,
+            m=[None if not np.isfinite(v) else round(float(v), 4) for v in col])))
+    return blocks
+
+
+def _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns, window, windows,
+                    lag, skip_first, bin_nm, detector, slices):
+    """The analysis of one run or of one write window of a run. window = (track, f0, f1, s0, s1): the transitions are
+    taken on the window's own track only, the profiles and the erasure against the window's own sweep (its head
+    reach, its last frame f1, its track centre). windows: all of the run's write windows (the later adjacent
+    writes the reanalyses are read at); window None: the pooled run over all its frames, the classic
+    result. Returns (result, T_f change)."""
     from_tf = lag is None or lag == "measured"
     tf_change = update_tf(model, run) if from_tf else None
     tf_lag = run.get("freeze_lag_nm") or 0.0
     if from_tf:
         rescore(model, run, tf_lag)    # the stored outcomes against the curved bit cells, as the reducer now scores
-    series, scale, lead_columns = grain_series(bundle_dir, run_id, run)
     n_grains = series.shape[1]
+    if window:
+        t_w, f0, f1, s0, s1 = window
+        t_last, subset = f1, (t_w,)
+
+        def written_up_to(track):
+            # this window's own sweep: the largest x its head reached before the window ended, minus the clear
+            return float(model.head(np.atleast_1d(s1))[0][0]) - clear_distance(model)
+    else:
+        t_last, subset = series.shape[0] - 1, None
+        written_up_to = None
     map_info = run.get("grain_map")
+    profile_of_track = None
+    on_pixels = False                                       # a MARS/LLB film grid: the pixel mesh, not grain columns
+    w_min = max(1.5, model.TW / 8) / 4                      # the transition fit's minimum width (a fraction of a column)
+    grain_mz = mz_at(series, scale, np.full(n_grains, t_last), np.arange(n_grains))
     if map_info:
         grain_map = np.fromfile(os.path.join(bundle_dir, run_id, "grain_map.i16"),
                                 np.int16).reshape(map_info["ny"], map_info["nx"])
-        grain_mz = mz_at(series, scale, np.full(n_grains, series.shape[0] - 1), np.arange(n_grains))
+
+        def profile_of_track(track, dy_lo=None, dy_hi=None):
+            return track_profile(model, map_info, grain_map, grain_mz, track, dy_lo, dy_hi)
+    elif run["grains"].get("x") is not None:
+        # grain-based run (a MARS/LLB write): no grain map, the grain itself is the magnetic unit
+        gx, gy = np.array(run["grains"]["x"], float), np.array(run["grains"]["y"], float)
+        if run.get("type") == "llb" and run["grains"].get("outline"):
+            # a MARS film: read it on the pixel mesh like a VAMPIRE film grid -- the track's band as the
+            # area-weighted pixel columns at this window's last frame (the same profile its write set is read)
+            pix_pitch = (run.get("pixel") or {}).get("pitch") or 0.5
+            pprof, _ = pixel_profile(series, scale, run, pix_pitch)
+            w_min = pix_pitch / 4
+            on_pixels = True
+
+            def profile_of_track(track, dy_lo=None, dy_hi=None):
+                return pprof(track, t_last, dy_lo, dy_hi)
+        else:
+            # the profile is the column means of the track's grains binned in columns (the coarse-grained fallback)
+            def profile_of_track(track, dy_lo=None, dy_hi=None):
+                return grain_track_profile(model, gx, gy, grain_mz, track, dy_lo, dy_hi)
+
+    if written_up_to is None and profile_of_track is not None:
         progress, track_spacing = laser_progress(model, np.rint(lead_columns[:, 0] / model.dt).astype(np.int64))
 
         def written_up_to(track):
@@ -685,12 +875,29 @@ def analyse(bundle_dir, run_id, run, lag=None, skip_first=0, bin_nm=None, detect
             return progress[-1] - track * track_spacing - clear_distance(model)
 
     def measure(at_lag, n_slices):
-        if not map_info:
-            return [], dict(note="no grain map in the bundle (the run wrote no coordinates)"), None
-        return jitter(model, map_info, grain_map, grain_mz, at_lag, skip_first, detector, written_up_to, n_slices)
+        if map_info:
+            return jitter(model, map_info, grain_map, grain_mz, at_lag, skip_first, detector, written_up_to, n_slices,
+                          track_subset=subset)
+        if profile_of_track is not None:          # grain-based (MARS/LLB): no grain map, the grain is the unit
+            return _jitter(model, profile_of_track, w_min, at_lag, skip_first, detector,
+                           written_up_to, n_slices, track_subset=subset)
+        return [], dict(note="no grain map in the bundle (the run wrote no coordinates)"), None
 
     measured, note = None, None
-    if lag is None:
+    if on_pixels and lag in (None, "measured"):
+        # a MARS film: the centre-line lag whose intended transition positions the transitions on the pixel
+        # profile sit on -- the lag the track's write is measured at (the transitions are the write's)
+        lag, _jit, _det, offset = transition_lag(model, profile_of_track, w_min, tf_lag,
+                                                 subset[0] if subset else 0, reach=written_up_to)
+        if offset is not None:
+            t_write, _ = write_temperature(model, lag)
+            measured = dict(lag_nm=round(lag, 4), err_nm=None, T_write_K=round(t_write, 1), T_write_err_K=None,
+                            T_f_lag_nm=round(tf_lag, 4), T_f=run.get("Tc"))
+            lag, lag_source = lag, "transition"
+        else:
+            lag, lag_source = tf_lag, "T_f"
+            note = "no transitions found on the pixel profile: the T_f lag is used"
+    elif lag is None:
         lag, lag_source = tf_lag, "T_f"
     elif lag == "measured":
         _, first_summary, _ = measure(tf_lag, slices or 6)
@@ -706,6 +913,8 @@ def analyse(bundle_dir, run_id, run, lag=None, skip_first=0, bin_nm=None, detect
         lag_source = "--lag"
     result = dict(hamrvis_version=__version__, date=time.strftime("%Y-%m-%d %H:%M:%S"), T_f=run.get("Tc"),
                   lag_nm=round(lag, 4), lag_source=lag_source, skip_first=skip_first)
+    if window:
+        result["track"], result["window"] = t_w, [round(s0 * model.dt * 1e9, 6), round((s1 + 1) * model.dt * 1e9, 6)]
     if measured:
         result["measured_lag"] = measured
     if note:
@@ -715,8 +924,153 @@ def analyse(bundle_dir, run_id, run, lag=None, skip_first=0, bin_nm=None, detect
         result["profiles"] = profiles
     result["thermal_model"] = thermal_model(model, run, lag, result["summary"].get("jitter_nm"))
     result["erasure"] = erasure(model, run, series, scale, lead_columns, lag, run["analysis"]["thresholds"]["settled"],
-                                bin_nm)
+                                bin_nm, window=(t_w, f0, f1) if window else None)
+    if window and windows:
+        # the window's track written earlier: its profile after each later adjacent-track write (a re-read this
+        # window makes of it, film grain-map runs; the granular ones come from llb_reanalyses)
+        reanalyses = _reanalyses_windows(model, map_info, grain_map if map_info else None,
+                                         series, scale, n_grains, window, windows)
+        if reanalyses is not None:
+            result["reanalyses"] = reanalyses
     return result, tf_change
+
+
+# ------------------------------------------------------------------------------------------------ granular (MARS/LLB) pixel mesh
+def pixel_profile(series, scale, run, pitch):
+    """The MARS/LLB run's film profiles on the pixel mesh: (profile, rast). profile(track, frame, dy_lo=None,
+    dy_hi=None) -> (the x of every pixel column, the area-weighted m_z|m| column means of the track's band -- |y -
+    track centre| <= TW/2, or dy_lo <= dy < dy_hi when given -- NaN where a column has no coverage). The grain
+    outlines are rasterised onto the mesh (pixgrid), so MARS/LLB -- one grain per magnetic unit -- is read the same
+    way a VAMPIRE film grid is (track_profile): pixel columns, and the transition search runs on the same kind of
+    data for both. rast: the mesh geometry (x0, y0, nx, ny)."""
+    from . import pixgrid
+
+    llb = run["llb"]
+    TW = run["hamr"]["TW"]
+    centre_y = {t["track"]: float(t["y"]) for t in llb.get("tracks", [])}
+    rast = pixgrid.rasterize(run["grains"]["outline"], pitch)
+    nx, ny = rast["nx"], rast["ny"]
+    pj, pi = rast["pixel"] // nx, rast["pixel"] % nx
+    rci, rw = rast["cell"], rast["weight"]
+    xs = rast["x0"] + (np.arange(nx) + 0.5) * pitch
+    ys = rast["y0"] + (np.arange(ny) + 0.5) * pitch
+    cache = {}
+
+    def frame_pixels(k):
+        """(num, den) per pixel at frame k: num = sum of (overlap * m_z|m|) over the cells covering the pixel,
+        den the overlap weights (the pixel's magnetic-coverage fraction)."""
+        if k not in cache:
+            row = np.asarray(series[k], dtype=np.float64) * scale
+            mzz = row[:, 2] * row[:, 3]
+            num = np.zeros((ny, nx), np.float64)
+            den = np.zeros((ny, nx), np.float64)
+            np.add.at(num, (pj, pi), rw * mzz[rci])
+            np.add.at(den, (pj, pi), rw)
+            cache[k] = (num, den)
+        return cache[k]
+
+    def profile(track, frame, dy_lo=None, dy_hi=None):
+        num, den = frame_pixels(frame)
+        dy = ys - centre_y[track]
+        band = (np.abs(dy) <= TW / 2) if (dy_lo is None and dy_hi is None) else (dy >= dy_lo) & (dy < dy_hi)
+        dd = den[band].sum(0)
+        nn = num[band].sum(0)
+        return xs, np.where(dd > 0, nn / np.maximum(dd, 1e-30), np.nan)
+
+    return profile, rast
+
+
+def transition_lag(model, profile_of_track, w_min, lag0, track, reach=None):
+    """(lag, jitter, detected, offset): the centre-line lag whose intended transition positions the transitions on
+    profile_of_track sit on. Run the transition search at lag0 (no slice bands); when it finds transitions, shift
+    the lag by their mean (detected - intended) and re-measure, returning the re-measured jitter and offset.
+    offset None: the search found no transitions and lag0 is returned unchanged."""
+    _tr, s0, _ = _jitter(model, profile_of_track, w_min, lag0, slices=0, reach=reach, track_subset=(track,))
+    if not s0.get("offset_nm"):
+        return lag0, s0.get("jitter_nm"), s0.get("detected"), None
+    lag = lag0 - s0["offset_nm"]
+    _tr, s1, _ = _jitter(model, profile_of_track, w_min, lag, slices=0, reach=reach, track_subset=(track,))
+    return lag, s1.get("jitter_nm"), s1.get("detected"), s1.get("offset_nm")
+
+
+# ------------------------------------------------------------------------------------------------ granular (MARS/LLB) re-analyses
+def llb_reanalyses(bundle_dir, run_id, run, results, pitch=0.5):
+    """The re-analyses of a granular (MARS/LLB) write, attached to its per-window jitter results.
+
+    After each later adjacent-track write, the track written earlier is re-read once: its down-track
+    magnetisation profile at the end of the later sweep, stored in that track's window result under "reanalyses"
+    -- one block per later adjacent write, {after: the track the laser then wrote, frame: the end of that sweep,
+    profile: {x0, dx, m}} -- and nothing else. A re-analysis makes no measurement of any write: no lag (the lag
+    comes from the write, and there are no transitions to locate at a frame when no write happened then), no
+    jitter, no transitions, no decisions, no readback. It is the quick way to see the degradation of the
+    profile the adjacent write did to the track (the window's own-write profile is its profiles[0], to compare
+    against).
+
+    A track is adjacent to a later one a track-width apart in y; the sweep end is the last writer-trajectory row
+    of the later sweep, read at the nearest grain-series frame (the same two agree at grain_every 1, every
+    frame). The profile is the pixel one on the --pixel mesh (the area-weighted m_z|m| down-track columns, the
+    same the per-window analysis reads).
+
+    Also written here: the run-level pixel mesh (run["pixel"] = {x0, y0, nx, ny, pitch}: the mesh the reads
+    use), and any legacy per-set spatial analysis of a bundle reduced by 1.1.0/1.1.1 (the run's "sets",
+    <run>/set_profiles.f32) dropped, so a refreshed bundle carries only the per-track-write layout. Returns the
+    pixel-mesh geometry.
+    """
+    hamr, llb = run["hamr"], run["llb"]
+    TW = hamr["TW"]
+    centre_y = {t["track"]: float(t["y"]) for t in llb.get("tracks", [])}
+    write_order = list(llb.get("write_order") or sorted(centre_y))
+
+    series, scale, lead = grain_series(bundle_dir, run_id, run)
+    profile, rast = pixel_profile(series, scale, run, pitch)
+
+    traj = _load_traj(bundle_dir, run_id, llb["traj"])
+    track_col = np.asarray(traj["track"], int)
+    # The re-analyses read the grain series, whose frames coarser runs have fewer of than the writer-trajectory
+    # rows, so a sweep's end (a trajectory row) is read at the nearest grain-series frame (the same two agree at
+    # grain_every 1, every frame).
+    gs_time = np.asarray(lead[:, 0], np.float64)
+    traj_time = np.asarray(traj[llb["traj"]["columns"][0]], np.float64)
+
+    sweep_end = {}
+    for t in write_order:
+        idx = np.nonzero(track_col == t)[0]
+        if len(idx):
+            row = int(idx[-1])                                            # the last trajectory row on that track
+            sweep_end[t] = int(np.argmin(np.abs(gs_time - traj_time[row])))  # the grain-series frame nearest its time
+
+    def adjacent(a, b):
+        return abs(centre_y[a] - centre_y[b]) <= TW * 1.02
+
+    def profile_block(track, frame):
+        """The profile as the result stores it: {x0, dx, m}, a column with no magnetised pixels as None (as the
+        window's own profiles)."""
+        x, col = profile(track, frame)
+        return dict(x0=round(float(x[0]), 4), dx=round(float(x[1] - x[0]), 6) if len(x) > 1 else 0.0,
+                    m=[None if not np.isfinite(v) else round(float(v), 4) for v in col])
+
+    position = {t: i for i, t in enumerate(write_order)}
+    for r in (results if isinstance(results, list) else [results]):
+        t = r.get("track")
+        if t is None or t not in centre_y:
+            continue
+        blocks = []
+        for s in write_order:
+            if s != t and position[s] > position[t] and adjacent(t, s) and s in sweep_end:
+                frame = sweep_end[s]
+                blocks.append(dict(after=int(s), frame=int(frame), profile=profile_block(t, frame)))
+                red.log(f"  re-analysis, track {t} after track {s} wrote: its profile at the end of that sweep "
+                        f"(frame {frame}) stored for the viewer")
+        if isinstance(results, list):
+            r["reanalyses"] = blocks
+    run.pop("sets", None)
+    profile_file = os.path.join(bundle_dir, run_id, "set_profiles.f32")
+    if os.path.exists(profile_file):
+        os.remove(profile_file)
+    geometry = dict(x0=round(float(rast["x0"]), 4), y0=round(float(rast["y0"]), 4),
+                    nx=int(rast["nx"]), ny=int(rast["ny"]), pitch=round(float(pitch), 4))
+    run["pixel"] = geometry
+    return geometry
 
 
 # ------------------------------------------------------------------------------------------------ report and command
@@ -725,11 +1079,16 @@ def _f(value, decimals=2, unit=""):
     return "n/a" if value is None else f"{value:.{decimals}f}{unit}"
 
 
-def _print_head(run_id, run, result, tf_change):
-    """The run's identity, T_f and its freeze lag, and the measured lag when there is one."""
+def _print_head(run_id, run, result, tf_change, window=None):
+    """The run's identity, T_f and its freeze lag, and the measured lag when there is one. window: the write
+    window of a per-window result ((track, t0_s, t1_s)), which then heads the section instead of the run's line."""
     summary = result["summary"]
-    print(f"{run_id}: {run['hamr']['n_tracks']} track(s), {run['hamr']['bits_per_track']} bits of "
-          f"{run['hamr']['BL']:.3g} nm, track width {run['hamr']['TW']:.3g} nm")
+    if window:
+        print(f"{run_id}, write window (track {window[0]}, {window[1]:g} to {window[2]:g} ns) of "
+              f"{run['hamr']['n_tracks']} track(s): its own T_f, lag, transitions and erasure")
+    else:
+        print(f"{run_id}: {run['hamr']['n_tracks']} track(s), {run['hamr']['bits_per_track']} bits of "
+              f"{run['hamr']['BL']:.3g} nm, track width {run['hamr']['TW']:.3g} nm")
     if tf_change:
         print(f"  T_f taken on-track: {_f(tf_change[0], 1)} -> {_f(tf_change[1], 1)} K; freeze lag and grain outcomes "
               f"updated")
@@ -739,10 +1098,16 @@ def _print_head(run_id, run, result, tf_change):
           f"across the track")
     measured = result.get("measured_lag")
     if measured:
-        print(f"  measured lag {measured['lag_nm']:.2f} +/- {measured['err_nm']:.2f} nm (T_f lag "
-              f"{measured['T_f_lag_nm']:.2f} nm): the transitions lie on the isotherm of {measured['T_write_K']:.0f} "
-              f"+/- {measured['T_write_err_K']:.0f} K, the write temperature (T_f {_f(measured['T_f'], 0)} K); fitted to "
-              f"{measured['bands']} bands across the track")
+        if measured.get("err_nm") is None:               # the MARS film's transition lag: read, not fitted -- no error
+            print(f"  transition lag {measured['lag_nm']:.2f} nm (T_f lag {measured['T_f_lag_nm']:.2f} nm): the "
+                  f"centre-line lag whose intended positions the transitions on the pixel profile sit on, the run's "
+                  f"own write set; they lie on the isotherm of {measured['T_write_K']:.0f} K, the write temperature "
+                  f"(T_f {_f(measured['T_f'], 0)} K)")
+        else:
+            print(f"  measured lag {measured['lag_nm']:.2f} +/- {measured['err_nm']:.2f} nm (T_f lag "
+                  f"{measured['T_f_lag_nm']:.2f} nm): the transitions lie on the isotherm of {measured['T_write_K']:.0f} "
+                  f"+/- {measured['T_write_err_K']:.0f} K, the write temperature (T_f {_f(measured['T_f'], 0)} K); fitted to "
+                  f"{measured['bands']} bands across the track")
     if result.get("note"):
         print("  " + result["note"])
 
@@ -807,9 +1172,15 @@ def _print_erasure(run, result):
         print("    (several tracks: grains off one track lie on the next, so erasure here mixes in rewriting)")
 
 
-def report(run_id, run, result, tf_change):
-    """Print the result of one run, as `hamrvis jitter` and `hamrvis reduce` show it."""
-    _print_head(run_id, run, result, tf_change)
+def _print_reanalyses(result):
+    """The re-analyses: this track re-read after each later adjacent-track write (its profile then; profile only)."""
+    for ra in result.get("reanalyses") or []:
+        print(f"  re-analysis, this track after track {ra['after']}'s write: its profile at the end of that "
+              f"sweep (frame {ra['frame']}) stored for the viewer, to compare with the own-write profile (no "
+              f"measurement there: the lag, jitter and transitions are the write's)")
+
+
+def _print_rest(run, result):
     summary = result["summary"]
     if "note" in summary:
         print(f"  jitter: {summary['note']}")
@@ -819,6 +1190,20 @@ def report(run_id, run, result, tf_change):
         _print_thermal(result)
         _print_run_lengths(summary)
     _print_erasure(run, result)
+    _print_reanalyses(result)
+
+
+def report(run_id, run, result, tf_change):
+    """Print the result of one run, as `hamrvis jitter` and `hamrvis reduce` show it (one section per write window
+    for a multi-track write)."""
+    if isinstance(result, list):
+        for r in result:
+            t0, t1 = r["window"]
+            _print_head(run_id, run, r, None, window=(r["track"], t0, t1))
+            _print_rest(run, r)
+        return
+    _print_head(run_id, run, result, tf_change)
+    _print_rest(run, result)
 
 
 def main(args):
@@ -840,12 +1225,24 @@ def main(args):
         result, tf_change = analyse(args.bundle, run_id, run, args.lag, args.skip_first, args.bin, args.detector,
                                     args.slices)
         report(run_id, run, result, tf_change)
-        result["computed_by"] = "hamrvis jitter"
+        for r in (result if isinstance(result, list) else [result]):
+            r["computed_by"] = "hamrvis jitter"
         run["jitter"] = results[run_id] = result
+        if run.get("type") == "llb":
+            # the granular write's re-analyses (the re-reads of its tracks after the later adjacent-track
+            # writes), attached to the window results; also rewrites the run's pixel mesh and drops any legacy
+            # per-set analysis (hamrvis/jitter.llb_reanalyses)
+            pitch = (run.get("pixel") or {}).get("pitch") or 0.5
+            llb_reanalyses(args.bundle, run_id, run, result, pitch=pitch)
     if args.json:
         with open(args.json, "w") as f:
             json.dump(results, f, indent=1)
     if not args.no_store:
+        # re-stamp the bundle: the stored write numbers and re-reads are now what this version computes, so
+        # the viewer's "reduced with an older hamrvis" note must go away when this refresh is done (the
+        # analysis block itself was written by the reduce; a refresh of it needs the run re-reduced)
+        manifest["hamrvis_version"] = __version__
+        manifest["version"] = red.FORMAT_VERSION
         temporary = manifest_path + ".tmp"
         with open(temporary, "w") as f:
             json.dump(manifest, f, separators=(",", ":"))

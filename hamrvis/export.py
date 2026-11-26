@@ -27,7 +27,7 @@ def export(bundle, out, grain_step=4, snap_step=1, volume=True, limit_mb=15.5, e
     for st, e in bundle_runs(man):
         sd = os.path.join(bundle, st)
         for name in ("output.f32", "output.f64", "top_count.u8", "vol_count.u8", "min_m.u8", "grain_map.i16", "dipole.f32",
-                     "dipole_atoms.u16"):
+                     "dipole_atoms.u16", "traj.f32"):
             p = os.path.join(sd, name)
             if os.path.exists(p) and (volume or name != "vol_count.u8"):
                 files[f"{st}/{name}"] = open(p, "rb").read()

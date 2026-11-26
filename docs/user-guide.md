@@ -139,6 +139,7 @@ All are optional; the defaults suit most runs.
 | `--tf K` (or `--tc K`) | inferred from the on-track grains | Freezing temperature T_f for the write analysis; sets the freeze lag through the laser profile |
 | `--no-jitter` | jitter computed | Skip the transition jitter, curvature and side-track erasure of HAMR writes (see [jitter](#jitter-transition-jitter-and-side-track-erasure)); `hamrvis jitter` can add them later |
 | `--jitter-lag measured\|tf\|NM` | `measured` | Freeze lag for those results: the isotherm the transitions lie on, the T_f lag, or a lag in nm |
+| `--pixel NM` | 0.5 | Pixel-mesh pitch (nm): the mesh a granular (MARS/LLB) run is read on — its per-write-window analysis and its re-reads of the earlier-written tracks; ignored for VAMPIRE runs |
 | `--decision X` | 0.05 | Write analysis: m_z/\|m\| below this in the final direction counts as not yet decided |
 | `--heated X` | 0.1 | \|m\| below this at some point means the grain was melted |
 | `--settled X` | 0.3 | \|final m_z/\|m\|\| below this means still disordered at the end (undecided) |
@@ -307,8 +308,14 @@ Controls that do not apply to the run or its data are hidden or greyed out.
 
 Every lane shows the same x range of the film. Zoom with ctrl + wheel on a lane (a trackpad pinch sends the same),
 the − + buttons or the − + keys; ↔ or 0 shows the whole film (stretched in y if need be). Pan with shift + drag or a
-horizontal wheel. When zoomed in, a strip under the axis shows where the window is (drag it to move) and, for a
-write, *follow head* keeps the head in view (any zoom or pan turns it off). A film too flat to read at full width
+horizontal wheel. The axis also carries number fields — the window's x0 and x1 (nm) and the film's shown y
+range: they read out the current view and, entered and committed (Enter, or leaving the field), set it to exactly
+that. The two pairs define exactly the rectangle of film shown, x and y each at their own scale, so the view can
+be magnified in y as well as x, and two runs' film views can be put on the same range to compare them (an
+`x0 >= x1` or `y0 >= y1` pair is ignored; the x range is clamped to the film, while the y range may extend past
+its edges, the empty part showing as the dark void, so two films of different thickness share one frame). When
+zoomed in, a strip under the axis shows where the window
+is (drag it to move) and, for a write, *follow head* keeps the head in view (any zoom or pan turns it off). A film too flat to read at full width
 opens on its first part at its true aspect ratio; a film taller than its lane scrolls with the wheel, and its y range
 is printed under the lane. Hovering any lane draws one crosshair through all of them with its x.
 
@@ -385,8 +392,20 @@ or grain that differs most from the pixel before it, so a short event stays visi
 
 ### Write analysis
 
-For writes: melted grains matching their intended bit (grains outside the bits are not counted), the freezing
-temperature T_f (inferred from the on-track grains, or "--tf"), the freeze lag and the head field. The **freeze lag** control rescores everything
+For writes that write **several tracks** (one track per write window, the usual case for multi-track MARS/LLB and
+for VAMPIRE writes that sweep more than one track), the analysis is per **write window**: a *Write window* control
+in the toolbar with one entry per window (*Track k, t0–t1 ns*) selects which window's T_f, lag, grain outcomes and
+jitter are shown; each window has its own T_f, freeze lag, categories, score and *Jitter and side-track erasure*.
+For a granular (MARS/LLB) write the per-window jitter is read on the `--pixel` mesh and its freeze lag is the
+**transition lag**: the transition search is run at the track's own T_f lag, and the centre-line lag is shifted by
+the mean of (detected − intended) on the pixel profile, so like VAMPIRE the window is read at the lag whose
+isotherm the transitions sit on (the window's *How each transition is found* chart shows the pixel profile, with
+each transition's erf fit and the window's written bit cells beneath at the stored lag). Near the boundary between two tracks a wide laser can heat one grain from two different windows; such a grain keeps
+a separate decision (frame, T_dec, field, direction, intended bit) for each, and the grain panel and its life story
+list every window's decision for it. A write of a single track shows the section as before, with one analysis.
+For each window: melted grains matching their intended bit (grains outside the bits are not counted), the freezing
+temperature T_f (inferred from the on-track, settled grains of that window, or "--tf"), the freeze lag and the head
+field. The **freeze lag** control rescores everything
 in the viewer only (the bundle is unchanged): *measured* (the isotherm the transitions lie on; the default when the
 bundle has one), *inferred* (or *from --tf*), *none*, *custom* (a number in nm) or *from
 bit centres* (the x of bit 1, 2, ... as measured elsewhere, in nm); *in use* shows the value. Charts: *Decision
@@ -402,9 +421,34 @@ position (hover for its runs, fit and why it was left out; click to select it; t
 about a third of the counted points lie outside it), a chart of the erased and written
 share against y − track centre (upwards, as on the film), *Transition shape across the track* (the mean position in
 each band with the parabola fit and the isotherm), and *How each transition is found*: the mean m_z across the on-track pixels along
-the whole track with the intended (top) and detected (bottom) transitions marked, and below it the selected
+the whole track with the intended (top) and detected (bottom) transitions marked, the written bit cells of the
+window's track beneath (green written `+`, red written `−`, at the stored lag), and below it the selected
 transition's fit window with each pixel column, the fitted erf and the intended and detected positions. Click on the
-track to select the nearest transition.
+track to select the nearest transition. A write window whose track was written earlier also gets
+*[the re-read after a later adjacent write](#the-earlier-written-track-re-read-after-a-later-adjacent-write)* here.
+
+### The earlier-written track, re-read after a later adjacent write
+
+A multi-track write is analysed **per track write**: each window's analysis above is that track's write — its own
+T_f, lag, transitions and jitter. A track written **earlier** can be degraded by a later adjacent write, so after
+`hamrvis jitter` each such window carries *The track's profile, re-read after a later adjacent write* at the end of
+its *Jitter and side-track erasure*. The **state** selector picks *own write* (the window's own down-track profile
+at the last frame of its sweep) or one of the re-reads (*after track k wrote*, at the end of that later sweep — the
+last trajectory row on that track, read at the nearest grain-series frame for MARS/LLB; the later window's last
+frame for VAMPIRE), and the chart draws the selected state's down-track profile (the other states drawn dashed for
+comparison) with the own write's bit cells beneath at the stored lag, as a constant spatial reference.
+
+A re-read is **profile only**: no write to the track happens on that frame, so there is no lag there, no jitter, no
+transitions and no T_dec — those are all the write's. It exists to be looked at: the degradation the adjacent write
+did to the profile, against the own-write shape. For a three-track write in order [t1, t0, t2] the middle track t1
+is re-read after track 0's write and after track 2's write; the last-written and non-adjacent tracks' windows have
+none. **Both** VAMPIRE and MARS/LLB writes get the re-reads, on the same kind of data (the film grain map / the
+pixel mesh).
+
+The 1.1.x *Spatial analysis by set* section retires with this: its own-write profile and its re-reads now live
+here. A bundle reduced by 1.1.x still shows the old section until it is refreshed — `hamrvis jitter <bundle>`
+refreshes it in place (the stored numbers are recomputed, the grain data is not touched), and the old section is
+replaced by this one.
 
 ### Run details
 
