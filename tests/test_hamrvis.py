@@ -460,7 +460,8 @@ class Bundles(unittest.TestCase):
         # dimensions:system-size sets all three, -x/-y/-z one, the last line wins (src/create/interface.cpp)
         no_size = lambda ls: [l for l in ls if "system-size" not in l]
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(vp.Input(self._run_with_input(tmp, no_size)).system_size(), [10.0, 10.0, 10.0])
+            # 10 nm by default, periodic in x and y here: 34 unit cells of 3 A
+            np.testing.assert_allclose(vp.Input(self._run_with_input(tmp, no_size)).system_size(), [10.2, 10.2, 10.0])
             h = vp.Hamr(self._run_with_input(tmp, lambda ls: no_size(ls) + ["dimensions:system-size = 12 !nm"]))
             self.assertEqual((h.Lx, h.Ly, h.Lz), (12.0, 12.0, 12.0))
             h = vp.Hamr(self._run_with_input(tmp, lambda ls: no_size(ls) + ["dimensions:system-size = 12 !nm",
@@ -469,6 +470,18 @@ class Bundles(unittest.TestCase):
             h = vp.Hamr(self._run_with_input(tmp, lambda ls: no_size(ls) + ["dimensions:system-size-z = 3 !nm",
                                                                             "dimensions:system-size = 12 !nm"]))
             self.assertEqual((h.Lx, h.Ly, h.Lz), (12.0, 12.0, 12.0))
+
+    def test_periodic_size_is_whole_unit_cells(self):
+        # along a periodic axis VAMPIRE rounds the size up to whole unit cells and works with that (src/create/create.cpp)
+        base = lambda extra: lambda ls: [l for l in ls if not re.match(r"(dimensions:(system|unit-cell)-size|create:periodic)", l)] + [
+            "dimensions:unit-cell-size = 10 !A", "dimensions:system-size-x = 12.3 !nm", "dimensions:system-size-y = 9.94 !nm",
+            "dimensions:system-size-z = 2.5 !nm"] + extra
+        with tempfile.TemporaryDirectory() as tmp:
+            size = lambda *extra: vp.Input(self._run_with_input(tmp, base(list(extra)))).system_size()
+            np.testing.assert_allclose(size(), [12.3, 9.94, 2.5])
+            np.testing.assert_allclose(size("create:periodic-boundaries = xy"), [13.0, 10.0, 2.5])
+            np.testing.assert_allclose(size("create:periodic-boundaries-y"), [12.3, 10.0, 2.5])
+            np.testing.assert_allclose(size("create:periodic-boundaries"), [13.0, 10.0, 3.0])
 
     def test_write_without_bit_or_track_size_says_so(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -682,6 +695,10 @@ class Parsing(unittest.TestCase):
         d = copy_run(os.path.join(SCEN, "chain", "read"), os.path.join(self.tmp, "r"), edit)
         e = dict(size_nm=[12.0, 6.0, 1.2])
         os.makedirs(os.path.join(self.tmp, "out"))
+        reduce.reduce_dipole(d, os.path.join(self.tmp, "out"), e)
+        self.assertEqual(e["dipole"], dict(nx=13, ny=7, nz=2, cell_nm=1.0))
+        # ceil((L + 0.01 A) / cell) cells per axis (src/cells/initialize.cpp): 12.6 x 6.4 x 1.2 nm gives the same grid
+        e = dict(size_nm=[12.6, 6.4, 1.2])
         reduce.reduce_dipole(d, os.path.join(self.tmp, "out"), e)
         self.assertEqual(e["dipole"], dict(nx=13, ny=7, nz=2, cell_nm=1.0))
 

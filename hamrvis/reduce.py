@@ -914,14 +914,15 @@ def write_grain_overview(name, out_dir, entry, n_grains, f32):
 
 def reduce_dipole(run_dir, out_dir, entry):
     """Grid dipole-field.txt by cell ID: macrocells are numbered x-major, z fastest, on a grid of
-    (L / cell size + 1) cells per axis. Its x, y, z columns are atom centroids, not cell centres."""
+    ceil((L + 0.01 A) / cell size) cells per axis (src/cells/initialize.cpp). Its x, y, z columns are atom centroids, not
+    cell centres."""
     d = vp.read_dipole_cells(run_dir)
     inp = vp.Input(run_dir)
     cell = []
     for a in "xyz":   # cells:macro-cell-size sets all three axes, -x/-y/-z one; the last line wins (src/cells)
         keys = [k for k in inp.keys if k in ("cells:macro-cell-size", f"cells:macro-cell-size-{a}")]
         cell.append(inp.num(keys[-1]) if keys else 1.0)                      # nm; VAMPIRE's default is 10 A
-    n = [int(round(L / c)) + 1 for L, c in zip(entry["size_nm"], cell)]     # nx, ny, nz
+    n = [math.ceil((L * 10 + 0.01) / (c * 10)) for L, c in zip(entry["size_nm"], cell)]   # nx, ny, nz, in A
     if n[0] * n[1] * n[2] != len(d) or not np.array_equal(d[:, 0], np.arange(len(d))):
         raise ValueError(f"dipole-field.txt has {len(d)} cells, expected {n[0]} x {n[1]} x {n[2]} in ID order")
     # file order is (x, y, z) with z fastest: reshape to [nx, ny, nz], store as [nz, ny, nx]

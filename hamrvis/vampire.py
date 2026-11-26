@@ -145,13 +145,25 @@ class Input:
 
     def system_size(self):
         """[x, y, z] in nm: dimensions:system-size sets all three, -x/-y/-z one, the last line wins (src/create/interface.cpp);
-        10 nm each unless set (mp::default_system)."""
+        10 nm each unless set (mp::default_system). Along a periodic axis VAMPIRE rounds the size up to whole unit cells
+        (src/create/create.cpp), and that is the size it works with."""
         size = [10.0, 10.0, 10.0]
         for k in self.keys:
             if k == "dimensions:system-size":
                 size = [self.num(k)] * 3
             elif k in ("dimensions:system-size-x", "dimensions:system-size-y", "dimensions:system-size-z"):
                 size["xyz".index(k[-1])] = self.num(k)
+        cell = [0.354] * 3                                                   # nm; uc::internal::unit_cell_size default
+        for k in self.keys:   # shortcut: a unit cell file's own size is not read, so its runs are not rounded
+            if k == "dimensions:unit-cell-size":
+                cell = [self.num(k)] * 3
+            elif k in ("dimensions:unit-cell-size-x", "dimensions:unit-cell-size-y", "dimensions:unit-cell-size-z"):
+                cell["xyz".index(k[-1])] = self.num(k)
+        pbc = self.str("create:periodic-boundaries")
+        for i, a in enumerate("xyz"):
+            if (pbc is not None and (pbc == "" or a in pbc)) or self.has(f"create:periodic-boundaries-{a}"):
+                if not self.has("material:unit-cell-file"):
+                    size[i] = cell[i] * math.ceil(size[i] * 10 / (cell[i] * 10))   # in A, as VAMPIRE computes it
         return size
 
 

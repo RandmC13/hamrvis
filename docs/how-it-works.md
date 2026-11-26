@@ -650,12 +650,12 @@ A dipole run writes `dipole-field.txt`: one row per macrocell with ID, atoms in 
 
 ```
 cell size per axis   cells:macro-cell-size or -x/-y/-z (last line wins; default 10 Å)
-cells per axis       n = round(L / cell) + 1             IDs x-major, z fastest:  id = (ix · ny + iy) · nz + iz
+cells per axis       n = ceil((L + 0.01 Å) / cell)       IDs x-major, z fastest:  id = (ix · ny + iy) · nz + iz
 stored               dipole.f32 [3, nz, ny, nx],  dipole_atoms.u16 [nz, ny, nx]    (0 atoms: a field-probe cell)
 cell i spans         i · cell to (i + 1) · cell
 ```
 
-VAMPIRE numbers L/cell + 1 cells per axis, so the last cell per axis starts at the film edge. The viewer draws
+VAMPIRE numbers ceil((L + 0.01 Å)/cell) cells per axis (`src/cells/initialize.cpp`), with L its own film size: along a periodic axis the input size rounded up to whole unit cells (`src/create/create.cpp`). When L is a whole number of cells the last cell per axis starts at the film edge. The viewer draws
 (nx − 1) × (ny − 1) cells and offers nz − 1 sensor heights. The reducer refuses a file whose row count or ID order does
 not match.
 

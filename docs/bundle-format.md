@@ -81,7 +81,7 @@ runs: [ {                 in run order (the order the runs started), one per tab
 - The per-layer volume uses twice that pitch in-plane (one site per layer per pixel can be empty in non-cubic
   lattices; 2 x 2 sites never are inside a grain) and one layer per distinct atom z.
 - Dipole cells are gridded by cell ID: VAMPIRE numbers macrocells x-major with z fastest on
-  (L / cell size + 1) cells per axis, the cell size per axis from cells:macro-cell-size or
+  ceil((L + 0.01 A) / cell size) cells per axis (L: VAMPIRE's film size, rounded up to whole unit cells along a periodic axis), the cell size per axis from cells:macro-cell-size or
   cells:macro-cell-size-x/y/z (the last line wins, as in VAMPIRE; default 10 A). The x, y, z columns of dipole-field.txt are atom centroids, not
   cell centres, so they are not used for gridding.
 

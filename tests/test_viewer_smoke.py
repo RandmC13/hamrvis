@@ -183,7 +183,8 @@ class ViewerFidelity(unittest.TestCase):
                         self.assertEqual(facts["bits correct at end"], f"{bok} / {bn}")
                     if X.gm:
                         for x, y, g in v["hover"]:
-                            ix, iy = int(np.rint(x / X.a)) // X.f, int(np.rint(y / X.a)) // X.f
+                            # the viewer's pixel rule (pixOf, aGeo), so that a point halfway between atom rows falls alike
+                            ix, iy = (math.floor((v + X.a / 2) / X.gm["pitch_nm"]) for v in (x, y))
                             self.assertEqual(g, int(X.gmap[iy, ix]), (x, y))
                     for g, rows in v["inspector"].items():
                         a, rows = e["analysis"]["grains"][int(g)], dict(rows)

@@ -28,6 +28,10 @@ Fixed:
 - After the last track (the 10 ps cool-down) the head model moved the head on past the last track, so grains decided
   then had an "off centre" distance off by one or more track pitches in the write analysis. The head now stays on the last
   track, as in VAMPIRE. Nothing else in a bundle of a run without a cap or a track order changes.
+- Along a periodic axis VAMPIRE rounds the film size up to whole unit cells and works with that size; hamrvis used the
+  size in the input. A read-back of a film whose size is not a whole number of unit cells (e.g. 99.4 nm with 1 nm cells)
+  stopped `reduce` with "dipole-field.txt has ... cells", and the grain map lost the last atom row. hamrvis now uses
+  VAMPIRE's size and its macrocell count, ceil((L + 0.01 Å) / cell size) per axis.
 
 ## 1.0.0 (2026-11-12)
 
