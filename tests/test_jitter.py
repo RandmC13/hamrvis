@@ -217,22 +217,50 @@ class Bundles(unittest.TestCase):
     def manifest(self, name):
         return json.load(open(os.path.join(self.out[name], "manifest.json")))
 
+    def jitters(self, e):
+        """One entry per write window (a multi-track bundle stores a list under "jitter")."""
+        r = e.get("jitter")
+        return [] if r is None else (r if isinstance(r, list) else [r])
+
     def copy(self, name):
         d = os.path.join(self.tmp, f"{name}-{self.id().split('.')[-1]}")
         shutil.copytree(self.out[name], d)
         return d
 
     def test_reduce_stores_the_jitter(self):
-        # every HAMR write of a fresh bundle has it, at the measured lag (the T_f lag when too few transitions are found)
+        # every HAMR write of a fresh bundle has it, at the measured lag (the T_f lag when too few transitions are
+        # found); a multi-track write stores one entry per write window
         n = 0
         for name in self.out:
             for e in (e for e in self.manifest(name)["runs"] if e.get("analysis")):
-                r = e["jitter"]
-                self.assertIn(r["lag_source"], ("measured", "T_f"))
-                self.assertEqual(r["lag_source"] == "measured", "measured_lag" in r)
-                self.assertIn("erasure", r)
-                n += 1
+                self.assertEqual(len(self.jitters(e)),
+                                 len(e["analysis"]) if isinstance(e["analysis"], list) else 1)
+                for r in self.jitters(e):
+                    self.assertIn(r["lag_source"], ("measured", "T_f"))
+                    self.assertEqual(r["lag_source"] == "measured", "measured_lag" in r)
+                    self.assertIn("erasure", r)
+                    if isinstance(e["jitter"], list):
+                        self.assertIn("track", r)
+                        self.assertIn("window", r)
+                    n += 1
         self.assertGreaterEqual(n, 3)
+
+    def test_multitrack_reanalyses(self):
+        # a track written earlier is re-read after the later adjacent write (profile only: the magnetisation
+        # profile at the end of that sweep); the later-written track's window has none; a single write, never
+        # re-read, has no reanalyses at all
+        e = next(e for e in self.manifest("two-tracks")["runs"] if e.get("jitter") and isinstance(e["jitter"], list))
+        j = e["jitter"]
+        self.assertEqual([w["track"] for w in e["analysis"]], [0, 1])
+        self.assertEqual([(x["after"], x["frame"]) for x in j[0]["reanalyses"]], [(1, 376)])
+        for x in j[0]["reanalyses"]:
+            self.assertEqual(set(x), {"after", "frame", "profile"})
+            self.assertEqual(set(x["profile"]), {"x0", "dx", "m"})
+            self.assertTrue(all(isinstance(v, float) or v is None for v in x["profile"]["m"]),
+                            "the film grain-map profile values")
+        self.assertEqual(j[1]["reanalyses"], [])
+        e1 = next(e for e in self.manifest("write-only")["runs"] if e.get("jitter") and not isinstance(e["jitter"], list))
+        self.assertNotIn("reanalyses", e1["jitter"])
 
     def test_reduce_without_jitter_and_a_failing_one(self):
         out = os.path.join(self.tmp, "nojit")
@@ -257,6 +285,18 @@ class Bundles(unittest.TestCase):
         for name in self.out:
             for e in (e for e in self.manifest(name)["runs"] if e.get("analysis")):
                 h = J.head_model(e["hamr"])
+                if isinstance(e["analysis"], list):
+                    for w in e["analysis"]:            # per write window, over the window's own track
+                        t = [g["T_dec"] for g, y in zip(w["analysis"]["grains"], e["grains"]["y"])
+                             if abs(y - h.track_y(w["track"])) <= h.TW / 2
+                             and g["category"] in J.DECIDED
+                             and g.get("T_dec", -1) > h.Tmin + 0.05 * (h.Tmax - h.Tmin)]
+                        self.assertEqual(w["Tc_n"], len(t))
+                        self.assertAlmostEqual(w["Tc"], float(np.median(t)), delta=0.05)   # T_dec is stored to 0.1 K
+                        self.assertEqual(w["Tc_source"], reduce.TF_SOURCE)
+                        if w["analysis"]["freeze_t"]["n"]:
+                            self.assertAlmostEqual(w["Tc"], w["analysis"]["freeze_t"]["median"], delta=0.05)
+                    continue
                 tf, n = J.on_track_tf(h, e)
                 self.assertEqual(e["Tc_n"], n)
                 self.assertAlmostEqual(e["Tc"], tf, delta=0.05)          # T_dec is stored to 0.1 K
@@ -293,17 +333,23 @@ class Bundles(unittest.TestCase):
             d = self.copy(name)
             self.assertEqual(quiet(J.main, args(d)), 0)
             for e in (e for e in json.load(open(os.path.join(d, "manifest.json")))["runs"] if e.get("analysis")):
-                r = e["jitter"]
-                self.assertEqual(r["lag_nm"], round(e["freeze_lag_nm"], 4))
-                self.assertEqual(r["summary"]["transitions"], len(r["transitions"]))
-                er = r["erasure"]
-                self.assertEqual(sum(b["grains"] for b in er["profile"]),
-                                 sum(1 for v in e["grains"]["magnetic_atoms"] if v > 0))
-                self.assertEqual(er["ordered_before"] + er["not_ordered_before"], sum(b["grains"] for b in er["profile"]))
-                for b in er["profile"]:
-                    for k in ("erased", "written"):
-                        if b[k] is not None:
-                            self.assertLessEqual(abs(b[k] - (1 if k == "erased" else 0)), 1 + 1e-9)
+                multi = isinstance(e["jitter"], list)
+                for i, r in enumerate(self.jitters(e)):
+                    lag_ref = e["analysis"][i]["freeze_lag_nm"] if multi else e["freeze_lag_nm"]
+                    self.assertEqual(r["lag_nm"], round(lag_ref, 4))
+                    self.assertEqual(r["summary"]["transitions"], len(r["transitions"]))
+                    er = r["erasure"]
+                    magnetic = sum(1 for v in e["grains"]["magnetic_atoms"] if v > 0)
+                    if multi:            # a window's own sweep may not pass the whole film
+                        self.assertEqual(sum(b["grains"] for b in er["profile"]) + er["not_passed"], magnetic)
+                    else:
+                        self.assertEqual(sum(b["grains"] for b in er["profile"]), magnetic)
+                    self.assertEqual(er["ordered_before"] + er["not_ordered_before"],
+                                     sum(b["grains"] for b in er["profile"]))
+                    for b in er["profile"]:
+                        for k in ("erased", "written"):
+                            if b[k] is not None:
+                                self.assertLessEqual(abs(b[k] - (1 if k == "erased" else 0)), 1 + 1e-9)
             shutil.rmtree(d)
 
     def test_thermal_model(self):
