@@ -222,6 +222,23 @@ class ViewerReadouts(unittest.TestCase):
                 want = R.B[2, W["z"], rows_in, :P["nx"] - 1].sum(0) / max(len(rows_in), 1)
                 if len(W["v"]) != P["nx"] - 1 or np.abs(np.array(W["v"]) - want).max() > 1e-12:
                     bad.append(("read-back waveform", f))
+                fb = fr.get("fbits")
+                if fb and fb.get("bits"):   # bits read: the waveform at each bit centre, split midway between the two levels
+                    self.bits_read_checked = getattr(self, "bits_read_checked", 0) + 1
+                    wr = byid[e["ref"]] if e.get("ref") else e
+                    BL, wlag, cx = wr["hamr"]["BL"], wr["freeze_lag_nm"], (P.get("cell_nm_xyz") or [P["cell_nm"]] * 3)[0]
+                    xs = (np.arange(P["nx"] - 1) + .5) * cx
+                    for c in fb["bits"]:
+                        if abs(c["x"] - ((c["b"] + .5) * BL - wlag)) > 1e-9 or abs(c["v"] - np.interp(c["x"], xs, want)) > 1e-12:
+                            bad.append(("bit read: sample", f, c["b"]))
+                    vs = np.array([c["v"] for c in fb["bits"]])
+                    th = vs.mean()
+                    for _ in range(50):
+                        if not ((vs > th).any() and (vs <= th).any()):
+                            break
+                        th = (vs[vs > th].mean() + vs[vs <= th].mean()) / 2
+                    if abs(th - fb["th"]) > 1e-12 or any((1 if c["v"] > th else -1) != c["fd"] for c in fb["bits"]):
+                        bad.append(("bit read: threshold or direction", f, th, fb["th"]))
 
     def check_tip(self, R, sc, lag, f, view, x, y, rows, bad):
         e, h, got = R.e, R.head, dict(rows)
@@ -388,6 +405,7 @@ class ViewerReadouts(unittest.TestCase):
                 out = os.path.join(tmp, name)
                 reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
                 self.check_bundle(out)
+        self.assertGreater(getattr(self, "bits_read_checked", 0), 0)   # the read-backs of chain and rewrite have bits read
 
     def test_real_bundles(self):
         found = [os.path.join(ROOT, "bundles", b) for b in ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full") if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]

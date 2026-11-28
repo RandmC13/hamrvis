@@ -285,12 +285,19 @@ is printed under the lane. Hovering any lane draws one crosshair through all of 
   band in a read-back. When the snapshot shown is not at the current time, its time is printed on the image. Hover for
   the column or grain values (see *Readouts* below). Click a grain to select it (click again to deselect); clicking or
   dragging also moves the section line to that y.
-- **x–z section**: a slice through the section line from the nearest snapshot, height stretched by the printed factor
-  (needs the layer data).
+- **x–z section**: a slice through the section line from the nearest snapshot, twice as tall as true at the zoom shown
+  (within 40 px and 45 % of the window), so zooming in makes its cells readable (needs the layer data). Multi-track runs
+  have **Go to track** buttons in the controls bar: each puts the section line on that track's centre.
 - **Stray B_z** (read-back): the field at the sensor height, green (down) to purple (up), scaled to the 99.5th
   percentile shown; click to move the section line. **B_z x–z**: the field in the plane of the section line, dashed
   lines at the film top and the sensor. **Read-back**: the mean B_z across the reader band along x, dotted lines at
-  the intended bit transitions.
+  the intended bit transitions, a dot at each bit's centre and the dashed threshold. **Bits read**, for the track the
+  section line is on: *Intended*; *Written*, the direction of the grains under the reader band in the state read;
+  *The magnetic field above the bit*, up where the read-back at the bit's centre is above the threshold, midway between
+  the two field levels (found from the field values alone). Outlined: differs from the row above. *Bits as 1/0*
+  shows the bits as 1 and 0, the +1 and −1 of `hamr:bit-sequence` that write them, instead of arrows. No read head is
+  modelled: this is the field of the recording itself. The read-back panel lists per track the separation of the two
+  field levels over their spread (separation/noise) and both counts.
 
 A lane that cannot draw says `This lane could not be drawn: ...` instead of staying blank; data that cannot be read
 gives a banner `Part of the data could not be read: ...`.

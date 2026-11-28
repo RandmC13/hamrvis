@@ -48,7 +48,7 @@ const { chromium } = require("playwright");
           fr.bits = Array.from({ length: e.hamr.bits_per_track + 2 }, (_, b) => { const x = (b - .5) * e.hamr.BL; return [x, rows(bits.hover(x, py))]; });
         }
         const bmap = lane("bmap");
-        if (bmap) { await draw(); fr.bmap = pts.map(([x, y]) => [x, y, rows(bmap.hover(x, y))]); fr.wave = T.REC.wave; }
+        if (bmap) { await draw(); fr.bmap = pts.map(([x, y]) => [x, y, rows(bmap.hover(x, y))]); fr.wave = T.REC.wave; fr.fbits = lane("fbits") ? T.REC.fbits : null; }
         S.hov = -1; S.view = "grains";
         res.frames.push(fr);
       }

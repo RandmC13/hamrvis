@@ -670,6 +670,16 @@ not match.
 - **Read-back**: for each x cell, the mean B_z over cell rows whose centre lies within half the reader width of the
   section line, at the sensor height. Dotted lines mark the intended transitions of the reference write under the
   section line: x = b·BL − lag wherever sequence entry b differs from entry b − 1, at the lag in use.
+- **Bits read** (`fieldBits`): for each bit of the track that "bits correct" counts, lying whole on the film, on a track
+  already written in the state read: the waveform at the bit centre x = (b + ½)·BL − lag (linear between cell centres);
+  threshold th from th₀ = mean of the samples, then th = (mean above th + mean at or below th)/2 until it settles; field
+  direction up where the sample > th. Written: the sign of the mean m_z, at the state read, of the grains in the bit's
+  grain-map pixels within the reader band (the same strip as the field). Separation/noise = (mean of the samples of
+  intended-up bits − mean of intended-down bits) / √(½ (var_up + var_down)).
+
+*Production capped run* (sensor 16.5 nm, reader 10 nm, lag 12.56 nm, 66 bits per track): separation/noise 6.7 for
+track 2 after its own write, 6.9 and 6.0 for tracks 1 and 2 after track 1, 7.4, 4.9 and 6.7 at the end; the one bit
+that differs is track 2's bit 34 at the end, written wrong under the reader (by its neighbours) and read as written.
 
 *Large run, read*: 201 × 61 × 21 cells of 1 nm. Cell layers 0–9 hold atoms, 10–20 none (probe cells). The default
 sensor height is cell round(0.55 × 20) = 11, shown as 11.5 nm (the cell centre); the film top is 39.5 × 0.25 =

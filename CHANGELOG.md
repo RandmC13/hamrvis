@@ -28,7 +28,19 @@ Changed:
   in a write; a new frame of a write from 57 to 39 ms. The pictures are unchanged.
 - Long input values (e.g. `hamr:bit-sequence`) are shortened in Run details, whole on hover; they made the page wider
   than the window.
-- The field x–z lane of a read-back computed in the probe cells only says so (most of the section holds no field).
+- Read-backs computed in the probe cells only (`dipole:field-cells = probe`): the cells VAMPIRE did not compute are drawn
+  empty in the field map and the field x–z section, not as a zero field, and the section's note says so.
+- "Loading…" shows in the header while data arrive or a tab is built. The space-time image of each tab is kept, so
+  going back to a write is quick (production run: 0.3 s instead of 3–4.5 s), and is built faster the first time.
+- The x–z sections (write and read-back) stay twice as tall as true at the zoom shown (within 40 px and 45 % of the
+  window): zoomed in, the cells are readable; before, the height was set by the whole film and stayed flat.
+- "Go to track" buttons for multi-track runs: put the section line (x–z section, read-back waveform, bit overlays) on a
+  track's centre.
+- Bits read (read-backs): under the waveform, the intended bits of the track at the section line, the bits written
+  (the grains under the reader band in the state read) and the direction of the magnetic field above each bit (the
+  waveform at the bit centre against a threshold midway between the two field levels); differences outlined. The
+  waveform marks the samples and the threshold; the read-back panel lists separation/noise and both counts per track.
+  *Bits as 1/0* shows them as the 1s and 0s of `hamr:bit-sequence` (+1 and −1) instead of arrows.
 
 Fixed:
 

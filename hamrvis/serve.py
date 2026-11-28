@@ -15,6 +15,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.bundle = bundle
         super().__init__(*a, directory=VIEWER, **k)
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):   # the browser dropped a download it no longer needs (tab switch, reload)
+            pass
+
     def translate_path(self, path):
         path = path.split("?", 1)[0].split("#", 1)[0]
         if path.startswith("/bundle/"):

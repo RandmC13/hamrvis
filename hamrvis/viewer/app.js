@@ -12,7 +12,12 @@ async function gunzip(buf) {
   const s = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
   return new Response(s).arrayBuffer();
 }
-async function getBuf(path) {
+// "Loading…" in the header while files arrive or a tab is built, so a long wait on a large run does not look like a hang
+let _busy = 0;
+function busy(n) { _busy += n; const el = document.getElementById("busy"); if (el) el.hidden = _busy <= 0; }
+async function busyWhile(p) { busy(1); try { return await p; } finally { busy(-1); } }
+async function getBuf(path) { return busyWhile(getBuf0(path)); }
+async function getBuf0(path) {
   if (EMB) {
     if (!(path in EMB)) throw new Error(`${path} is not in this exported page`);
     const bin = atob(EMB[path]), u = new Uint8Array(bin.length);
@@ -24,7 +29,8 @@ async function getBuf(path) {
   const b = await r.arrayBuffer();
   return path.endsWith(".gz") ? gunzip(b) : b;
 }
-async function getRange(path, a, n) {                             // n bytes from byte a (long grain series)
+async function getRange(path, a, n) { return busyWhile(getRange0(path, a, n)); }
+async function getRange0(path, a, n) {                            // n bytes from byte a (long grain series)
   const r = await fetch("bundle/" + path, { headers: { Range: `bytes=${a}-${a + n - 1}` } });
   if (r.status !== 206) throw new Error(`bundle/${path}: HTTP ${r.status} to a byte range request (use hamrvis view)`);
   return r.arrayBuffer();
@@ -286,7 +292,7 @@ const writeOf = d => d.e.hamr ? d.e : d.e.ref ? S.M.byId[d.e.ref] : null;
 function applyLag() {   // rescore every loaded write and drop what was built from the old lag
   for (const d of Object.values(D)) if (d.an0) { d.an = scoreGrains(d.e, lagOf(d.e).lag); delete d.bitIdx; }
   for (const k in _cells) delete _cells[k];
-  _st = null;                                                     // the space-time image colours against the intended bit
+  _st = null; _stCache.clear();                                   // the space-time image colours against the intended bit
   syncControls(); drawAnalysis(); drawDetails(); redraw();
 }
 // Pixel geometry along one axis: pixel i spans o + i p to o + (i + 1) p (nm). The reducer puts an atom at x in column
@@ -739,10 +745,13 @@ const outcome = a => !isMelted(a) || a.category === "undecided" || !a.intended ?
   : `${a.correct ? "✓" : "✗"} ${CAT[a.category]}`;
 
 // ---- cross-section lane (x–z through the section line, from the per-layer volume)
+// an x-z section twice as tall as true at the x span shown, so zooming in makes its cells readable, within 40 px and 45 %
+// of the window
+const sectionH = (w, z) => Math.max(40, Math.min(Math.round(.45 * innerHeight), Math.round(w * z / span() * 2)));
 function xzLane() {
   return {
     id: "xz", group: "bottom", title: "x–z section",
-    height: w => { const G = cur().grid; return Math.max(40, Math.round(w * G.nz * G.pitch_z_nm / S.dspan * 2)); },
+    height: w => { const G = cur().grid; return sectionH(w, G.nz * G.pitch_z_nm); },
     draw(ctx, w, h) {
       const d = cur(), G = d.grid;
       ctx.fillStyle = `rgb(${LUT.void})`; ctx.fillRect(0, 0, w, h);
@@ -851,7 +860,12 @@ function bScale(arr) {
   const v = Array.from(arr).filter(isFinite).map(Math.abs).sort((a, b) => a - b);
   return v[Math.floor(v.length * .995)] || 1e-3;
 }
-const fieldColour = (P, val, sc) => i => rgbOf(LUT.b, idxDiv(val(Math.floor(i / (P.nx - 1)), i % (P.nx - 1)) / sc));
+// with dipole:field-cells = probe VAMPIRE computes the field only in the probe cells and writes 0 elsewhere; those cells
+// (B exactly 0 in x, y and z, which a computed field never is) are drawn empty, not as a zero field
+const fieldColour = (P, val, sc, none) => i => { const r = Math.floor(i / (P.nx - 1)), c = i % (P.nx - 1);
+  return none && none(r, c) ? LUT.void : rgbOf(LUT.b, idxDiv(val(r, c) / sc)); };
+const probeOnly = d => d.e.input["dipole:field-cells"] === "probe";
+const noField = (d, o) => { const n = d.e.dipole.nx * d.e.dipole.ny * d.e.dipole.nz; return !d.B[o] && !d.B[n + o] && !d.B[2 * n + o]; };   // o: cell offset in one component
 function sensorLane() {
   return {
     id: "bmap", group: "bottom", title: "Stray B<sub>z</sub>",
@@ -859,7 +873,7 @@ function sensorLane() {
     draw(ctx, w, h) {
       const d = cur(), P = d.e.dipole, Bz = dipoleLayer(d, S.z), V = filmScale(w, h), vk = `${d.st}|${viewKey(V, w, h)}`;
       const sc = cached(this.scale = this.scale || {}, `${d.st}|${S.z}`, () => bScale(Bz));
-      putFilm(ctx, cached(this, `${vk}|${S.z}`, () => filmImage(V, P.nx - 1, P.ny - 1, fieldColour(P, (iy, ix) => Bz[iy * P.nx + ix], sc), w, h, true, cGeo(P, 0), cGeo(P, 1))), w);
+      putFilm(ctx, cached(this, `${vk}|${S.z}`, () => filmImage(V, P.nx - 1, P.ny - 1, fieldColour(P, (iy, ix) => Bz[iy * P.nx + ix], sc, probeOnly(d) && ((iy, ix) => noField(d, S.z * P.nx * P.ny + iy * P.nx + ix))), w, h, true, cGeo(P, 0), cGeo(P, 1))), w);
       if (d.gmap) {   // grain boundaries (pixels without magnetic atoms) for orientation
         const M = d.e.grain_map, c = cached(this.edges = this.edges || {}, vk, () => filmImage(V, M.nx, M.ny, { index: d.gmap, pal: Array(d.nG).fill([255, 255, 255]), none: [0, 0, 0] }, w, h, false, aGeo(d, M.pitch_nm)));
         ctx.globalCompositeOperation = "multiply"; ctx.globalAlpha = .18; putFilm(ctx, c, w); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
@@ -885,12 +899,12 @@ const zText = iz => `${fmt((iz + .5) * cellNm(cur().e.dipole, 2), 1)} nm`;
 function bxzLane() {
   return {
     id: "bxz", group: "bottom", title: "B<sub>z</sub> x–z",
-    height: w => Math.round(w * cur().e.size_nm[2] / S.dspan * 2),
+    height: w => sectionH(w, cur().e.size_nm[2]),
     draw(ctx, w, h) {
       const d = cur(), P = d.e.dipole, n = P.nx * P.ny, iy = Math.min(P.ny - 1, Math.floor(S.ysec / cellNm(P, 1)));
       const yz = z => h - z / cur().e.size_nm[2] * h;
       ctx.fillStyle = `rgb(${LUT.void})`; ctx.fillRect(0, 0, w, h);
-      const im = gridImage(P.nx - 1, P.nz - 1, fieldColour(P, (iz, ix) => d.B[2 * P.nz * n + iz * n + iy * P.nx + ix], d.bscale || .05), cGeo(P, 0), cGeo(P, 2), 0, d.e.size_nm[2], w, h);
+      const im = gridImage(P.nx - 1, P.nz - 1, fieldColour(P, (iz, ix) => d.B[2 * P.nz * n + iz * n + iy * P.nx + ix], d.bscale || .05, probeOnly(d) && ((iz, ix) => noField(d, iz * n + iy * P.nx + ix))), cGeo(P, 0), cGeo(P, 2), 0, d.e.size_nm[2], w, h);
       putImage(ctx, im, w, yz(im.y1), yz(im.y0), true);
       // dashed: the sensor height, and the top of the magnetic atoms (top atom layer + half a layer) of this run or the write
       const G = d.grid || (refD(d) && refD(d).grid), top = G ? (G.z0_nm || 0) + (G.nz - .5) * G.pitch_z_nm : null;
@@ -898,7 +912,7 @@ function bxzLane() {
       for (const z of [top, (S.z + .5) * cellNm(P, 2)]) if (z != null) { ctx.beginPath(); ctx.moveTo(0, yz(z)); ctx.lineTo(w, yz(z)); ctx.stroke(); }
       ctx.setLineDash([]); ctx.globalAlpha = 1;
       setNote("bxz", [`y ${fmt(S.ysec)} nm`, `z 0–${fmt(d.e.size_nm[2], 0)} nm, ×${+(h / d.e.size_nm[2] / (w / span())).toFixed(1)}`, top != null ? `dashed: film top ${fmt(top, 2)} nm, sensor` : "dashed: sensor",
-        d.e.input["dipole:field-cells"] === "probe" && "field computed in the probe cells only (dipole:field-cells = probe): the sensor layer and the cells without magnetic atoms"]);
+        probeOnly(d) && "field computed in the probe cells only (dipole:field-cells = probe): the sensor layer and the cells without magnetic atoms; empty elsewhere"]);
     },
     hover(x, y, ev, h) { return kv([["x", `${fmt(x)} nm`], ["z", `${fmt((1 - y / h) * cur().e.size_nm[2])} nm`]]); },
     yMode: "px",
@@ -925,20 +939,94 @@ function waveLane() {
       }
       ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.6; ctx.beginPath();
       wv.forEach((v, ix) => { const xx = X((ix + .5) * cellNm(P, 0), w); ix ? ctx.lineTo(xx, y(v)) : ctx.moveTo(xx, y(v)); }); ctx.stroke();
+      const fb = wr && fieldBits(d, trackOfSection(wr.hamr));   // the bits read: samples at the bit centres and the threshold
+      if (fb && !fb.unwritten) {
+        ctx.strokeStyle = css("--muted"); ctx.lineWidth = 1; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(0, y(fb.th)); ctx.lineTo(w, y(fb.th)); ctx.stroke(); ctx.setLineDash([]);
+        for (const c of fb.bits) { ctx.fillStyle = css(c.wr && c.fd !== c.wr ? "--bad" : "--ink"); ctx.beginPath(); ctx.arc(X(c.x, w), y(c.v), 2.5, 0, 7); ctx.fill(); }
+      }
       ctx.fillStyle = css("--muted"); ctx.font = `500 11px ${css("--font")}`; ctx.textAlign = "left";
       ctx.fillText(`+${fmt(lim * 1e3, 0)} mT`, 4, 12); ctx.fillText(`−${fmt(lim * 1e3, 0)} mT`, 4, h - 4);
       const st = d.e.state, W = st && st.track != null && refD(d), later = W && W.model && wr && W.model.slotOf(trackOfSection(wr.hamr)) > W.model.slotOf(st.track);
-      setNote("wave", [`mean B_z, y ${fmt(S.ysec)} ± ${fmt(S.rw / 2)} nm`, `z ${zText(S.z)}`, "dotted: intended transitions",
+      setNote("wave", [`mean B_z, y ${fmt(S.ysec)} ± ${fmt(S.rw / 2)} nm`, `z ${zText(S.z)}`, "dotted: intended transitions", "dashed: threshold; dots: bit centres",
         later && `track ${trackOfSection(wr.hamr) + 1} is not written yet in this state`]);
     },
     hover(x) { const d = cur(), wv = waveform(d), ix = Math.floor(x / cellNm(d.e.dipole, 0)); return kv([["x", `${fmt(x)} nm`], ["B<sub>z</sub>", `${fmt((wv[ix] || 0) * 1e3)} mT`]]); },
   };
 }
-function waveform(d) {
+// The bits of track t as the read-back field gives them: the waveform at y (the reader band, sensor height) sampled at each
+// bit's centre (cells shifted by the lag in use), up where it is above the midpoint of the two field levels (found from the
+// samples alone). The bits counted are those of the write's "bits correct" lying whole on the film, on a track already
+// written in the state read. written: sign of the mean m_z, in that state, of the grains under the reader band (the cell's
+// grain-map pixels within y ± reader width / 2), so that it describes the same grains the field comes from.
+function underReader(W, x0, y) {   // grains of the cell from x0 (one bit long) under the reader band at y: {parts: [[g, pixels]]}
+  const M = W.e.grain_map, gm = W.gmap, w = new Map(), p = cellGeom(W).p, gg = aGeo(W, M.pitch_nm), cx = pixC(W, M.pitch_nm);
+  for (let iy = Math.max(0, pixOf(gg, y - S.rw / 2)); iy < Math.min(M.ny, pixOf(gg, y + S.rw / 2) + 1); iy++) if (Math.abs(cx(iy) - y) <= S.rw / 2)
+    for (let ix = Math.max(0, pixOf(gg, x0)); ix < Math.min(M.nx, pixOf(gg, x0 + p.BL) + 1); ix++) if (cx(ix) >= x0 && cx(ix) < x0 + p.BL) {
+      const g = gm[iy * M.nx + ix]; if (g >= 0) w.set(g, (w.get(g) || 0) + 1);
+    }
+  return { parts: [...w] };
+}
+function fieldBits(d, t, y = S.ysec) {
+  const C = cellGeom(d); if (!C) return null;
+  const p = C.p, W = d.g ? d : refD(d), st = d.e.state, wm = W && W.model;
+  if (st && st.track != null && wm && wm.slotOf(t) > wm.slotOf(st.track)) return { t, unwritten: true };
+  const f = d.g ? d.nF - 1 : writtenFrame(d), P = d.e.dipole, cw = cellNm(P, 0), wv = waveform(d, y);
+  const at = x => { const u = Math.max(0, Math.min(wv.length - 1, x / cw - .5)), i = Math.min(wv.length - 2, Math.floor(u)); return wv[i] + (wv[i + 1] - wv[i]) * (u - i); };
+  const bits = cellParts(W).filter(c => c.t === t && c.want && c.parts.length && c.b * p.BL - C.lag >= 0 && (c.b + 1) * p.BL - C.lag <= Lx())
+    .map(c => { const x = (c.b + .5) * p.BL - C.lag; return { b: c.b, x, v: at(x), want: c.want, wr: W.g ? Math.sign(cellMz(W, underReader(W, c.b * p.BL - C.lag, y), f)) : 0 }; });
+  if (bits.length < 2) return null;
+  const vs = bits.map(c => c.v), mean = a => a.reduce((s, v) => s + v, 0) / a.length;
+  let th = mean(vs);
+  for (let k = 0; k < 50; k++) { const hi = vs.filter(v => v > th), lo = vs.filter(v => v <= th); if (!hi.length || !lo.length) break; th = (mean(hi) + mean(lo)) / 2; }
+  bits.forEach(c => { c.fd = c.v > th ? 1 : -1; });
+  const up = bits.filter(c => c.want > 0).map(c => c.v), dn = bits.filter(c => c.want < 0).map(c => c.v), vr = a => { const m = mean(a); return mean(a.map(v => (v - m) ** 2)); };
+  const sep = up.length && dn.length ? (mean(up) - mean(dn)) / Math.sqrt(.5 * (vr(up) + vr(dn))) : null;
+  return { t, th, bits, sep, writeErr: bits.filter(c => c.wr && c.wr !== c.want).length, fieldErr: bits.filter(c => c.wr && c.fd !== c.wr).length };
+}
+// 1 or 0 of a magnetisation direction: the hamr:bit-sequence entry (+1 or −1) that writes it with this field direction
+const dataBit = (dir, p) => dir * Math.sign(p.field_uz || 1) > 0 ? "1" : "0";
+function fieldBitsLane() {
+  const ROWS = [["Intended", "want"], ["Written", "wr"], ["The magnetic field above the bit", "fd"]], RH = 34;
+  return {
+    id: "fbits", group: "bottom", title: "Bits read", yMode: "px",
+    head: () => `<label class="lane-opt" title="1 and 0 as in hamr:bit-sequence (+1 and −1) instead of arrows"><input type="checkbox" id="bin"${S.binary ? " checked" : ""}> Bits as 1/0</label>`,
+    bind: el => { el.querySelector("#bin").onchange = ev => { S.binary = ev.target.checked; redraw(); }; },
+    height: () => RH * ROWS.length + 4,
+    draw(ctx, w, h) {
+      const d = cur(), C = cellGeom(d), t = trackOfSection(C.p), r = fieldBits(d, t);
+      REC.fbits = r;
+      ctx.clearRect(0, 0, w, h);
+      ctx.font = `600 10.5px ${css("--font")}`; ctx.textBaseline = "middle";
+      if (!r || r.unwritten) { ctx.fillStyle = css("--muted"); ctx.textAlign = "left"; ctx.fillText(r ? `track ${t + 1} is not written yet in this state` : "no bits on this track", 4, 14); setNote("fbits", [`track ${t + 1}`]); return; }
+      ROWS.forEach(([label, k], i) => {
+        const y0 = i * RH + 13;
+        ctx.textAlign = "left"; ctx.fillStyle = css("--muted"); ctx.fillText(label, 4, y0 - 6);
+        for (const c of r.bits) {
+          const v = c[k], x0 = X(c.x - C.p.BL / 2, w), x1 = X(c.x + C.p.BL / 2, w);
+          if (x1 < 0 || x0 > w || (k === "wr" && !v)) continue;
+          ctx.fillStyle = rgb(LUT.m, idxDiv(v * .45)); ctx.fillRect(x0 + .5, y0 + 1, x1 - x0 - 1, 18);
+          const wrong = (k === "wr" && v !== c.want) || (k === "fd" && c.wr && v !== c.wr);
+          if (wrong) { ctx.strokeStyle = css("--bad"); ctx.lineWidth = 2; ctx.strokeRect(x0 + 1.5, y0 + 2, x1 - x0 - 3, 16); }
+          if (x1 - x0 > 9) { ctx.textAlign = "center"; ctx.fillStyle = css("--ink"); ctx.fillText(S.binary ? dataBit(v, C.p) : v > 0 ? "↑" : "↓", (x0 + x1) / 2, y0 + 10); }
+        }
+      });
+      setNote("fbits", [`track ${t + 1}`, `threshold ${fmt(r.th * 1e3, 0)} mT, midway between the two field levels`, `written ≠ intended: ${r.writeErr}`,
+        `field ≠ written: ${r.fieldErr}`, r.sep != null && `separation/noise ${fmt(r.sep, 1)}`, "outlined: differs from the row above"]);
+    },
+    hover(x) {
+      const d = cur(), C = cellGeom(d), r = fieldBits(d, trackOfSection(C.p)); if (!r || r.unwritten) return "";
+      const c = r.bits.find(c => Math.abs(x - c.x) <= C.p.BL / 2); if (!c) return "";
+      const dir = v => v > 0 ? `up (+z) · ${dataBit(v, C.p)}` : v < 0 ? `down (−z) · ${dataBit(v, C.p)}` : "–";
+      return kv([["bit", `${c.b + 1} / ${C.p.bits_per_track}`], ["track", r.t + 1], ["intended", dir(c.want)], ["written", dir(c.wr)],
+        ["B<sub>z</sub> at the bit centre", `${fmt(c.v * 1e3)} mT`], ["threshold", `${fmt(r.th * 1e3)} mT`], ["field", dir(c.fd)]]);
+    },
+  };
+}
+function waveform(d, y = S.ysec) {
   const P = d.e.dipole, Bz = dipoleLayer(d, S.z), out = new Array(P.nx - 1).fill(0);
   let n = 0;
   for (let iy = 0; iy < P.ny - 1; iy++) {
-    if (Math.abs((iy + .5) * cellNm(P, 1) - S.ysec) > S.rw / 2) continue;
+    if (Math.abs((iy + .5) * cellNm(P, 1) - y) > S.rw / 2) continue;
     n++; for (let ix = 0; ix < P.nx - 1; ix++) out[ix] += Bz[iy * P.nx + ix];
   }
   return out.map(v => v / Math.max(n, 1));
@@ -954,12 +1042,14 @@ function buildLanes() {
   LANES.push(filmLane(d.e.type === "dipole-read" ? "Written" : "Film"));
   if (d.snaps && d.e.snapshots.volume) LANES.push(xzLane());
   if (d.e.dipole) LANES.push(sensorLane(), bxzLane(), waveLane());
+  if (d.e.dipole && cellGeom(d)) LANES.push(fieldBitsLane());
   for (const L of LANES) {
     const el = document.createElement("div"); el.className = "lane"; el.id = "lane-" + L.id;
-    el.innerHTML = `<div class="lane-head">${L.title}</div><canvas aria-label="${L.title.replace(/<[^>]+>/g, "")}"></canvas><div class="note" id="note-${L.id}"></div>`;
+    el.innerHTML = `<div class="lane-head">${L.title}${L.head ? L.head() : ""}</div><canvas aria-label="${L.title.replace(/<[^>]+>/g, "")}"></canvas><div class="note" id="note-${L.id}"></div>`;
     $("lanes-" + L.group).appendChild(el);
+    if (L.bind) L.bind(el);
     L.canvas = el.querySelector("canvas");
-    const pos = ev => { const r = L.canvas.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top, r.width, r.height]; };
+    const pos = ev => { const c = L.canvas, r = c.getBoundingClientRect(); return [ev.clientX - r.left - c.clientLeft, ev.clientY - r.top, c.clientWidth, r.height]; };   // inside the canvas's side margins
     const xy = ev => { const [px, py, w, h] = pos(ev), V = filmScale(w, h); return [XI(px, w), L.yMode ? py : V.scrolled ? (h - py) / V.sy + V.y0 : (1 - py / h) * Ly(), h]; };
     let pan = null;                                                // shift + drag pans the window
     L.canvas.addEventListener("pointerdown", ev => { if (ev.shiftKey) { pan = { x: ev.clientX, y: ev.clientY, x0: S.win.x0, y0: S.y0 }; S.follow = false; L.canvas.setPointerCapture(ev.pointerId); } });
@@ -976,9 +1066,9 @@ function buildLanes() {
     L.canvas.addEventListener("mousemove", ev => {
       const [x, y, h] = xy(ev);
       if (pan) {
-        const r = L.canvas.getBoundingClientRect(), n = span(), k = n / r.width;
+        const r = L.canvas.getBoundingClientRect(), n = span(), k = n / L.canvas.clientWidth;
         setWindow(pan.x0 - (ev.clientX - pan.x) * k, pan.x0 - (ev.clientX - pan.x) * k + n);
-        const V = filmScale(r.width, r.height);
+        const V = filmScale(L.canvas.clientWidth, r.height);
         S.y0 = Math.max(0, Math.min(Ly() - (V.y1 - V.y0), pan.y0 + (ev.clientY - pan.y) / V.sy));
         L.dragged = true;
         return;
@@ -1101,6 +1191,9 @@ function drawScrub() {
       REC.scrub.series.push({ key: s.key, pts: rec });
     }
   }
+  const has = n => d.out && d.cols.some(c => c.endsWith(n));
+  setNote("scrub", [has("M_norm_l") && "grey: |M| of the film, 0 at the bottom to 1 at the top",
+    has("M_norm_z") && "dark: M<sub>z</sub>, −1 at the bottom to +1 at the top", d.model && "bands: bits as written in time (red ↑, blue ↓)", "marker: now"]);
   const x = tx(S.f);
   ctx.fillStyle = css("--ink"); ctx.fillRect(x - 1, 0, 2, h);
   ctx.beginPath(); ctx.moveTo(x - 6, 0); ctx.lineTo(x + 6, 0); ctx.lineTo(x, 8); ctx.fill();
@@ -1111,6 +1204,7 @@ function drawScrub() {
 // ------------------------------------------------------------------------------------------------ space-time
 // One row per grain (sorted by x, grouped by track), time left to right, as in the first explorer.
 let _st = null;
+const _stCache = new Map();                                       // space-time images by key: switching back to a tab reuses its own
 const ST_MAX_FRAMES = 16384, ST_MAX_PIXELS = 64e6;
 // Too many frames or grains for one image: one image pixel per screen pixel (per overview bin, if fewer). Each pixel holds
 // the extreme of its frames and grains furthest from the pixel before it in time, so a short event stays visible.
@@ -1158,11 +1252,14 @@ function drawSt() {
   const rowH = Math.min(8, 520 / rows.length), H = top + bot + rowH * rows.length;
   const { ctx, w, h } = fit(c, H), pw = w - left - 4;
   const key = `${S.stage}|${S.stAll}|${S.colour}|${rows.length}|${document.documentElement.dataset.theme || ""}`;
-  if (!_st || _st.key !== key) {
+  if ((!_st || _st.key !== key) && !(_st = _stCache.get(key))) {
+    const A = d.g, agree = S.colour === "agree";   // whole series here (no overview): read it directly, as gmz does
     const img = d.ov || d.nF > ST_MAX_FRAMES || d.nF * rows.length > ST_MAX_PIXELS ? stResampled(d, rows, pw, rowH * rows.length) : pixImage(d.nF, rows.length, i => { const f = i % d.nF, r = rows.length - 1 - Math.floor(i / d.nF), g = rows[r];
-      if (S.colour === "agree") { const wv = wantOf(d, g); return wv ? rgbOf(LUT.agree, idxDiv(gmz(d, f, g) * wv)) : LUT.mid; }
-      return rgbOf(LUT.m, idxDiv(gmz(d, f, g))); });
+      const o = (f * d.nG + g) * 4, mz = A[o + 2] / d.gs * A[o + 3] / d.gs;
+      if (agree) { const wv = wantOf(d, g); return wv ? rgbOf(LUT.agree, idxDiv(mz * wv)) : LUT.mid; }
+      return rgbOf(LUT.m, idxDiv(mz)); });
     _st = { key, img };
+    _stCache.set(key, _st);
   }
   const t1 = d.steps[d.nF - 1], t0 = d.steps[0], tx = s => left + (s - t0) / (t1 - t0) * pw, ry = r => top + (r + .5) * rowH;
   const bkey = `${_st.key}|${w}|${h}|${dpr()}`;
@@ -1217,7 +1314,7 @@ function stPick(ev) {
 // ------------------------------------------------------------------------------------------------ inspector
 function drawInspector() {
   const d = cur(), e = d.e, el = $("inspector"), g = S.hov >= 0 ? S.hov : S.sel;
-  if (g < 0) { el.innerHTML = `<h2>${stageTitle(S.stage)}</h2>` + kv(stageFacts(S.stage)) + (d.model ? legendHtml() : ""); return; }
+  if (g < 0) { el.innerHTML = `<h2>${stageTitle(S.stage)}</h2>` + kv(stageFacts(S.stage)) + fieldSummary(d) + (d.model ? legendHtml() : ""); return; }
   const a = d.an && d.an[g];
   let chip = "";
   if (a) chip = !isMelted(a) ? `<span class="chip none">${CAT[a.category]}</span>` : a.category === "undecided" ? `<span class="chip none">undecided</span>`
@@ -1273,6 +1370,17 @@ function stageFacts(st) {
     bits.length && [mk("bits correct", "i"), `${bits.filter(c => bitOk(d, c, d.nF - 1)).length} / ${bits.length}`],
     (e.dipole || !generic) && ["dipole solver", e.input["dipole:solver"] || "–"], e.dipole && ["cells", `${e.dipole.nx - 1} × ${e.dipole.ny - 1} × ${e.dipole.nz - 1}`],
     e.dipole && ["cell size", e.dipole.cell_nm_xyz ? `${e.dipole.cell_nm_xyz.join(" x ")} nm` : `${e.dipole.cell_nm} nm`]];
+}
+// per track of a read-back, at its centre: separation of the two field levels over their noise, bits written wrong, bits
+// where the field disagrees with what was written
+function fieldSummary(d) {
+  const C = cellGeom(d); if (!d.e.dipole || !C) return "";
+  const p = C.p, rows = [];
+  for (let t = 0; t < p.n_tracks; t++) {
+    const r = fieldBits(d, t, p.TW * (t + .5) + p.pad);
+    if (r && !r.unwritten) rows.push(`<tr><td>${t + 1}</td><td>${r.sep != null ? fmt(r.sep, 1) : "–"}</td><td>${r.writeErr}</td><td>${r.fieldErr}</td><td>${r.bits.length}</td></tr>`);
+  }
+  return rows.length ? `<h3>Bits read</h3><table class="mini"><tr><th>track</th><th>separation / noise</th><th>written ≠ intended</th><th>field ≠ written</th><th>bits</th></tr>${rows.join("")}</table>` : "";
 }
 function legendHtml() {
   const d = cur(), iso = isotherms(d).sort((a, b) => b.T - a.T).map(({ T, w, dash }) =>
@@ -1505,8 +1613,25 @@ function hideTip() { $("tip").hidden = true; _tip.html = ""; }
 
 // ------------------------------------------------------------------------------------------------ controls
 function seek(f) { const d = cur(); S.f = Math.max(0, Math.min(d.nF - 1, f)); S.fa = S.f; redraw(); }
+// "Go to track" buttons of a multi-track write (and its read-backs): put the section line, and with it the x-z section,
+// the read-back waveform and the bit overlays, on that track's centre. Actions, not a state: the section line shows where
+// it is
+function syncTracks() {
+  const C = cellGeom(), n = C ? C.p.n_tracks : 0, el = $("track-btns");
+  $("track-ctl").hidden = n < 2;
+  if (n < 2 || el.children.length === n) return;
+  el.innerHTML = Array.from({ length: n }, (_, t) =>
+    `<button data-t="${t}" title="Put the section line on track ${t + 1} (y ${fmt(C.p.TW * (t + .5) + C.p.pad)} nm)">${t + 1}</button>`).join("");
+}
+function goTrack(t) {
+  const p = cellGeom().p, w = $("axis-top").clientWidth || 1000, V = filmScale(w, filmH(w));
+  S.ysec = p.TW * (t + .5) + p.pad;
+  if (V.scrolled) S.y0 = Math.max(0, Math.min(Ly() - (V.y1 - V.y0), S.ysec - (V.y1 - V.y0) / 2));   // the track in the lane
+  redraw();
+}
 function syncControls() {
   const d = cur();
+  syncTracks();
   for (const [id, v] of [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"], ["v-cap", "cap"]]) {
     $(id).setAttribute("aria-pressed", S.view === v);
     $(id).disabled = v === "grains" ? !d.nG && !!d.snaps : !(d.snaps && (v === "atoms" || v === "cap" || d.e.snapshots.volume));
@@ -1530,6 +1655,11 @@ function syncControls() {
   $("pol-ctl").hidden = $("cells-ctl").hidden || !S.cells || !d.g;
 }
 function bindControls() {
+  $("track-btns").onclick = ev => {   // a short flash: the button acts once and keeps no state
+    const b = ev.target.closest("button"); if (!b) return;
+    goTrack(+b.dataset.t);
+    b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 250);
+  };
   [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"], ["v-cap", "cap"]].forEach(([id, v]) => $(id).onclick = () => {
     S.view = v; if (v === "cap" && S.colour === "minm") S.colour = "mz"; syncControls(); redraw(); });
   [["c-mz", "mz"], ["c-agree", "agree"], ["c-peak", "peak"], ["c-minm", "minm"]].forEach(([id, v]) => $(id).onclick = () => { S.colour = v; syncControls(); redraw(); });
@@ -1577,7 +1707,7 @@ function bindControls() {
   $("zoom-fit").onclick = () => { S.follow = false; S.win = { x0: 0, x1: Lx() }; S.y0 = 0; redraw(); };
   $("follow").onchange = ev => { S.follow = ev.target.checked; redraw(); };
   const mini = $("minimap");
-  const miniTo = ev => { const r = mini.getBoundingClientRect(), n = span(), x = (ev.clientX - r.left) / r.width * Lx(); S.follow = false; setWindow(x - n / 2, x + n / 2); };
+  const miniTo = ev => { const r = mini.getBoundingClientRect(), n = span(), x = (ev.clientX - r.left - mini.clientLeft) / mini.clientWidth * Lx(); S.follow = false; setWindow(x - n / 2, x + n / 2); };
   mini.addEventListener("pointerdown", ev => { mini.setPointerCapture(ev.pointerId); miniTo(ev); });
   mini.addEventListener("pointermove", ev => { if (ev.buttons) miniTo(ev); });
   new ResizeObserver(() => document.documentElement.style.setProperty("--controls-h", $("controls").offsetHeight + "px")).observe($("controls"));   // the inspector sticks below the sticky controls
@@ -1585,7 +1715,7 @@ function bindControls() {
   $("save-png").onclick = savePng;
   window.addEventListener("resize", () => { if (isDefaultWindow()) fitWindow(); redraw(); });
 }
-function themeChanged() { buildLuts(); _st = null; redraw(); drawAnalysis(); }
+function themeChanged() { buildLuts(); _st = null; _stCache.clear(); redraw(); drawAnalysis(); }
 let _last = 0;
 function togglePlay() {
   S.playing = !S.playing; $("play").textContent = S.playing ? "❚❚" : "▶"; $("play").setAttribute("aria-label", S.playing ? "Pause" : "Play");
@@ -1626,6 +1756,11 @@ function savePng() {
 // ------------------------------------------------------------------------------------------------ stages
 async function setStage(st) {
   S.stage = st; S.sel = -1; S.hov = -1; _st = null;
+  busy(1);
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r)));   // paint "Loading…" before the work starts
+  try { await setStage0(st); } finally { requestAnimationFrame(() => busy(-1)); }   // after the first drawAll of the tab
+}
+async function setStage0(st) {
   let d;
   try {
     d = await loadStage(st);

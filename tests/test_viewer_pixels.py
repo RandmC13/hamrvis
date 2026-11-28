@@ -257,7 +257,9 @@ class ViewerPixels(unittest.TestCase):
             lut, ent = X.colour(cap, x, y)
             ents.append(ent)
             ok |= X.matches(px, lut, ent)
-        if not R.gm and cap["view"] == "grains":   # Voronoi polygons are drawn smoothed: their edges blend two grains
+        if not R.gm and cap["view"] == "grains":   # Voronoi polygons are drawn smoothed: their edges blend two grains, also
+            for dq, dr in ((1, 1), (1, -1), (-1, 1), (-1, -1)):   # in a pixel a slanted edge only clips at a corner
+                ents.append(X.colour(cap, *F.xy(q + dq, r + dr))[1])
             edge = np.any([en != ents[0] for en in ents[1:]], axis=0)
             ok |= edge
         return len(q), int((~ok).sum())

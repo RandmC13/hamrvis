@@ -11,7 +11,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="run"><h1><span id="run-name">HAMR run</span><button class="icon" id="theme" aria-label="Switch light or dark theme" title="Light / dark">◐</button><button class="tool" id="save-png">Save PNG</button></h1><p id="run-sub">Loading bundle…</p></div>
+  <div class="run"><h1><span id="run-name">HAMR run</span><button class="icon" id="theme" aria-label="Switch light or dark theme" title="Light / dark">◐</button><button class="tool" id="save-png">Save PNG</button><span class="busy" id="busy" role="status" hidden>Loading…</span></h1><p id="run-sub">Loading bundle…</p></div>
   <nav class="chain" id="chain" aria-label="Simulation stage"></nav>
 </header>
 
@@ -30,6 +30,7 @@
     <button id="c-peak" aria-pressed="false">Peak T</button>
     <button id="c-minm" aria-pressed="false">Lowest |m|</button>
   </div>
+  <div class="ctl" id="track-ctl" hidden>Go to track <div class="seg" role="group" aria-label="Go to track" id="track-btns"></div></div>
   <label class="ctl" id="z-ctl" hidden>Sensor z <input id="zsel" type="range" min="0" max="0" value="0"><output id="z-out"></output></label>
   <label class="ctl" id="w-ctl" hidden>Reader width <input id="rw" type="range" min="1" max="40" value="10"><output id="w-out"></output></label>
   <label class="ctl" id="cells-ctl"><input type="checkbox" id="cells"> Bit cells</label>
@@ -53,6 +54,7 @@
         </select>
       </div>
       <canvas id="scrub" tabindex="0" role="slider" aria-label="Time"></canvas>
+      <div class="note" id="note-scrub"></div>
       <div class="clock" id="clock"></div>
     </div>
     <div class="lanes" id="lanes-bottom"><div class="xhair" hidden><span></span></div></div>
