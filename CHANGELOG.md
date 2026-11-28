@@ -34,6 +34,8 @@ Changed:
   going back to a write is quick (production run: 0.3 s instead of 3–4.5 s), and is built faster the first time.
 - The x–z sections (write and read-back) stay twice as tall as true at the zoom shown (within 40 px and 45 % of the
   window): zoomed in, the cells are readable; before, the height was set by the whole film and stayed flat.
+- The viewer keeps at most 400 MB of snapshot grids of each kind (and at most 80 snapshots, as before), so a fine
+  layer grid of a large film (`--layer-factor 2`) cannot fill the browser's memory.
 - "Go to track" buttons for multi-track runs: put the section line (x–z section, read-back waveform, bit overlays) on a
   track's centre.
 - Bits read (read-backs): under the waveform, the intended bits of the track at the section line, the bits written

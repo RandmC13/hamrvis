@@ -195,6 +195,18 @@ async function loadStage(st) {
 const SNAP = { i8: [Int8Array, 127, -128], i16: [Int16Array, 32767, -32768], f32: [Float32Array, 1, NaN] };
 const snapPath = (d, kind, idx) => `${d.st}/${kind}/${String(idx).padStart(8, "0")}.${d.e.snapshots.dtype || "i8"}.gz`;
 const snapVal = (a, i) => { const v = a[i]; return v === a.E || v !== v ? NaN : v / a.S; };   // NaN: no atoms
+// Snapshot arrays kept per kind (top, vol, cap): at most 80, and at most SNAP_BYTES of them, so the fine layer grids of a
+// large film (tens of MB each) cannot fill the browser's memory; the oldest go first, never the one just loaded
+const SNAP_BYTES = 400e6;
+function trimSnaps(cache, keep) {
+  let bytes = 0;
+  for (const a of cache.values()) bytes += a ? a.byteLength : 0;
+  for (const [k, a] of cache) {
+    if (cache.size <= 80 && bytes <= SNAP_BYTES) break;
+    if (k === keep) continue;
+    bytes -= a ? a.byteLength : 0; cache.delete(k);
+  }
+}
 // one snapshot array, cached; returns null while loading and redraws when it arrives
 function snapArray(d, kind, idx) {
   const cache = d[kind];
@@ -203,7 +215,7 @@ function snapArray(d, kind, idx) {
   if (!has(path)) { cache.set(idx, undefined); return undefined; }
   cache.set(idx, null);
   const [T, sc, empty] = SNAP[d.e.snapshots.dtype || "i8"];
-  getBuf(path).then(b => { const a = new T(b); a.S = sc; a.E = empty; cache.set(idx, a); if (cache.size > 80) cache.delete(cache.keys().next().value); redraw(); })
+  getBuf(path).then(b => { const a = new T(b); a.S = sc; a.E = empty; cache.set(idx, a); trimSnaps(cache, idx); redraw(); })
     .catch(err => { cache.set(idx, undefined); d.err = `snapshot ${idx}: ${err.message}`; redraw(); });
   return null;
 }
