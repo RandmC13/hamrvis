@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-11-29)
 
 Added:
 
 - Films with a cap over the grains: the magnetic materials above the lowest magnetic layer (by their heights), made
-  per grain or continuous across the film. Cap atoms are binned apart from the grains. The grain map, outlines, centres, atom counts and the atom columns hold the grain atoms only; a new
-  *Cap* view shows the cap's own columns; the one-layer view says whether a layer is cap or grains and the x–z section
-  marks the cap. A grain ID holding cap atoms only (a continuous cap over the gaps) is listed as no grain and left out of the analysis.
-  With `grain:material-magnetisation` in the input the grain series and the write analysis use the grains alone (the
+  per grain or continuous across the film. Cap atoms are binned apart from the grains. The grain map, outlines,
+  centres, atom counts and the atom columns hold the grain atoms only; a new *Cap* view shows the cap's own columns;
+  the one-layer view says whether a layer is cap or grains and the x–z section marks the cap. A grain ID holding cap
+  atoms only (a continuous cap over the gaps) is listed as no grain and left out of the analysis. With
+  `grain:material-magnetisation` in the input the grain series and the write analysis use the grains alone (the
   moment-weighted sum of their non-cap materials); without it they use `grain:magnetisation`, which includes the cap,
   and a note says so. `hamrvis verify` checks all of it.
 - `hamr:track-order`: the head model, the viewer and `hamrvis verify` follow the order the tracks are written in.
@@ -19,6 +20,14 @@ Added:
   state shows the end of the write in its Written lane, which was empty before. `hamrvis verify` checks the match.
 - With a cap included in the grain series (no `grain:material-magnetisation`), the snapshots are checked against
   `grain.txt` again, as VAMPIRE's moment-weighted mean of each grain and its cap.
+- A legend under the time bar says what its lines are (the bit windows, M_l and M_z).
+- "Go to track" buttons for multi-track runs: put the section line (x–z section, read-back waveform, bit overlays) on a
+  track's centre.
+- Bits read (read-backs): under the waveform, the intended bits of the track at the section line, the bits written
+  (the grains under the reader band in the state read) and the direction of the magnetic field above each bit (the
+  waveform at the bit centre against a threshold midway between the two field levels); differences outlined. The
+  waveform marks the samples and the threshold; the read-back panel lists separation/noise and both counts per track.
+  *Bits as 1/0* shows them as the 1s and 0s of `hamr:bit-sequence` (+1 and −1) instead of arrows.
 
 Changed:
 
@@ -39,16 +48,15 @@ Changed:
 - `hamrvis view` sends the compressed snapshot files as gzip-encoded, so the browser unpacks them away from the page
   (the same bytes): playback of the production run's write no longer pauses for about 0.3 s each time a 39 MB layer
   grid arrives for the x–z section.
-- "Go to track" buttons for multi-track runs: put the section line (x–z section, read-back waveform, bit overlays) on a
-  track's centre.
-- Bits read (read-backs): under the waveform, the intended bits of the track at the section line, the bits written
-  (the grains under the reader band in the state read) and the direction of the magnetic field above each bit (the
-  waveform at the bit centre against a threshold midway between the two field levels); differences outlined. The
-  waveform marks the samples and the threshold; the read-back panel lists separation/noise and both counts per track.
-  *Bits as 1/0* shows them as the 1s and 0s of `hamr:bit-sequence` (+1 and −1) instead of arrows.
 
 Fixed:
 
+- A film with more than 32768 grains would have had its grain map stored with wrapped grain numbers (16-bit), with no
+  warning, showing the wrong grains; `reduce` now stops with a message before reading the coordinates.
+- The left edge of the bit lanes (e.g. the intended bits of each track) was cut off; every lane and axis now has the
+  same margin on both sides.
+- `hamrvis view` printed a ConnectionResetError traceback when the browser dropped a download it no longer needed
+  (a tab switch or a reload); it now ignores it.
 - Runs whose folder holds the snapshot `.meta` files but not the data files (snapshots left on a cluster) made
   `reduce`, `inspect` and `verify` stop with a missing-file error. They now reduce without atom views and say why.
 - The Voronoi outlines used when a run has no atom coordinates gave grains split by a periodic boundary the cell of a

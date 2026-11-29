@@ -1314,6 +1314,12 @@ class Scale(unittest.TestCase):
         self.assertEqual(reduce.worker_count(100, 1e12, None, 1e9)[0], 1)
         self.assertEqual(reduce.worker_count(1, 1e6, None, 1e12)[0], 1)            # never more than jobs
 
+    def test_too_many_grains_for_the_grain_map(self):
+        entry = dict(size_nm=[1.0, 1.0, 1.0], grains=dict(id=list(range(32769))))
+        with self.assertRaises(SystemExit) as ctx:
+            reduce._coordinate_pass([], entry, None, None, {}, 2)
+        self.assertIn("32768", str(ctx.exception))
+
     def test_server_answers_byte_ranges(self):
         out, _ = self.bundle("ranges")
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(serve.Handler, bundle=out))

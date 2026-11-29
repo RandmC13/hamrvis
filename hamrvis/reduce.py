@@ -476,6 +476,8 @@ def _coordinate_pass(cfiles, entry, out_dir, work, opts, layer_factor):
     set per data file), atom counts per pixel, grain map, grain centres. Returns what the snapshot pass needs."""
     Lx, Ly = entry["size_nm"][:2]
     nG = len(entry["grains"]["id"])
+    if nG > 32768:                                        # grain_map.i16 holds grain indices 0..32767 (-1: none)
+        raise SystemExit(f"{nG} grains: hamrvis can map at most 32768 (its grain map stores 16-bit grain indices)")
     magnetic, gindex, cap = _grain_lookup(entry)
     log(f"  reading {len(cfiles)} coordinate files")
     stats, have_ids, atoms_per_file, magnetic_per_file = None, True, [], []
