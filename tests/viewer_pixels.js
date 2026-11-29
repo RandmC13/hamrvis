@@ -19,12 +19,12 @@ const STRIDE = 2;
       const sleep = ms => new Promise(r => setTimeout(r, ms));
       const lane = id => T.lanes().find(l => l.id === id);
       const rgb = n => { const c = getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return c.startsWith("rgb") ? c.match(/\d+/g).slice(0, 3).map(Number) : [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)); };
-      const res = { luts: { m: Array.from(T.LUT.m), agree: Array.from(T.LUT.agree), b: Array.from(T.LUT.b), s: Array.from(T.LUT.s), void: Array.from(T.LUT.void), mid: Array.from(T.LUT.mid) }, ink: rgb("--ink"), captures: [] };
+      const res = { luts: { m: Array.from(T.LUT.m), agree: Array.from(T.LUT.agree), b: Array.from(T.LUT.b), s: Array.from(T.LUT.s), void: Array.from(T.LUT.void), mid: Array.from(T.LUT.mid), lane: rgb("--lane") }, ink: rgb("--ink"), captures: [] };
       S.lag.mode = "inferred"; if (d.an0) T.applyLag();
       S.cells = S.pol = false; S.hov = S.sel = -1; S.follow = false;
       if (e.dipole) S.rw = 1;   // the reader band shades the film: keep it to 1 nm, which the test leaves out
       // draw, waiting for the snapshot or block the views need (they redraw when it arrives)
-      const loading = () => d.snaps && [...d.top.values(), ...d.vol.values()].some(a => a === null);
+      const loading = () => d.snaps && [...d.top.values(), ...d.vol.values(), ...d.cap.values()].some(a => a === null);
       const settle = async () => { T.drawAll(); await sleep(30); for (let i = 0; i < 200 && loading(); i++) await sleep(25); T.drawAll(); };
       const grab = (id, st) => {
         const L = lane(id), c = L.canvas, x = c.getContext("2d"), W = c.width, H = c.height, im = x.getImageData(0, 0, W, H).data;
@@ -45,6 +45,9 @@ const STRIDE = 2;
           states.push({ view: "grains", colour, f: lastF });
         }
         if (midF !== lastF && d.g) states.push({ view: "grains", colour: "mz", f: midF });
+        // the whole film in a lane twice its height (as when zoomed out past the opening view of a long film): centred,
+        // at the true aspect ratio, with the lane's background above and below
+        states.push({ view: "grains", colour: "mz", f: lastF, centred: true });
       }
       if (d.snaps) {
         states.push({ view: "atoms", colour: "mz", f: lastF });
@@ -56,8 +59,11 @@ const STRIDE = 2;
       }
       for (const st of states) {
         S.view = st.view; S.colour = st.colour; S.layer = st.layer || 0; S.f = S.fa = st.f;
+        const opening = { dspan: S.dspan, win: { ...S.win }, y0: S.y0 };
+        if (st.centred) { S.dspan = e.size_nm[0] / 2; S.win = { x0: 0, x1: e.size_nm[0] }; S.y0 = 0; }
         await settle();
         res.captures.push(grab("map", st));
+        if (st.centred) { S.dspan = opening.dspan; S.win = opening.win; S.y0 = opening.y0; await settle(); }
         if (st.view === "layer" && lane("xz")) res.captures.push(grab("xz", { ...st, view: "xz" }));
       }
       if (lane("bmap")) { S.view = "grains"; S.colour = "mz"; S.f = S.fa = lastF; await settle(); res.captures.push(grab("bmap", { view: "bmap", f: lastF })); }

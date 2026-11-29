@@ -15,14 +15,13 @@ import math
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run as tests.<module>
 from test_viewer_readouts import Run, erased
-from test_viewer_smoke import HERE, ROOT, SCEN, freezing_T, have_playwright, reduce, serve
+from test_viewer_smoke import HERE, freezing_T, have_playwright, real_bundles, scenario_tests, serve
 
 OFFSETS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))     # screen pixels around the sampled one
 VOID, MID = -1, -2                                       # expected colour: no data, or the neutral colour
@@ -37,15 +36,16 @@ def idx_seq(v):
 
 
 class Film:
-    """Screen pixel -> film position for a lane on the film axis: x from the x window, y from the film height."""
+    """Screen pixel -> film position for a lane on the film axis: x from the x window, y at the same scale (true aspect
+    ratio), the film centred in the lane when it is shorter than the lane, else scrolled to y0."""
 
     def __init__(self, cap, L):
         self.W, self.H, self.Lx, self.Ly = cap["W"], cap["H"], L[0], L[1]
         x0, x1 = cap["win"]["x0"], cap["win"]["x1"]
         self.x0, self.sx = x0, cap["W"] / (x1 - x0)
-        full = self.Ly * self.sx <= self.H + 1
-        self.sy = self.H / self.Ly if full else self.sx
-        self.y0 = 0.0 if full else max(0.0, min(self.Ly - self.H / self.sy, cap["y0"]))
+        self.sy, vis = self.sx, self.H / self.sx
+        fits = self.Ly * self.sy <= self.H + 1
+        self.y0 = (self.Ly - vis) / 2 if fits else max(0.0, min(self.Ly - vis, cap["y0"]))
 
     def xy(self, q, r):
         return self.x0 + (q + 0.5) / self.sx, self.y0 + (self.H - (r + 0.5)) / self.sy
@@ -58,8 +58,8 @@ class Expect:
     """Expected colour (a colour map and entry, VOID or MID) of film positions, per view and colour mode."""
 
     def __init__(self, R, ref, luts):
-        self.R, self.ref, self.luts = R, ref, {k: np.array(v, int).reshape(-1, 3) for k, v in luts.items() if k not in ("void", "mid")}
-        self.void, self.mid = np.array(luts["void"]), np.array(luts["mid"])
+        self.R, self.ref, self.luts = R, ref, {k: np.array(v, int).reshape(-1, 3) for k, v in luts.items() if k not in ("void", "mid", "lane")}
+        self.void, self.mid, self.lane = np.array(luts["void"]), np.array(luts["mid"]), np.array(luts.get("lane", luts["void"]))
         e = R.e
         self.lag = (e.get("freeze_lag_nm") or 0) if e.get("hamr") else None
         W = R if e.get("analysis") and e.get("hamr") else ref
@@ -253,6 +253,15 @@ class ViewerPixels(unittest.TestCase):
                 near_laser = np.abs(x - hx) <= reach * p["sigma_x"] + 1
                 near_box = np.abs(x - (hx - p["NPS"])) <= p["box_x"] / 2 + 1
                 keep &= ~(near_laser | near_box)
+        # outside the film (a film centred in a taller lane): the lane's background. Left out: pixels within an atom spacing
+        # of the film's edge, where the atoms on it are drawn as pixels centred on them, half outside the film
+        x, y = F.xy(q, r)
+        edge = 1.5 / F.sx + ((R.gm or {}).get("atom_pitch_nm") or (R.grid or {}).get("atom_pitch_nm") or 0)
+        out = (x < -edge) | (x > F.Lx + edge) | (y < -edge) | (y > F.Ly + edge)
+        near = ~out & ((x < edge) | (x > F.Lx - edge) | (y < edge) | (y > F.Ly - edge))
+        n_out = int((keep & out).sum())
+        bad_out = int((np.abs(px[keep & out] - X.lane).max(1) > 1).sum()) if n_out else 0
+        keep &= ~out & ~near
         q, r, px = q[keep], r[keep], px[keep]
         ok = np.zeros(len(q), bool)
         ents = []
@@ -266,7 +275,7 @@ class ViewerPixels(unittest.TestCase):
                 ents.append(X.colour(cap, *F.xy(q + dq, r + dr))[1])
             edge = np.any([en != ents[0] for en in ents[1:]], axis=0)
             ok |= edge
-        return len(q), int((~ok).sum())
+        return len(q) + n_out, int((~ok).sum()) + bad_out
 
     def check_field(self, R, X, cap, q, r, px):
         """Stray B_z map: each drawn cell is one image pixel in the colour of its value, and the browser draws the image
@@ -333,19 +342,13 @@ class ViewerPixels(unittest.TestCase):
         missing = int((vis & ~drawn).sum())
         self.assertEqual(missing, 0, f"{missing} of {int(vis.sum())} boundary pixels of grain {g} have no outline")
 
-    def test_scenarios(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name in ("chain", "two-tracks", "continuous", "capped", "capped-grains"):
-                out = os.path.join(tmp, name)
-                reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
-                self.check_bundle(out)
-
     def test_real_bundles(self):
-        found = [os.path.join(ROOT, "bundles", b) for b in ("h3", "2x11", "h3-scale-window", "h3-scale-full") if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]
-        if not found:
-            self.skipTest("real-run bundles in bundles/ (git-ignored) not present")
+        found = real_bundles(self, ("h3", "2x11", "h3-scale-window", "h3-scale-full"))
         for b in found:
             self.check_bundle(b)
+
+
+scenario_tests(ViewerPixels, ("chain", "two-tracks", "continuous", "capped", "capped-grains"))
 
 
 if __name__ == "__main__":

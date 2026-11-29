@@ -423,33 +423,53 @@ function putImage(ctx, im, w, yTop, yBot, smooth = false) {
 }
 
 // ------------------------------------------------------------------------------------------------ film window
-// One x window (S.win, nm) for every lane on the film axis. Lanes on the film show it at the true aspect ratio; a film
-// taller than its lane scrolls in y (S.y0: y at the bottom of the lane), one too flat for its lane is stretched in y.
+// One x window (S.win, nm) for every lane on the film axis. Lanes on the film show it at the true aspect ratio (one
+// scale in x and y): a film taller than its lane scrolls in y (S.y0: y at the bottom of the lane), one shorter than its
+// lane is centred in it, with the lane's background above and below.
 const MIN_FILM_PX = 120;
 const span = () => S.win.x1 - S.win.x0;
-const isDefaultWindow = () => S.win.x0 === 0 && S.win.x1 === S.dspan;
+const laneW = () => $("axis-top").clientWidth || 1000;            // width of the lanes (the axis has the same)
+const isDefaultWindow = () => S.win.x0 === 0 && S.win.x1 === S.dspan && S.y0 === 0;
 function fitWindow() {                                            // the view a run opens on: all of it if readable
-  const w = $("axis-top").clientWidth || 1000, L = Lx();
-  S.dspan = Math.min(L, w * Ly() / MIN_FILM_PX);
+  S.dspan = Math.min(Lx(), laneW() * Ly() / MIN_FILM_PX);
   S.win = { x0: 0, x1: S.dspan };
   S.y0 = 0;
 }
+// widest window: the whole film in x, or wider (centred, blank at the sides) when the film is too tall for its lane
+const maxSpan = () => Math.max(Lx(), Ly() * laneW() / filmH(laneW()));
 function setWindow(x0, x1) {
-  const L = Lx(), n = Math.min(L, Math.max(x1 - x0, 2 * pixelNm()));
-  x0 = Math.max(0, Math.min(L - n, x0));
+  const L = Lx(), n = Math.min(maxSpan(), Math.max(x1 - x0, 2 * pixelNm()));
+  x0 = n >= L ? (L - n) / 2 : Math.max(0, Math.min(L - n, x0));
   S.win = { x0, x1: x0 + n };
   redraw();
 }
+const setY = y0 => { const V = filmScale(laneW(), filmH(laneW())); S.y0 = Math.max(0, Math.min(Ly() - (V.y1 - V.y0), y0)); };
 const pixelNm = () => { const d = cur(); return d.grid ? d.grid.pitch_nm : d.e.grain_map ? d.e.grain_map.pitch_nm : 0.25; };
-function zoomAt(x, factor) { setWindow(x - (x - S.win.x0) * factor, x + (S.win.x1 - x) * factor); }
+// zoom by factor about film point x (and y, on a lane on the film: that point stays under the pointer)
+function zoomAt(x, factor, y = null) {
+  const V = filmScale(laneW(), filmH(laneW()));
+  setWindow(x - (x - S.win.x0) * factor, x + (S.win.x1 - x) * factor);
+  if (y != null) setY(y - (y - V.y0) * span() / (V.x1 - V.x0));   // the window's actual change (setWindow clamps it)
+  redraw();
+}
+const resetView = () => { fitWindow(); redraw(); };                         // the opening view
+function wholeFilm() { S.follow = false; const n = maxSpan(); S.win = { x0: (Lx() - n) / 2, x1: (Lx() + n) / 2 }; S.y0 = 0; redraw(); }
+// zoom to a box (film coordinates) at the true aspect ratio: the larger of its width and its height decides
+function zoomBox(xa, xb, ya, yb, h) {
+  S.follow = false;
+  const w = laneW(), cx = (xa + xb) / 2, cy = (ya + yb) / 2, n = Math.max(Math.abs(xb - xa), Math.abs(yb - ya) * w / h);
+  setWindow(cx - n / 2, cx + n / 2);
+  setY(cy - h / (w / span()) / 2);
+  redraw();
+}
 function filmH(w) {
   const h = Math.round(w * Ly() / S.dspan);
   return Ly() > Lx() ? Math.min(h, Math.round(.6 * innerHeight)) : h;
 }
 function filmScale(w, h) {
-  const sx = w / span(), full = Ly() * sx <= h + 1;
-  const sy = full ? h / Ly() : sx, y0 = full ? 0 : Math.max(0, Math.min(Ly() - h / sy, S.y0));
-  return { sx, sy, y0, y1: full ? Ly() : y0 + h / sy, scrolled: !full, py: y => h - (y - y0) * sy };
+  const sx = w / span(), sy = sx, vis = h / sy, fits = Ly() * sy <= h + 1;
+  const y0 = fits ? (Ly() - vis) / 2 : Math.max(0, Math.min(Ly() - vis, S.y0));
+  return { sx, sy, y0, y1: y0 + vis, x0: S.win.x0, x1: S.win.x1, scrolled: !fits, py: y => h - (y - y0) * sy };
 }
 function filmImage(V, nx, ny, colour, w, h, smooth, gx, gy = gx) {
   const im = gridImage(nx, ny, colour, gx, gy, V.y0, V.y1, w, h);
@@ -457,6 +477,11 @@ function filmImage(V, nx, ny, colour, w, h, smooth, gx, gy = gx) {
   return im;
 }
 const putFilm = (ctx, im, w) => putImage(ctx, im, w, im.top, im.bot, im.smooth);
+// lane background, then the film's own area (film coordinates 0..Lx, 0..Ly) in colour col
+function filmGround(ctx, V, w, h, col) {
+  ctx.fillStyle = css("--lane"); ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = col; ctx.fillRect(-S.win.x0 * V.sx, V.py(Ly()), Lx() * V.sx, Ly() * V.sy);
+}
 function drawScrollBar(ctx, V, w, h) {                            // where the lane is in a film taller than it
   if (!V.scrolled) return;
   const y = h * (1 - V.y1 / Ly()), hh = Math.max(12, h * (V.y1 - V.y0) / Ly());
@@ -466,24 +491,46 @@ const scrollNote = V => V.scrolled ? `y ${fmt(V.y0, 0)}–${fmt(V.y1, 0)} of ${f
 // keep the head in view while it moves
 function followHead(d) {
   if (!S.follow || !d.model) return;
-  const h = d.model.head(d.steps[S.f]), w = $("axis-top").clientWidth || 1000, lane = filmH(w);
+  const h = d.model.head(d.steps[S.f]), w = laneW(), lane = filmH(w);
   if (!h.on) return;
   const n = span();
   if (n < Lx() && (h.x < S.win.x0 + .15 * n || h.x > S.win.x0 + .85 * n)) { const x0 = Math.max(0, Math.min(Lx() - n, h.x - .35 * n)); S.win = { x0, x1: x0 + n }; }
   const V = filmScale(w, lane);
-  if (V.scrolled && (h.y < V.y0 + .15 * (V.y1 - V.y0) || h.y > V.y1 - .15 * (V.y1 - V.y0))) S.y0 = h.y - .5 * (V.y1 - V.y0);
+  if (V.scrolled && (h.y < V.y0 + .15 * (V.y1 - V.y0) || h.y > V.y1 - .15 * (V.y1 - V.y0))) setY(h.y - .5 * (V.y1 - V.y0));
 }
+// the whole film at a glance with the part in view boxed, while not all of it is in view; drag it to move the view
+const miniH = () => Math.max(16, Math.min(60, Math.round(($("minimap").clientWidth || 1000) * Ly() / Lx())));
 function drawMinimap() {
-  const d = cur(), c = $("minimap"), show = span() < Lx() - 1e-9;
+  const d = cur(), c = $("minimap"), V = filmScale(laneW(), filmH(laneW()));
+  const show = span() < Lx() - 1e-9 || V.scrolled;
+  $("zoom-fit").hidden = maxSpan() <= S.dspan + 1e-9;               // the opening view already shows the whole film: ⌂ does it
   $("mini-row").hidden = !show;
   if (!show) return;
-  const { ctx, w, h } = fit(c, 16), L = Lx();
+  const { ctx, w, h } = fit(c, miniH()), L = Lx(), sy = h / Ly(), M = d.e.grain_map;
   ctx.clearRect(0, 0, w, h); ctx.fillStyle = css("--lane"); ctx.fillRect(0, 0, w, h);
+  if (M && d.gmap) {                                               // the grains in the colours of the film lane
+    const pal = Array.from({ length: d.nG }, (_, g) => grainColour(d, S.f, g)), r = dpr(), W = Math.round(w * r), H = Math.round(h * r);
+    const img = cached(drawMinimap, `${d.st}|${W}|${H}|${LUT.void}|${pal.join(";")}`, () => {
+      const o = off(W, H), x = o.getContext("2d"), im = x.createImageData(W, H), gg = aGeo(d, M.pitch_nm);
+      const ix = Array.from({ length: W }, (_, i) => Math.min(M.nx - 1, Math.max(0, pixOf(gg, (i + .5) / W * L))));
+      for (let j = 0; j < H; j++) {
+        const iy = Math.min(M.ny - 1, Math.max(0, pixOf(gg, (1 - (j + .5) / H) * Ly())));
+        for (let i = 0; i < W; i++) {
+          const g = d.gmap[iy * M.nx + ix[i]], col = g >= 0 ? pal[g] : LUT.void, k = (j * W + i) * 4;
+          im.data[k] = col[0]; im.data[k + 1] = col[1]; im.data[k + 2] = col[2]; im.data[k + 3] = 255;
+        }
+      }
+      x.putImageData(im, 0, 0); return o;
+    });
+    ctx.globalAlpha = .55; ctx.drawImage(img, 0, 0, w, h); ctx.globalAlpha = 1;   // faded, so the box stands out
+  }
   if (d.model) {
     const hd = d.model.head(d.steps[S.f]);
-    if (hd.on) { ctx.fillStyle = css("--ink"); ctx.fillRect(hd.x / L * w - 1, 0, 2, h); }
+    if (hd.on) { ctx.fillStyle = css("--ink"); ctx.fillRect(hd.x / L * w - 1, h - hd.y * sy - 3, 2, 6); }
   }
-  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.5; ctx.strokeRect(S.win.x0 / L * w + .5, .5, Math.max(3, span() / L * w) - 1, h - 1);
+  const y0 = Math.max(0, V.y0), y1 = Math.min(Ly(), V.y1), x0 = Math.max(0, S.win.x0), x1 = Math.min(L, S.win.x1);
+  ctx.beginPath(); ctx.rect(x0 / L * w + .75, h - y1 * sy + .75, Math.max(3, (x1 - x0) / L * w - 1.5), Math.max(3, (y1 - y0) * sy - 1.5));
+  haloStroke(ctx, css("--ink"), 1.5);
   $("follow").checked = S.follow;
   $("follow").parentElement.hidden = !d.model;
 }
@@ -498,6 +545,8 @@ const XI = (px, w) => px / w * span() + S.win.x0;
 function filmLane(title) {
   return {
     id: "map", group: "top", title,
+    head: () => `<span class="navhelp"><button type="button" class="navhelp-btn" aria-label="How to move about the film" aria-describedby="navhelp-pop">?</button>` +
+      `<span class="navhelp-pop" id="navhelp-pop" role="tooltip"><b>Moving about the film</b>${NAV_HELP.map(([k, v]) => `<kbd>${k}</kbd><span>${v}</span>`).join("")}</span></span>`,
     height: filmH, scroll: true,
     draw: drawFilm,
     hover: filmTip,
@@ -510,7 +559,7 @@ const dragSection = (x, y) => { S.ysec = Math.min(Ly(), Math.max(0, y)); };   //
 let _lastPix = null;
 function drawFilm(ctx, w, h) {
   const d = cur(), e = d.e, V = filmScale(w, h), sx = V.sx, sy = V.sy, M = e.grain_map;
-  ctx.fillStyle = `rgb(${LUT.void})`; ctx.fillRect(0, 0, w, h);
+  filmGround(ctx, V, w, h, `rgb(${LUT.void})`);
   const view = d.snaps ? S.view : "grains", world = () => { ctx.save(); ctx.translate(-S.win.x0 * sx, V.y0 * sy); };
   let note = "";
   if (view === "grains") {
@@ -888,6 +937,7 @@ function sensorLane() {
     height: filmH, scroll: true,
     draw(ctx, w, h) {
       const d = cur(), P = d.e.dipole, Bz = dipoleLayer(d, S.z), V = filmScale(w, h), vk = `${d.st}|${viewKey(V, w, h)}`;
+      filmGround(ctx, V, w, h, css("--lane"));
       const sc = cached(this.scale = this.scale || {}, `${d.st}|${S.z}`, () => bScale(Bz));
       putFilm(ctx, cached(this, `${vk}|${S.z}`, () => filmImage(V, P.nx - 1, P.ny - 1, fieldColour(P, (iy, ix) => Bz[iy * P.nx + ix], sc, probeOnly(d) && ((iy, ix) => noField(d, S.z * P.nx * P.ny + iy * P.nx + ix))), w, h, true, cGeo(P, 0), cGeo(P, 1))), w);
       if (d.gmap) {   // grain boundaries (pixels without magnetic atoms) for orientation
@@ -1066,38 +1116,87 @@ function buildLanes() {
     if (L.bind) L.bind(el);
     L.canvas = el.querySelector("canvas");
     const pos = ev => { const c = L.canvas, r = c.getBoundingClientRect(); return [ev.clientX - r.left - c.clientLeft, ev.clientY - r.top, c.clientWidth, r.height]; };   // inside the canvas's side margins
-    const xy = ev => { const [px, py, w, h] = pos(ev), V = filmScale(w, h); return [XI(px, w), L.yMode ? py : V.scrolled ? (h - py) / V.sy + V.y0 : (1 - py / h) * Ly(), h]; };
-    let pan = null;                                                // shift + drag pans the window
-    L.canvas.addEventListener("pointerdown", ev => { if (ev.shiftKey) { pan = { x: ev.clientX, y: ev.clientY, x0: S.win.x0, y0: S.y0 }; S.follow = false; L.canvas.setPointerCapture(ev.pointerId); } });
-    L.canvas.addEventListener("pointerup", () => { pan = null; });
+    const xy = ev => { const [px, py, w, h] = pos(ev), V = filmScale(w, h); return [XI(px, w), L.yMode ? py : (h - py) / V.sy + V.y0, h]; };
+    // film lanes (L.scroll) zoom and pan in x and y; the others in x. Drag: pan, or move the section line when the
+    // drag starts on it; shift + drag: zoom to the box drawn; wheel: zoom about the pointer; double-click: zoom in
+    const onLine = ev => { if (!L.scroll || !L.drag) return false; const [, py, w, h] = pos(ev); return Math.abs(py - filmScale(w, h).py(S.ysec)) <= 6; };
+    const box = document.createElement("div"); box.className = "zoombox"; box.hidden = true; el.appendChild(box);
+    let drag = null;
+    L.canvas.addEventListener("pointerdown", ev => {
+      if (ev.button !== 0) return;
+      const [px, py, w, h] = pos(ev), V = filmScale(w, h);
+      drag = { mode: ev.shiftKey ? "box" : onLine(ev) ? "line" : "pan", cx: ev.clientX, cy: ev.clientY, px, py, w, h, x0: S.win.x0, y0: V.y0, moved: false };
+      L.dragged = false; L.canvas.setPointerCapture(ev.pointerId); ev.preventDefault();   // no text selection while dragging
+    });
+    L.canvas.addEventListener("pointermove", ev => {
+      if (!drag) return;
+      const dx = ev.clientX - drag.cx, dy = ev.clientY - drag.cy;
+      if (!drag.moved && Math.hypot(dx, dy) < 3) return;          // a click, not yet a drag
+      drag.moved = L.dragged = true; S.follow = false; hideNavHint();
+      if (drag.mode === "pan") {
+        const k = span() / drag.w;
+        setWindow(drag.x0 - dx * k, drag.x0 - dx * k + span());
+        if (L.scroll) setY(drag.y0 + dy * k);
+        L.canvas.style.cursor = "grabbing";
+      } else if (drag.mode === "line") { const [x, y] = xy(ev); L.drag(x, y); redraw(); }
+      else {                                                       // the box, drawn over the lane in screen pixels
+        const [px, py] = pos(ev), c = L.canvas.getBoundingClientRect(), o = el.getBoundingClientRect(), left = c.left - o.left + L.canvas.clientLeft;
+        const ya = L.scroll ? Math.min(py, drag.py) : 0, yb = L.scroll ? Math.max(py, drag.py) : drag.h;
+        Object.assign(box.style, { left: `${left + Math.min(px, drag.px)}px`, top: `${c.top - o.top + ya}px`, width: `${Math.abs(px - drag.px)}px`, height: `${yb - ya}px` });
+        box.hidden = false;
+      }
+    });
+    const endDrag = ev => {
+      if (!drag) return;
+      const d0 = drag; drag = null; box.hidden = true; L.canvas.style.cursor = "";
+      if (d0.mode !== "box" || !d0.moved) return;
+      const [px, py] = pos(ev), V = filmScale(d0.w, d0.h), fy = q => (d0.h - q) / V.sy + V.y0;
+      if (Math.abs(px - d0.px) < 4 && (!L.scroll || Math.abs(py - d0.py) < 4)) return;   // too small to mean a box
+      if (L.scroll) zoomBox(XI(d0.px, d0.w), XI(px, d0.w), fy(d0.py), fy(py), filmH(laneW()));
+      else { S.follow = false; setWindow(Math.min(XI(d0.px, d0.w), XI(px, d0.w)), Math.max(XI(d0.px, d0.w), XI(px, d0.w))); }
+    };
+    L.canvas.addEventListener("pointerup", endDrag);
+    L.canvas.addEventListener("pointercancel", endDrag);
     L.canvas.addEventListener("wheel", ev => {
-      const [px, , w, h] = pos(ev), V = filmScale(w, h);
-      if (ev.ctrlKey) { ev.preventDefault(); S.follow = false; zoomAt(XI(px, w), Math.exp(ev.deltaY * .004)); return; }   // pinch, or ctrl + wheel
-      if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) { if (span() < Lx()) { ev.preventDefault(); S.follow = false; setWindow(S.win.x0 + ev.deltaX * span() / w, S.win.x1 + ev.deltaX * span() / w); } return; }
-      if (L.scroll && V.scrolled) {                                // scroll the film inside the lane; at its ends the page scrolls
-        const y = Math.max(0, Math.min(Ly() - (V.y1 - V.y0), V.y0 - ev.deltaY / V.sy));
-        if (y !== V.y0) { ev.preventDefault(); S.follow = false; S.y0 = y; redraw(); }
-      }
+      const [px, , w] = pos(ev), unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;   // lines or pages: in pixels
+      const dX = ev.deltaX * unit, dY = ev.deltaY * unit;
+      ev.preventDefault(); S.follow = false; hideNavHint();
+      if (!ev.ctrlKey && Math.abs(dX) > Math.abs(dY)) { setWindow(S.win.x0 + dX * span() / w, S.win.x1 + dX * span() / w); return; }   // sideways: pan
+      const [x, y] = xy(ev);
+      zoomAt(x, Math.exp(Math.max(-1, Math.min(1, dY * (ev.ctrlKey ? .01 : .002)))), L.scroll ? y : null);   // wheel, pinch, ctrl + wheel
     }, { passive: false });
+    L.canvas.addEventListener("dblclick", ev => { const [x, y] = xy(ev); S.follow = false; zoomAt(x, .5, L.scroll ? y : null); });
     L.canvas.addEventListener("mousemove", ev => {
+      if (drag && drag.moved) return;
       const [x, y, h] = xy(ev);
-      if (pan) {
-        const r = L.canvas.getBoundingClientRect(), n = span(), k = n / L.canvas.clientWidth;
-        setWindow(pan.x0 - (ev.clientX - pan.x) * k, pan.x0 - (ev.clientX - pan.x) * k + n);
-        const V = filmScale(L.canvas.clientWidth, r.height);
-        S.y0 = Math.max(0, Math.min(Ly() - (V.y1 - V.y0), pan.y0 + (ev.clientY - pan.y) / V.sy));
-        L.dragged = true;
-        return;
-      }
-      if (L.drag && ev.buttons & 1) { L.dragged = true; L.drag(x, y); }
+      L.canvas.style.cursor = ev.shiftKey ? "crosshair" : onLine(ev) ? "ns-resize" : "grab";
       S.tip = () => showTip(ev, L.hover ? L.hover(x, y, ev, h) : "");   // re-run by drawAll so the tip follows the timeline
       S.hx = x; placeXhair(ev.clientX); redraw();
     });
     L.canvas.addEventListener("mouseleave", () => { S.tip = null; hideTip(); S.hov = -1; S.hx = null; document.querySelectorAll(".xhair").forEach(x => x.hidden = true); redraw(); });
-    if (L.drag) L.canvas.addEventListener("mousedown", ev => { L.dragged = false; ev.preventDefault(); });   // no text selection while dragging
     if (L.click) L.canvas.addEventListener("click", ev => { if (L.dragged) { L.dragged = false; return; } const [x, y, h] = xy(ev); L.click(x, y, ev, h); });
   }
   $("lanes-bottom").hidden = !LANES.some(L => L.group === "bottom");
+  showNavHint();
+}
+// how to move about the film: the ? beside the lane's title shows it on hover; it is also shown over the film until
+// the first zoom or pan (remembered by the browser)
+const NAV_HELP = [["scroll", "zoom about the pointer"], ["drag", "pan"], ["shift + drag", "zoom to a box"],
+  ["double-click", "zoom in"], ["drag the dashed line", "move the section"], ["−  +", "zoom out, in"],
+  ["⌂  or  0", "back to the opening view"], ["↔  or  F", "the whole film (when it is not the opening view)"]];
+const NAV_HINT = "hamrvis-nav-hint-seen";
+function showNavHint() {
+  let seen = false;
+  try { seen = localStorage.getItem(NAV_HINT) === "1"; } catch (err) { /* storage blocked: show it */ }
+  if (seen || $("nav-hint") || !$("lane-map")) return;
+  const n = document.createElement("div"); n.id = "nav-hint"; n.className = "nav-hint"; n.setAttribute("role", "note");
+  n.innerHTML = "Scroll to zoom · drag to pan · shift + drag to zoom to a box · double-click to zoom in · <b>⌂</b> resets the view · hover <b>?</b> beside Film to see this again";
+  $("lane-map").appendChild(n);
+}
+function hideNavHint() {
+  const n = $("nav-hint"); if (!n) return;
+  n.remove();
+  try { localStorage.setItem(NAV_HINT, "1"); } catch (err) { /* storage blocked: shown again next time */ }
 }
 function placeXhair(clientX) {
   for (const box of [$("lanes-top"), $("lanes-bottom")]) {
@@ -1642,7 +1741,7 @@ function syncTracks() {
 function goTrack(t) {
   const p = cellGeom().p, w = $("axis-top").clientWidth || 1000, V = filmScale(w, filmH(w));
   S.ysec = p.TW * (t + .5) + p.pad;
-  if (V.scrolled) S.y0 = Math.max(0, Math.min(Ly() - (V.y1 - V.y0), S.ysec - (V.y1 - V.y0) / 2));   // the track in the lane
+  if (V.scrolled) setY(S.ysec - (V.y1 - V.y0) / 2);               // the track in the lane
   redraw();
 }
 function syncControls() {
@@ -1716,14 +1815,22 @@ function bindControls() {
     else if (ev.key === "Escape") { S.sel = -1; redraw(); }
     else if (ev.key === "+" || ev.key === "=") $("zoom-in").click();
     else if (ev.key === "-") $("zoom-out").click();
-    else if (ev.key === "0") $("zoom-fit").click();
+    else if (ev.key === "0") $("zoom-reset").click();
+    else if (ev.key === "f" || ev.key === "F") $("zoom-fit").click();
   });
-  $("zoom-in").onclick = () => { S.follow = false; zoomAt((S.win.x0 + S.win.x1) / 2, 1 / 1.6); };
-  $("zoom-out").onclick = () => { S.follow = false; zoomAt((S.win.x0 + S.win.x1) / 2, 1.6); };
-  $("zoom-fit").onclick = () => { S.follow = false; S.win = { x0: 0, x1: Lx() }; S.y0 = 0; redraw(); };
+  // the buttons zoom about the middle of the view, in x and y
+  const mid = () => { const V = filmScale(laneW(), filmH(laneW())); return [(S.win.x0 + S.win.x1) / 2, (V.y0 + V.y1) / 2]; };
+  $("zoom-in").onclick = () => { S.follow = false; const [x, y] = mid(); zoomAt(x, 1 / 1.6, y); };
+  $("zoom-out").onclick = () => { S.follow = false; const [x, y] = mid(); zoomAt(x, 1.6, y); };
+  $("zoom-reset").onclick = resetView;
+  $("zoom-fit").onclick = wholeFilm;
   $("follow").onchange = ev => { S.follow = ev.target.checked; redraw(); };
   const mini = $("minimap");
-  const miniTo = ev => { const r = mini.getBoundingClientRect(), n = span(), x = (ev.clientX - r.left - mini.clientLeft) / mini.clientWidth * Lx(); S.follow = false; setWindow(x - n / 2, x + n / 2); };
+  const miniTo = ev => {                                          // centre the view on the point of the overview
+    const r = mini.getBoundingClientRect(), n = span(), x = (ev.clientX - r.left - mini.clientLeft) / mini.clientWidth * Lx();
+    const y = (1 - (ev.clientY - r.top) / r.height) * Ly(), V = filmScale(laneW(), filmH(laneW()));
+    S.follow = false; setWindow(x - n / 2, x + n / 2); setY(y - (V.y1 - V.y0) / 2); redraw();
+  };
   mini.addEventListener("pointerdown", ev => { mini.setPointerCapture(ev.pointerId); miniTo(ev); });
   mini.addEventListener("pointermove", ev => { if (ev.buttons) miniTo(ev); });
   new ResizeObserver(() => document.documentElement.style.setProperty("--controls-h", $("controls").offsetHeight + "px")).observe($("controls"));   // the inspector sticks below the sticky controls
@@ -1865,5 +1972,5 @@ async function main() {
   window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (S.M.byId[h] && h !== S.stage) setStage(h); });
 }
 window.HV_TEST = { scoreGrains, scoreOf, lagOf, applyLag, S, D, REC, LUT, grainAt, cellParts, stageFacts, drawInspector, timeText,
-                   filmTip, drawAll, seek, nearestSnap, smoothed, lanes: () => LANES };   // read back by the tests
+                   filmTip, drawAll, seek, nearestSnap, smoothed, filmScale, filmH, laneW, lanes: () => LANES };   // read back by the tests
 main();

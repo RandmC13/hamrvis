@@ -262,12 +262,18 @@ Controls that do not apply to the run or its data are hidden or greyed out.
 
 ### Film axis and zoom
 
-Every lane shows the same x range of the film. Zoom with ctrl + wheel on a lane (a trackpad pinch sends the same),
-the − + buttons or the − + keys; ↔ or 0 shows the whole film (stretched in y if need be). Pan with shift + drag or a
-horizontal wheel. When zoomed in, a strip under the axis shows where the window is (drag it to move) and, for a
-write, *follow head* keeps the head in view (any zoom or pan turns it off). A film too flat to read at full width
-opens on its first part at its true aspect ratio; a film taller than its lane scrolls with the wheel, and its y range
-is printed under the lane. Hovering any lane draws one crosshair through all of them with its x.
+Every lane shows the same x range of the film, and the film lanes (Film, Stray B_z) always show it at its true aspect
+ratio: one nm is as long in y as in x. Scroll on a lane to zoom about the pointer (a trackpad pinch does the same),
+drag to pan, shift + drag to zoom to the box drawn, double-click to zoom in; on the film lanes these work in x and y
+together, on the others in x. The − + buttons zoom about the middle of the view and ⌂ (or 0) goes back to the view the run
+opened on. That view holds the whole film unless the film is too long to read at full width or taller than its lane;
+then a ↔ button (or F) shows the whole film, smaller, centred in the lane with the lane's background around it. A film too flat to read at full width opens on its first part; a film
+taller than its lane shows part of its height, with a scroll bar at the right edge and its y range under the lane.
+While not all of the film is in view, an overview under the axis boxes the part in view: click or drag on it to
+move there. For a write, *follow head* keeps the head in view (any zoom or pan turns it off). The section line (the
+dashed line on the film) moves when you click the film, or drag from the line itself. A short hint over the film says
+how to move about until you first zoom or pan; afterwards, hover the **?** beside the Film lane's title for the same
+list. Hovering any lane draws one crosshair through all of them with its x.
 
 ### Lanes
 
@@ -316,14 +322,20 @@ Carlo runs count MC steps. The bar is hidden when a run has one frame.
 | Space | Play / pause |
 | ← → | One frame back / on (shift: 50 frames) |
 | Home, End | First, last frame |
-| + (or =), −, 0 | Zoom in, out, whole film |
+| + (or =), − | Zoom in, out (about the middle of the view) |
+| 0 | Reset the view (the one the run opened on) |
+| F | Whole film (the same as 0 when the opening view holds all of it) |
 | Esc | Deselect the grain |
-| Ctrl + wheel, trackpad pinch | Zoom about the pointer |
-| Shift + drag, horizontal wheel | Pan |
+| Wheel, trackpad pinch | Zoom about the pointer |
+| Drag, horizontal wheel | Pan |
+| Shift + drag | Zoom to the box drawn |
+| Double-click | Zoom in about the point |
+| Drag from the section line | Move the section line |
 | Click on the film | Select a grain and move the section line |
 | Click on a chart (life story, space-time, scatter) | Go to that time (and select that grain) |
 
-Keys are ignored while typing in a field. There is no touchscreen pinch.
+Keys are ignored while typing in a field. On a touchscreen a one-finger drag on a lane pans (scroll the page beside
+the lanes); there is no pinch zoom there, use the − + buttons.
 
 ### Readouts and marks
 

@@ -70,6 +70,33 @@ from collections import Counter  # noqa: E402
 import numpy as np  # noqa: E402
 
 
+def scenario_tests(cls, names, check=None):
+    """One test per scenario, test_scenario_<name>, so that tests/run.py can run them side by side: each reduces the
+    scenario and passes the bundle to cls.check_bundle, then calls check(test, name) if given."""
+    def make(name):
+        def test(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, name)
+                reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
+                self.check_bundle(out)
+            if check:
+                check(self, name)
+        return test
+    for name in names:
+        setattr(cls, "test_scenario_" + name.replace("-", "_"), make(name))
+
+
+def real_bundles(test, names):
+    """Bundles of real runs kept in bundles/ (git-ignored), or skip the test: none there, or HAMRVIS_QUICK set (a quicker
+    run while iterating; run without it before committing)."""
+    if os.environ.get("HAMRVIS_QUICK"):
+        test.skipTest("HAMRVIS_QUICK: real-run bundles left out")
+    found = [os.path.join(ROOT, "bundles", b) for b in names if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]
+    if not found:
+        test.skipTest("real-run bundles in bundles/ (git-ignored) not present")
+    return found
+
+
 def freezing_T(e):
     """Freezing temperature of a write run; bundles of hamrvis 1.1.0 and earlier store it as Tc."""
     return e["freezing"]["T"] if "freezing" in e else e.get("Tc")
@@ -212,8 +239,6 @@ class ViewerFidelity(unittest.TestCase):
         self.assertGreaterEqual(n, 5)
 
     def test_real_bundles(self):
-        found = [os.path.join(ROOT, "bundles", b) for b in ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full") if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]
-        if not found:
-            self.skipTest("real-run bundles in bundles/ (git-ignored) not present")
+        found = real_bundles(self, ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full"))
         for b in found:
             self.check_bundle(b)

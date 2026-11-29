@@ -180,9 +180,12 @@ Measured on a generated run (`tests/make_large.py`, 2000 x 60 nm, 99.84M atoms i
 - **Automatic resume, automatic worker count**: no flag to remember. The same command after a time limit carries on; the
   number of workers follows the job's CPUs and memory.
 - **Viewer: one x window, true aspect ratio, y scrolls.** Overlays keep their film-coordinate drawing under a canvas
-  translation, so they needed no rewrite. A plain wheel on a lane is left to the page unless the lane itself can scroll: a
-  zoom on wheel would stop the page from scrolling whenever the pointer is over a lane, so zoom is pinch or ctrl + wheel.
-  Plain drag stays the section line, pan is shift + drag.
+  translation, so they needed no rewrite. Until 1.2 a plain wheel was left to the page (zoom was pinch or ctrl + wheel)
+  and a plain drag moved the section line (pan was shift + drag), so that the page scrolled wherever the pointer was;
+  users found the film hard to move about that way. Since 1.2 the lanes take the wheel (zoom about the pointer) and the
+  drag (pan), as maps do; the page scrolls beside the lanes, and the section line moves by a click or a drag from the
+  line itself. Zooming out past the opening view used to stretch the film in y to fill its lane; now the film keeps
+  its aspect ratio at every zoom and is centred in a lane taller than it.
 - Images are built only for the visible part, at no more than twice the screen resolution by taking every n-th pixel: as
   before, an image shrunk on screen shows chosen pixels, not averages. Zoom in to see each column.
 - Limits left: the dipole field map is loaded whole (29 MB at 2000 x 60 x 20 cells, about 1 GB at 2 x 2 um x 20 nm); a window

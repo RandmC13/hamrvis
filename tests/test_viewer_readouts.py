@@ -10,13 +10,12 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run as tests.<module>
-from test_viewer_smoke import HERE, ROOT, SCEN, Expected, have_playwright, reduce, serve
+from test_viewer_smoke import HERE, Expected, have_playwright, real_bundles, scenario_tests, serve
 from hamrvis.verify.reference import Head
 
 CAT = {"full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not erased",
@@ -399,20 +398,18 @@ class ViewerReadouts(unittest.TestCase):
                     break
 
     # ---------------------------------------------------------------- bundles
-    def test_scenarios(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name in ("chain", "two-tracks", "rewrite", "continuous", "llg-relax", "capped", "capped-grains"):
-                out = os.path.join(tmp, name)
-                reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
-                self.check_bundle(out)
-        self.assertGreater(getattr(self, "bits_read_checked", 0), 0)   # the read-backs of chain and rewrite have bits read
-
     def test_real_bundles(self):
-        found = [os.path.join(ROOT, "bundles", b) for b in ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full") if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]
-        if not found:
-            self.skipTest("real-run bundles in bundles/ (git-ignored) not present")
+        found = real_bundles(self, ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full"))
         for b in found:
             self.check_bundle(b)
+
+
+def _bits_read(test, name):
+    if name in ("chain", "rewrite"):            # their read-backs have bits read
+        test.assertGreater(getattr(test, "bits_read_checked", 0), 0)
+
+
+scenario_tests(ViewerReadouts, ("chain", "two-tracks", "rewrite", "continuous", "llg-relax", "capped", "capped-grains"), _bits_read)
 
 
 if __name__ == "__main__":

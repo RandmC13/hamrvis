@@ -143,7 +143,9 @@ hamrvis separates what VAMPIRE recorded from what it works out itself:
 
 If something goes wrong, run `hamrvis inspect` and include its output when you report the problem.
 
-To run the tests: `python3 -m unittest discover tests`.
+To run the tests: `python3 -m unittest discover tests`, or `python3 tests/run.py` to run them in parallel processes
+(`--quick` leaves out the bundles of real runs kept in `bundles/`). The viewer tests need node and Playwright
+(`npm install --prefix tests playwright@1.48.2`, the version CI uses, and its Chromium) and are skipped without them.
 
 ## Licence and citation
 

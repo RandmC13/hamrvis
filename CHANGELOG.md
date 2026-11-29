@@ -4,6 +4,14 @@
 
 Changed:
 
+- Moving about the film: the wheel zooms about the pointer (no ctrl needed), a drag pans in x and y, shift + drag
+  zooms to a box, double-click zooms in; the section line moves when dragged from it (or by a click, as before). The
+  film lanes always keep the film's true aspect ratio: zooming out past the opening view, or showing the whole film,
+  no longer stretches it in y; a film shorter than its lane is centred in it. New ⌂ button and 0 key: back to the
+  opening view; ↔ and the F key show the whole film (the button only when the opening view does not hold all of it).
+  A **?** beside the Film lane's title lists the controls while hovered. The overview under the axis shows the part in view in x and y,
+  also when only y is cut off, and moves the view in both. A hint over the film says how to move about until the first
+  zoom or pan.
 - The freezing temperature is called T_f (freezing T) everywhere: Tc would mean the Curie temperature, which it is not
   (it is the temperature at which a grain's direction is set under this head). The command-line option `--tc` is
   replaced by `--freezing-temperature`. Bundles store it as `freezing` {T, kind, n, source}; bundles made by earlier
@@ -13,6 +21,8 @@ Changed:
   instead of *melted*; the category shown as "not melted" is "not erased" (stored as `unheated`, as before), and the
   score reads "erased grains written as intended". Undecided grains are erased grains with no clear direction at the
   end.
+- `tests/run.py` runs the test suite in parallel processes (`--quick` leaves out the bundles of real runs), and the
+  viewer pixel tests are about four times faster; they check the same pixels.
 
 ## 1.1.0 (2026-11-29)
 

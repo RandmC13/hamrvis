@@ -100,7 +100,18 @@ button, select, input { font: inherit; color: inherit; }
 /* ---------------------------------------------------------------- workspace */
 .work { display: grid; grid-template-columns: minmax(0, 1fr) var(--inspector); gap: 0 20px; padding-top: 14px; }
 .lanes { position: relative; min-width: 0; }
-.lane { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); align-items: stretch; }
+.lane { position: relative; display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); align-items: stretch; }
+.lane canvas { touch-action: none; }   /* drags pan the film, not the page */
+.zoombox { position: absolute; border: 1.5px dashed var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); pointer-events: none; }
+.navhelp { position: relative; display: inline-block; margin-left: 6px; vertical-align: 1px; }
+.navhelp-btn { width: 16px; height: 16px; padding: 0; border: 1px solid var(--rule); border-radius: 50%; background: transparent; color: var(--muted); font-size: 11px; line-height: 1; cursor: help; }
+.navhelp-btn:hover, .navhelp-btn:focus-visible { color: var(--ink); border-color: var(--ink); }
+.navhelp-pop { display: none; position: absolute; left: 0; top: calc(100% + 4px); z-index: 5; width: max-content; max-width: 380px; padding: 8px 10px; grid-template-columns: auto auto; gap: 3px 14px;
+  font-size: 12px; font-weight: 400; color: var(--ink); background: var(--lane); border: 1px solid var(--rule); border-radius: 4px; box-shadow: 0 2px 8px rgb(0 0 0 / .15); }
+.navhelp-pop b { grid-column: 1 / -1; margin-bottom: 2px; }
+.navhelp-pop kbd { font: inherit; color: var(--muted); white-space: nowrap; }
+.navhelp:hover .navhelp-pop, .navhelp:focus-within .navhelp-pop { display: grid; }
+.nav-hint { position: absolute; top: 6px; right: 14px; max-width: calc(100% - var(--gutter) - 28px); z-index: 2; padding: 3px 8px; font-size: 12px; color: var(--ink); background: var(--lane); border: 1px solid var(--rule); border-radius: 3px; pointer-events: none; }
 .lane + .lane { margin-top: 6px; }
 .lane-head { padding: 2px 10px 0 0; font-size: 12.5px; line-height: 1.3; color: var(--muted); }
 .lane-head { color: var(--ink); font-weight: 600; font-size: 13px; }
@@ -110,9 +121,9 @@ button, select, input { font: inherit; color: inherit; }
 .axis { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); }
 .axis canvas { display: block; width: 100%; box-sizing: border-box; border: solid transparent; border-width: 0 8px; height: 22px; grid-column: 2; }
 .axis span { font-size: 12px; color: var(--muted); padding-top: 3px; }
-.axis .zoom { display: flex; align-items: flex-start; gap: 2px; }
-.axis .zoom button { margin-left: 2px; width: 18px; height: 17px; padding: 0; line-height: 1; font-size: 12px; color: var(--ink); background: transparent; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
-.axis .zoom button:first-of-type { margin-left: 6px; }
+.axis .zoom { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2px; }
+.axis .zoom button { margin-left: 1px; width: 15px; height: 17px; padding: 0; line-height: 1; font-size: 12px; color: var(--ink); background: transparent; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
+.axis .zoom button:first-of-type { margin-left: 4px; }
 #mini-row[hidden] { display: none; }
 #minimap { height: 16px; cursor: grab; touch-action: none; border-radius: 3px; }
 .data-error { margin-bottom: 8px; padding: 6px 10px; border: 1px solid var(--bad); border-radius: 4px; color: var(--bad); font-size: 13px; }
