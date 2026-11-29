@@ -238,6 +238,30 @@ the top while scrolling), the film axis with the zoom buttons, the lanes, the tr
 the space-time diagram, the write analysis and the Run details. The ◐ button switches between light and dark
 (remembered; the default follows the system).
 
+### Industry units
+
+The units button in the header names the units shown, **SI units** or **Industry units**; click it to switch
+(remembered). Industry units are those of the recording industry. Only what is
+shown changes; the bundle, the write analysis and the command line stay in SI.
+
+| Quantity | SI (default) | Industry units |
+|---|---|---|
+| Temperatures (laser, peak, freezing, isotherms, input temperatures) | K | °C (T − 273.15) |
+| Head field, field at a grain | T | kOe (1 T in the gap corresponds to 10 kOe) |
+| Read-back (stray) field | mT | Oe (1 mT corresponds to 10 Oe) |
+| Bit length, track pitch, positions, lag | nm | nm |
+
+Writes also list, in industry units:
+
+| Readout | Meaning | From |
+|---|---|---|
+| linear density (kBPI) | thousands of bits per inch along the track; with one flux change per bit cell this is also the flux-change density in kFCI | 25.4 × 10⁶ nm / bit length |
+| track density (kTPI) | thousands of tracks per inch across the film | 25.4 × 10⁶ nm / track pitch |
+| areal density (Tb/in²) | 10¹² bits per square inch: linear density × track density | |
+| data rate (Gb/s) | bits written per second | head speed / bit length |
+
+The head-model check in Run details compares with VAMPIRE's `B_applied` column and stays in T.
+
 ### Tabs
 
 One tab per run, in run order. Each shows the kind of run (Write, Read-back, Monte Carlo, or the VAMPIRE program for
@@ -285,7 +309,7 @@ list. Hovering any lane draws one crosshair through all of them with its x.
   so its Written lane shows the write it read: at the state it loaded when hamrvis could tell which (a read from the
   checkpoint saved after a track, `hamr:save-track-states`; the tab then says "after track N" and opens on that track),
   else at the end of the write. On it: the laser isotherms (solid:
-  freezing temperature; dashed, dash-dotted, dotted: 600, 500, 400 K, where they fall between the laser's minimum
+  freezing temperature; dashed, dash-dotted, dotted: 600, 500, 400 K (300, 200, 100 °C in industry units), where they fall between the laser's minimum
   and maximum), the head-field box with its direction and strength (`↑ 0.80 T`; dashed when the field is 0), the
   selected and hovered grain outlines, the dashed section line, the Bit cells and polarity overlays, and the reader
   band in a read-back. When the snapshot shown is not at the current time, its time is printed on the image. Hover for

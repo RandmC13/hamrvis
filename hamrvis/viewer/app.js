@@ -42,13 +42,36 @@ async function tryBuf(path) { try { return await getBuf(path); } catch (e) { ret
 const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", layer: 0, smooth: 1, sel: -1, hov: -1, ysec: 0,
             z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
             win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, follow: true,
-            lag: { mode: "inferred", custom: 0, centres: "" } };   // freeze lag used to score the write (viewer state only)
+            lag: { mode: "inferred", custom: 0, centres: "" },     // freeze lag used to score the write (viewer state only)
+            units: "si" };                                              // "si" or "industry" (see U)
 const D = {};                                                    // per-stage data, filled by loadStage
 const REC = {};                                                  // the values each chart last drew, read back by the tests
 const $ = id => document.getElementById(id);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fmt = (v, d = 1) => (v == null || !isFinite(v)) ? "–" : v.toFixed(d);
 const sgn = v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v);
+// Units of the readouts: SI (K, T, mT) or the units of the recording industry (°C, kOe, Oe, and the recording densities
+// kBPI, kTPI, Tb/in² and the data rate in Gb/s beside the bit length, track pitch and head speed). Only what is shown
+// changes: the bundle, the analysis and the command line stay in SI. Every temperature and field readout goes through U.
+const IND = () => S.units === "industry";
+const IN_NM = 25.4e6;                                              // nm per inch
+const U = {
+  temp: (K, d = 0) => IND() ? `${fmt(K - 273.15, d)} °C` : `${fmt(K, d)} K`,
+  tempRange: (a, b) => IND() ? `${fmt(a - 273.15, 0)}–${fmt(b - 273.15, 0)} °C` : `${fmt(a, 0)}–${fmt(b, 0)} K`,
+  tempInput: v => IND() ? `${+(+v - 273.15).toFixed(2)} °C` : `${v} K`,       // a temperature as the input file gives it
+  tempUnit: () => IND() ? "°C" : "K",
+  // head fields: T with 2 decimals, or kOe (1 T = 10 kOe in the gap, where B = μ0 H) with 1
+  head: T => IND() ? `${fmt(T * 10, 1)} kOe` : `${fmt(T, 2)} T`,
+  headSigned: T => { const v = IND() ? +(T * 10).toFixed(1) : +T.toFixed(2); return `${v === 0 ? "0" : sgn(v)} ${U.headUnit()}`; },
+  headUnit: () => IND() ? "kOe" : "T",
+  // read-back (stray) fields: mT with d decimals, or Oe (1 mT = 10 Oe) with one decimal fewer
+  stray: (T, d = 1) => IND() ? `${fmt(T * 1e4, Math.max(0, d - 1))} Oe` : `${fmt(T * 1e3, d)} mT`,
+  strayUnit: () => IND() ? "Oe" : "mT",
+  kbpi: BL => IN_NM / BL / 1e3,                                    // bits per inch along the track, thousands
+  ktpi: TW => IN_NM / TW / 1e3,                                    // tracks per inch, thousands
+  areal: (BL, TW) => IN_NM * IN_NM / (BL * TW) / 1e12,             // Tb per square inch
+  rate: (v, BL) => v / BL,                                         // Gb/s: head speed (m/s) over bit length (nm)
+};
 // where a readout comes from: recorded by VAMPIRE, reconstructed from the run's input, or interpreted by hamrvis
 const MARK = { r: "recorded by VAMPIRE", c: "reconstructed by hamrvis from the run's input (head model)", i: "interpreted by hamrvis (write analysis)" };
 const mk = (k, t) => `<span title="${MARK[t]}">${k}</span>`;
@@ -677,13 +700,14 @@ function drawCells(ctx, sx, sy, h) {
       }
     }
   }
-  return `bit cells shifted ${fmt(lag)} nm upstream (${lagOf(writeOf(cur())).src}); solid: ${fmt(Tf, 0)} K band, ±${fmt(half)} nm` +
+  return `bit cells shifted ${fmt(lag)} nm upstream (${lagOf(writeOf(cur())).src}); solid: ${U.temp(Tf)} band, ±${fmt(half)} nm` +
     (S.pol ? "; outline: sign of the cell's mean m_z inside the band (grey: |m_z| < 0.05)" : "");
 }
 // laser isotherms drawn on the film and keyed in the legend: freezing T solid, then dashed, dash-dot, dotted with falling T
 function isotherms(d) {
   const p = d.model.p, Tf = freezingOf(d.e).T, dashes = [[10, 4], [6, 3, 1.5, 3], [1.5, 3]];
-  const others = [600, 500, 400].filter(T => T > p.Tmin && T < p.Tmax && Math.abs(T - Tf) > 15);
+  // round values in the units shown: 600, 500, 400 K, or 300, 200, 100 °C
+  const others = (IND() ? [300, 200, 100].map(c => c + 273.15) : [600, 500, 400]).filter(T => T > p.Tmin && T < p.Tmax && Math.abs(T - Tf) > 15);
   return [...(Tf > p.Tmin && Tf < p.Tmax ? [{ T: Tf, w: 2.4, dash: [] }] : []), ...others.map((T, i) => ({ T, w: 1.4, dash: dashes[i] }))];
 }
 // a line over the grain imagery: a wider stroke in the lane colour underneath keeps it readable on red and blue
@@ -706,7 +730,7 @@ function drawHead(ctx, d, sx, sy, h) {
   ctx.setLineDash(B === 0 ? [3, 3] : []);
   ctx.beginPath(); ctx.rect(px(bx - p.box_x / 2), py(hd.y + p.box_y / 2), p.box_x * sx, p.box_y * sy); haloStroke(ctx, colour, 2.4);
   ctx.setLineDash([]);
-  const label = B === 0 ? "0 T" : `${B > 0 ? "↑" : "↓"} ${Math.abs(B).toFixed(2)} T`, ly = py(hd.y + p.box_y / 2) - 6;
+  const label = B === 0 ? `0 ${U.headUnit()}` : `${B > 0 ? "↑" : "↓"} ${U.head(Math.abs(B))}`, ly = py(hd.y + p.box_y / 2) - 6;
   ctx.font = `600 12px ${css("--font")}`; ctx.textAlign = "center"; ctx.lineJoin = "round";
   ctx.strokeStyle = css("--lane"); ctx.lineWidth = 4; ctx.strokeText(label, px(bx), ly);
   ctx.fillStyle = colour; ctx.fillText(label, px(bx), ly); ctx.lineJoin = "miter";
@@ -791,7 +815,7 @@ function filmTip(x, y) {
                      [mk("lowest column |m|", "r"), fmt(d.minm[i] / 255, 2)]);
     }
   }
-  if (d.model) rows.push([mk("laser T now", "c"), `${fmt(d.model.T(x, y, d.steps[S.f]), 0)} K`], [mk("peak laser T", "c"), `${fmt(d.model.peakT(x, y), 0)} K`]);
+  if (d.model) rows.push([mk("laser T now", "c"), U.temp(d.model.T(x, y, d.steps[S.f]))], [mk("peak laser T", "c"), U.temp(d.model.peakT(x, y))]);
   if (S.cells && S.pol && d.g && cellGeom(d)) {
     const C = cellGeom(d), p = C.p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW))), b = Math.floor((x + C.lag) / p.BL);
     const c = b >= 0 && b < p.bits_per_track ? cellParts(d)[t * p.bits_per_track + b] : null;
@@ -949,12 +973,12 @@ function sensorLane() {
       ctx.restore();
       drawScrollBar(ctx, V, w, h);
       d.bscale = sc;
-      setNote("bmap", [`z ${zText(S.z)}`, `±${fmt(sc * 1e3, 0)} mT (99.5 %)`, scrollNote(V)]);
+      setNote("bmap", [`z ${zText(S.z)}`, `±${U.stray(sc, 0)} (99.5 %)`, scrollNote(V)]);
     },
     hover(x, y) {
       const d = cur(), P = d.e.dipole, ix = Math.floor(x / cellNm(P, 0)), iy = Math.floor(y / cellNm(P, 1)), n = P.nx * P.ny;
-      const B = c => d.B[c * P.nz * n + S.z * n + iy * P.nx + ix] * 1e3;
-      return kv([["x, y, z", `${fmt(x)}, ${fmt(y)}, ${zText(S.z)}`], ["B<sub>x</sub>", `${fmt(B(0))} mT`], ["B<sub>y</sub>", `${fmt(B(1))} mT`], ["B<sub>z</sub>", `${fmt(B(2))} mT`]]);
+      const B = c => d.B[c * P.nz * n + S.z * n + iy * P.nx + ix];
+      return kv([["x, y, z", `${fmt(x)}, ${fmt(y)}, ${zText(S.z)}`], ["B<sub>x</sub>", U.stray(B(0))], ["B<sub>y</sub>", U.stray(B(1))], ["B<sub>z</sub>", U.stray(B(2))]]);
     },
     click(x, y) { S.ysec = y; redraw(); },
     drag: dragSection,
@@ -1011,12 +1035,12 @@ function waveLane() {
         for (const c of fb.bits) { ctx.fillStyle = css(c.wr && c.fd !== c.wr ? "--bad" : "--ink"); ctx.beginPath(); ctx.arc(X(c.x, w), y(c.v), 2.5, 0, 7); ctx.fill(); }
       }
       ctx.fillStyle = css("--muted"); ctx.font = `500 11px ${css("--font")}`; ctx.textAlign = "left";
-      ctx.fillText(`+${fmt(lim * 1e3, 0)} mT`, 4, 12); ctx.fillText(`−${fmt(lim * 1e3, 0)} mT`, 4, h - 4);
+      ctx.fillText(`+${U.stray(lim, 0)}`, 4, 12); ctx.fillText(`−${U.stray(lim, 0)}`, 4, h - 4);
       const st = d.e.state, W = st && st.track != null && refD(d), later = W && W.model && wr && W.model.slotOf(trackOfSection(wr.hamr)) > W.model.slotOf(st.track);
       setNote("wave", [`mean B_z, y ${fmt(S.ysec)} ± ${fmt(S.rw / 2)} nm`, `z ${zText(S.z)}`, "dotted: intended transitions", "dashed: threshold; dots: bit centres",
         later && `track ${trackOfSection(wr.hamr) + 1} is not written yet in this state`]);
     },
-    hover(x) { const d = cur(), wv = waveform(d), ix = Math.floor(x / cellNm(d.e.dipole, 0)); return kv([["x", `${fmt(x)} nm`], ["B<sub>z</sub>", `${fmt((wv[ix] || 0) * 1e3)} mT`]]); },
+    hover(x) { const d = cur(), wv = waveform(d), ix = Math.floor(x / cellNm(d.e.dipole, 0)); return kv([["x", `${fmt(x)} nm`], ["B<sub>z</sub>", U.stray(wv[ix] || 0)]]); },
   };
 }
 // The bits of track t as the read-back field gives them: the waveform at y (the reader band, sensor height) sampled at each
@@ -1076,7 +1100,7 @@ function fieldBitsLane() {
           if (x1 - x0 > 9) { ctx.textAlign = "center"; ctx.fillStyle = css("--ink"); ctx.fillText(S.binary ? dataBit(v, C.p) : v > 0 ? "↑" : "↓", (x0 + x1) / 2, y0 + 10); }
         }
       });
-      setNote("fbits", [`track ${t + 1}`, `threshold ${fmt(r.th * 1e3, 0)} mT, midway between the two field levels`, `written ≠ intended: ${r.writeErr}`,
+      setNote("fbits", [`track ${t + 1}`, `threshold ${U.stray(r.th, 0)}, midway between the two field levels`, `written ≠ intended: ${r.writeErr}`,
         `field ≠ written: ${r.fieldErr}`, r.sep != null && `separation/noise ${fmt(r.sep, 1)}`, "outlined: differs from the row above"]);
     },
     hover(x) {
@@ -1084,7 +1108,7 @@ function fieldBitsLane() {
       const c = r.bits.find(c => Math.abs(x - c.x) <= C.p.BL / 2); if (!c) return "";
       const dir = v => v > 0 ? `up (+z) · ${dataBit(v, C.p)}` : v < 0 ? `down (−z) · ${dataBit(v, C.p)}` : "–";
       return kv([["bit", `${c.b + 1} / ${C.p.bits_per_track}`], ["track", r.t + 1], ["intended", dir(c.want)], ["written", dir(c.wr)],
-        ["B<sub>z</sub> at the bit centre", `${fmt(c.v * 1e3)} mT`], ["threshold", `${fmt(r.th * 1e3)} mT`], ["field", dir(c.fd)]]);
+        ["B<sub>z</sub> at the bit centre", U.stray(c.v)], ["threshold", U.stray(r.th)], ["field", dir(c.fd)]]);
     },
   };
 }
@@ -1255,7 +1279,7 @@ function drawClock() {
   if (d.model) {
     const step = d.steps[S.f], hd = d.model.head(step), bt = d.model.bit(step), B = d.model.field(step) * d.model.p.field_uz;
     parts.push(["laser x", hd.on ? `${fmt(hd.x)} nm` : "off"], ["bit", bt ? `${bt[1] + 1} / ${d.model.p.bits_per_track}` : "–"],
-               ["B<sub>z</sub> head", `${B === 0 ? "0" : sgn(+B.toFixed(2))} T`]);
+               ["B<sub>z</sub> head", U.headSigned(B)]);
   }
   el.innerHTML = parts.map(([k, v]) => `<span>${k} <b>${v}</b></span>`).join("");
 }
@@ -1440,11 +1464,11 @@ function drawInspector() {
   if (a) {
     if (a.intended) rows.push([mk("intended", "i"), `${a.intended > 0 ? "↑ +z" : "↓ −z"}, bit ${a.bit + 1}`], [mk("freeze lag", "i"), lagText(e).slice(4)]);
     rows.push([mk("final m<sub>z</sub>", "r"), fmt(a.final, 3)]);
-    if (a.decision_step != null) rows.push([mk("decided", "i"), timeText(d, a.decision_step * e.dt)], [mk("T then", "c"), `${fmt(a.T_dec, 0)} K`],
-      [mk("head B<sub>z</sub> then", "c"), `${sgn(+(a.B_dec * e.hamr.field_uz).toFixed(2))} T (${CAT[a.category]})`],
-      a.Bz_dec != null && [mk("B<sub>z</sub> at grain then", "c"), `${sgn(+a.Bz_dec.toFixed(2))} T${a.Bz_dec === 0 && a.B_dec !== 0 ? " (outside the field box)" : ""}`],
+    if (a.decision_step != null) rows.push([mk("decided", "i"), timeText(d, a.decision_step * e.dt)], [mk("T then", "c"), U.temp(a.T_dec)],
+      [mk("head B<sub>z</sub> then", "c"), `${U.headSigned(a.B_dec * e.hamr.field_uz)} (${CAT[a.category]})`],
+      a.Bz_dec != null && [mk("B<sub>z</sub> at grain then", "c"), `${U.headSigned(a.Bz_dec)}${a.Bz_dec === 0 && a.B_dec !== 0 ? " (outside the field box)" : ""}`],
       [mk("behind laser", "c"), `${fmt(a.lag_dec)} nm`], [mk("off track centre", "c"), `${fmt(a.dy)} nm`]);
-    rows.push([mk("peak T", "c"), `${fmt(a.peakT, 0)} K`], [mk("lowest |m|", "r"), fmt(a.minM, 3)]);
+    rows.push([mk("peak T", "c"), U.temp(a.peakT)], [mk("lowest |m|", "r"), fmt(a.minM, 3)]);
   }
   el.innerHTML = `<h2>Grain ${e.grains.id[g]} ${chip}</h2>` + kv(rows) +
     (d.g && d.nF > 1 ? `<svg id="story" role="img" aria-label="Grain history"></svg>` + (d.model ? `<label class="toggle"><input type="checkbox" id="story-all" ${S.storyAll ? "checked" : ""}> whole run</label>` : "") : "");
@@ -1461,6 +1485,12 @@ function bitsText(p, short) {
   const src = p.written_source === "log" ? "counted in the log" : "from VAMPIRE's bit loop, the log has no whole track";
   return w === rep && p.written_source === "log" ? `${rep} (${src})` : `${w} written of ${rep} reported (${src})`;
 }
+// the recording densities and data rate of a write's bit length, track pitch and head speed (industry units only)
+const recordingFacts = p => [
+  [`<span title="bits per inch along the track, in thousands; with one flux change per bit cell this is also kFCI">linear density</span>`, `${fmt(U.kbpi(p.BL), 0)} kBPI`],
+  [`<span title="tracks per inch across the film, in thousands">track density</span>`, `${fmt(U.ktpi(p.TW), 0)} kTPI`],
+  [`<span title="bits per square inch, in units of 10^12: linear density times track density">areal density</span>`, `${fmt(U.areal(p.BL, p.TW), 2)} Tb/in²`],
+  [`<span title="bits written per second: head speed over bit length">data rate</span>`, `${fmt(U.rate(p.v, p.BL), 2)} Gb/s`]];
 function stageFacts(st) {
   const d = D[st], e = d.e;
   if (e.hamr && e.analysis) {
@@ -1471,16 +1501,17 @@ function stageFacts(st) {
       ...(() => { const cs = cellParts(d).filter(c => c.want && c.parts.length); if (!cs.length) return [];
         const n = f => cs.filter(c => bitOk(d, c, f)).length;
         return [[mk("bits correct now", "i"), `${n(S.f)} / ${cs.length}`], [mk("bits correct at end", "i"), `${n(d.nF - 1)} / ${cs.length}`]]; })(),
-      [mk("freeze lag", "i"), `${fmt(lagOf(e).lag, 2)} nm`], [mk("freezing T", "i"), `${fmt(freezingOf(e).T, 0)} K`],
-      ["head field", `${fmt(e.hamr.Hpeak, 2)} T`], ["head speed", `${fmt(e.hamr.v, 0)} m/s`],
-      ["bits written", bitsText(e.hamr, true)], ["bit length", `${fmt(e.hamr.BL)} nm`], ["laser T", `${fmt(e.hamr.Tmin, 0)}–${fmt(e.hamr.Tmax, 0)} K`]];
+      [mk("freeze lag", "i"), `${fmt(lagOf(e).lag, 2)} nm`], [mk("freezing T", "i"), U.temp(freezingOf(e).T)],
+      ["head field", U.head(e.hamr.Hpeak)], ["head speed", `${fmt(e.hamr.v, 0)} m/s`],
+      ["bits written", bitsText(e.hamr, true)], ["bit length", `${fmt(e.hamr.BL)} nm`], ["track pitch", `${fmt(e.hamr.TW)} nm`],
+      ...(IND() ? recordingFacts(e.hamr) : []), ["laser T", U.tempRange(e.hamr.Tmin, e.hamr.Tmax)]];
   }
-  if (e.type === "monte-carlo") return [["integrator", e.input["sim:integrator"]], ["temperature", `${e.input["sim:temperature"] || "–"} K`],
+  if (e.type === "monte-carlo") return [["integrator", e.input["sim:integrator"]], ["temperature", e.input["sim:temperature"] ? U.tempInput(e.input["sim:temperature"]) : "–"],
     ["steps", d.nF > 1 ? Math.round(d.time[d.nF - 1] / e.dt).toLocaleString() : "–"], ["grains", d.nG]];
   const bits = d.g && cellGeom(d) ? cellParts(d).filter(c => c.want && c.parts.length) : [];
   const generic = e.type !== "dipole-read" && e.type !== "hamr";   // a kind of run with no specific views yet
   return [generic && ["program", e.input["sim:program"] || "–"], generic && ["integrator", e.input["sim:integrator"] || "–"],
-    generic && ["temperature", `${e.input["sim:temperature"] || "–"} K`], generic && d.nF > 1 && ["steps", Math.round(d.time[d.nF - 1] / e.dt).toLocaleString()],
+    generic && ["temperature", e.input["sim:temperature"] ? U.tempInput(e.input["sim:temperature"]) : "–"], generic && d.nF > 1 && ["steps", Math.round(d.time[d.nF - 1] / e.dt).toLocaleString()],
     generic && ["grains", d.nG], e.ref && !e.v1 && ["written by", S.M.byId[e.ref].title], e.state && ["film read", stateText(e)],
     bits.length && [mk("bits correct", "i"), `${bits.filter(c => bitOk(d, c, d.nF - 1)).length} / ${bits.length}`],
     (e.dipole || !generic) && ["dipole solver", e.input["dipole:solver"] || "–"], e.dipole && ["cells", `${e.dipole.nx - 1} × ${e.dipole.ny - 1} × ${e.dipole.nz - 1}`],
@@ -1499,8 +1530,8 @@ function fieldSummary(d) {
 }
 function legendHtml() {
   const d = cur(), iso = isotherms(d).sort((a, b) => b.T - a.T).map(({ T, w, dash }) =>
-    `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${fmt(T, 0)} K${T === freezingOf(d.e).T ? " (freezing T)" : ""}</span>`).join("");
-  return `<div class="legend-mini"><b>laser isotherms</b>${iso}<span><i class="box"></i>head-field box: red ↑, blue ↓, dashed 0 T</span></div>`;
+    `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${U.temp(T)}${T === freezingOf(d.e).T ? " (freezing T)" : ""}</span>`).join("");
+  return `<div class="legend-mini"><b>laser isotherms</b>${iso}<span><i class="box"></i>head-field box: red ↑, blue ↓, dashed 0 ${U.headUnit()}</span></div>`;
 }
 
 // values of one grain at frames f0, f0 + step, ... up to f1, one short byte range per frame
@@ -1533,10 +1564,10 @@ function drawStory(d, g, a) {
   const sampled = d.ov ? grainSamples(d, g, f0, f1, pst) : null;
   const vmz = sampled ? f => sampled.mz.get(f) : f => gmz(d, f, g), vml = sampled ? f => sampled.ml.get(f) : f => gml(d, f, g);
   const panels = [];
-  if (m) panels.push({ key: "T", name: "T (K)", lo: m.p.Tmin, hi: m.p.Tmax, v: f => m.T(gx, gy, d.steps[f]), col: css("--ink"), ref: freezingOf(d.e).T });
+  if (m) panels.push({ key: "T", name: `T (${U.tempUnit()})`, lo: m.p.Tmin, hi: m.p.Tmax, v: f => m.T(gx, gy, d.steps[f]), col: css("--ink"), ref: freezingOf(d.e).T });
   panels.push({ key: "m", name: "|m|", lo: 0, hi: 1, v: vml, col: css("--muted"), series: true });
   panels.push({ key: "mz", name: "m<tspan baseline-shift='sub' font-size='9'>z</tspan>", lo: -1, hi: 1, v: vmz, col: css("--up"), ref: 0, series: true });
-  if (m) panels.push({ key: "Bz", name: "B<tspan baseline-shift='sub' font-size='9'>z</tspan> (T)", lo: -m.p.Hpeak, hi: m.p.Hpeak, v: f => { const hd = m.head(d.steps[f]); return m.inBox(gx, gy, hd) ? m.field(d.steps[f]) * m.p.field_uz : 0; }, col: css("--down"), ref: 0 });
+  if (m) panels.push({ key: "Bz", name: `B<tspan baseline-shift='sub' font-size='9'>z</tspan> (${U.headUnit()})`, lo: -m.p.Hpeak, hi: m.p.Hpeak, v: f => { const hd = m.head(d.steps[f]); return m.inBox(gx, gy, hd) ? m.field(d.steps[f]) * m.p.field_uz : 0; }, col: css("--down"), ref: 0 });
   const fs = []; for (let f = f0; f <= f1; f += pst) fs.push(f);
   REC.story = { g, f0, f1, pst, ready: !(d.ov && !sampled.ready), panels: panels.map(P => ({ key: P.key, pts: fs.map(f => [f, P.v(f)]) })) };
   const L = 6, R = 6, top = 4, gap = 8, bot = 16, ph = (H - top - bot - gap * (panels.length - 1)) / panels.length;
@@ -1575,9 +1606,9 @@ function drawAnalysis() {
       its grain outcomes and freezing temperature may differ from what this version computes. Reduce the run again for current numbers.</p>` : ""}
     <div class="stats">
       <div class="stat"><b>${sc.ok} / ${sc.n} (${fmt(100 * sc.ok / sc.n, 0)} %)</b><span>${mk("erased grains written as intended", "i")}${sc.out ? ` · ${sc.out} outside the bits not counted` : ""}</span></div>
-      <div class="stat"><b>${fmt(F.T, 0)} K</b><span>${mk(given ? "freezing T (given)" : "freezing T", "i")}</span></div>
+      <div class="stat"><b>${U.temp(F.T)}</b><span>${mk(given ? "freezing T (given)" : "freezing T", "i")}</span></div>
       <div class="stat"><b>${fmt(e.freeze_lag_nm, 2)} nm</b><span>${mk("freeze lag", "i")}</span></div>
-      <div class="stat"><b>${fmt(p.Hpeak, 2)} T</b><span>${mk("head field", "c")}</span></div>
+      <div class="stat"><b>${U.head(p.Hpeak)}</b><span>${mk("head field", "c")}</span></div>
     </div>
     <div class="lagctl" role="radiogroup" aria-label="Freeze lag">
       <b>Freeze lag</b>
@@ -1589,7 +1620,7 @@ function drawAnalysis() {
     </div>
     <div class="figs">
       <div class="fig wide"><h3>Decision positions</h3><svg id="scatter" role="img" aria-label="Decision positions"></svg>
-        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="line"></i>${fmt(F.T, 0)} K isotherm (freezing T)</span></div></div>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="line"></i>${U.temp(F.T)} isotherm (freezing T)</span></div></div>
       <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Erased grains matching their intended bit against the freeze lag"></svg>
         <div class="figkey"><span><i class="line solid"></i>lag in use</span><span><i class="line"></i>${given ? "from the given freezing T" : "inferred"}</span></div></div>
       <div class="fig"><h3>Outcome by head field at decision</h3><div class="tablewrap"><table>
@@ -1657,7 +1688,7 @@ function drawScatter(d, an) {
     const c = el("circle", { cx: sx(a.lag_dec), cy: sy(a.dy), r: 3.6, fill: css(a.correct ? "--ok" : "--bad"), "fill-opacity": .85, stroke: css("--lane"), "stroke-width": .8 });
     const g = an.indexOf(a);
     c.style.cursor = "pointer";
-    c.addEventListener("mouseenter", ev => showTip(ev, kv([["grain", e.grains.id[g]], ["outcome", outcome(a)], ["behind laser", `${fmt(a.lag_dec)} nm`], ["off centre", `${fmt(a.dy)} nm`], ["T", `${fmt(a.T_dec, 0)} K`]])));
+    c.addEventListener("mouseenter", ev => showTip(ev, kv([["grain", e.grains.id[g]], ["outcome", outcome(a)], ["behind laser", `${fmt(a.lag_dec)} nm`], ["off centre", `${fmt(a.dy)} nm`], ["T", U.temp(a.T_dec)]])));
     c.addEventListener("mouseleave", hideTip);
     c.addEventListener("click", () => { S.sel = g; S.ysec = e.grains.y[g]; if (a.decision_step != null) seek(frameAt(d, a.decision_step)); window.scrollTo({ top: 0, behavior: "smooth" }); });
   }
@@ -1684,7 +1715,7 @@ function drawDetails() {
   }
   if (e.state) run.push(["film read", `${S.M.byId[e.ref].title} ${stateText(e)}: its snapshot ${e.state.snapshot} has this run's starting magnetisation`]);
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
-  if (e.analysis) run.push(["freezing T", `${fmt(freezingOf(e).T, 0)} K (${freezingKind(e)}${!freezingOf(e).given && freezingOf(e).n != null ? `, from ${freezingOf(e).n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
+  if (e.analysis) run.push(["freezing T", `${U.temp(freezingOf(e).T)} (${freezingKind(e)}${!freezingOf(e).given && freezingOf(e).n != null ? `, from ${freezingOf(e).n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
   for (const n of e.notes || []) run.push(["note", n]);
   if (e.grain_time_note) run.push(["note", e.grain_time_note]);
 
@@ -1834,6 +1865,19 @@ function bindControls() {
   mini.addEventListener("pointerdown", ev => { mini.setPointerCapture(ev.pointerId); miniTo(ev); });
   mini.addEventListener("pointermove", ev => { if (ev.buttons) miniTo(ev); });
   new ResizeObserver(() => document.documentElement.style.setProperty("--controls-h", $("controls").offsetHeight + "px")).observe($("controls"));   // the inspector sticks below the sticky controls
+  // units of the readouts, remembered by the browser
+  const UNITS = "hamrvis-units";
+  try { if (localStorage.getItem(UNITS) === "industry") S.units = "industry"; } catch (err) { /* storage blocked: SI */ }
+  const showUnits = () => {                                       // the button names the units shown
+    const b = $("units"); b.textContent = IND() ? "Industry units" : "SI units"; b.classList.toggle("on", IND());
+    b.setAttribute("aria-label", `Units: ${IND() ? "industry" : "SI"}; switch to ${IND() ? "SI" : "industry"} units`);
+  };
+  showUnits();
+  $("units").onclick = () => {
+    S.units = IND() ? "si" : "industry"; showUnits();
+    try { localStorage.setItem(UNITS, S.units); } catch (err) { /* storage blocked: for this visit only */ }
+    drawAnalysis(); drawDetails(); redraw();
+  };
   $("save-png").hidden = !!EMB;
   $("save-png").onclick = savePng;
   window.addEventListener("resize", () => { if (isDefaultWindow()) fitWindow(); redraw(); });
@@ -1921,9 +1965,9 @@ function sensorLayer(d) {
 function runSub(e) {
   const T = e.input["sim:temperature"];
   if (e.hamr) return `${(e.hamr.written ?? e.hamr.bits_per_track) * e.hamr.n_tracks} bits, ${fmt(e.hamr.v, 0)} m/s`;
-  if (e.type === "monte-carlo") return `${e.input["sim:integrator"] || "relax"}, ${T || ""} K`;
+  if (e.type === "monte-carlo") return `${e.input["sim:integrator"] || "relax"}${T ? `, ${U.tempInput(T)}` : ""}`;
   if (e.dipole) return e.state ? `field ${stateText(e)}` : "dipole field";
-  return e.v1 ? "1 step" : [e.input["sim:integrator"], T && `${T} K`].filter(Boolean).join(", ");
+  return e.v1 ? "1 step" : [e.input["sim:integrator"], T && U.tempInput(T)].filter(Boolean).join(", ");
 }
 function buildChain() {
   const nav = $("chain");

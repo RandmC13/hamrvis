@@ -2,6 +2,12 @@
 
 ## 1.2.0 (unreleased)
 
+Added:
+
+- A units button (**SI units** / **Industry units**): in industry units, temperatures in °C, head fields in kOe, read-back fields in Oe, and for writes the
+  linear density (kBPI), track density (kTPI), areal density (Tb/in²) and data rate (Gb/s). Remembered by the browser;
+  the bundle and the command line stay in SI.
+
 Changed:
 
 - Moving about the film: the wheel zooms about the pointer (no ctrl needed), a drag pans in x and y, shift + drag
