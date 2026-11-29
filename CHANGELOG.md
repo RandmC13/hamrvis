@@ -36,6 +36,9 @@ Changed:
   window): zoomed in, the cells are readable; before, the height was set by the whole film and stayed flat.
 - The viewer keeps at most 400 MB of snapshot grids of each kind (and at most 80 snapshots, as before), so a fine
   layer grid of a large film (`--layer-factor 2`) cannot fill the browser's memory.
+- `hamrvis view` sends the compressed snapshot files as gzip-encoded, so the browser unpacks them away from the page
+  (the same bytes): playback of the production run's write no longer pauses for about 0.3 s each time a 39 MB layer
+  grid arrives for the x–z section.
 - "Go to track" buttons for multi-track runs: put the section line (x–z section, read-back waveform, bit overlays) on a
   track's centre.
 - Bits read (read-backs): under the waveform, the intended bits of the track at the section line, the bits written

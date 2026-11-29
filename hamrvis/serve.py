@@ -35,6 +35,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         """A plain file, or the byte range the viewer asked for: long grain series are read in blocks."""
         m = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
         path = self.translate_path(self.path)
+        # a whole .gz file goes out as gzip-encoded, so the browser unpacks it off the page's thread (the same bytes)
+        self.gz = not m and path.endswith(".gz") and os.path.isfile(path)
         if not m or not os.path.isfile(path):
             return super().send_head()
         size = os.path.getsize(path)
@@ -55,6 +57,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-store")                 # a rebuilt bundle shows on reload
+        if getattr(self, "gz", False):
+            self.send_header("Content-Encoding", "gzip")
         super().end_headers()
 
     def log_message(self, fmt, *args):

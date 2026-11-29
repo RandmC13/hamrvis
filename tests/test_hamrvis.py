@@ -1331,6 +1331,15 @@ class Scale(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 416)
             with self.assertRaises(urllib.error.HTTPError):                          # never outside the bundle
                 urllib.request.urlopen(urllib.request.Request(url.replace("run/grains.i16", "../../input"), headers={"Range": "bytes=0-5"}))
+            gz = gzip.compress(raw)                                                  # .gz files: sent as stored, gzip-encoded
+            open(os.path.join(out, "run", "t.gz"), "wb").write(gz)
+            r = urllib.request.urlopen(url.replace("grains.i16", "t.gz"))
+            self.assertEqual((r.headers["Content-Encoding"], r.read()), ("gzip", gz))
+            r = urllib.request.urlopen(urllib.request.Request(url.replace("grains.i16", "t.gz"), headers={"Range": "bytes=0-5"}))
+            self.assertEqual((r.headers["Content-Encoding"], r.read()), (None, gz[:6]))
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url.replace("grains.i16", "missing.gz"))
+            self.assertIsNone(ctx.exception.headers["Content-Encoding"])
         finally:
             srv.shutdown()
 

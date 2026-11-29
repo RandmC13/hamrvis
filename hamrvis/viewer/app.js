@@ -27,7 +27,7 @@ async function getBuf0(path) {
   const r = await fetch("bundle/" + path);
   if (!r.ok) throw new Error(`bundle/${path}: HTTP ${r.status}`);
   const b = await r.arrayBuffer();
-  return path.endsWith(".gz") ? gunzip(b) : b;
+  return path.endsWith(".gz") && r.headers.get("Content-Encoding") !== "gzip" ? gunzip(b) : b;   // hamrvis view: unpacked by the browser
 }
 async function getRange(path, a, n) { return busyWhile(getRange0(path, a, n)); }
 async function getRange0(path, a, n) {                            // n bytes from byte a (long grain series)
