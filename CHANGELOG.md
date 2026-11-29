@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0 (unreleased)
+
+Changed:
+
+- The freezing temperature is called T_f (freezing T) everywhere: Tc would mean the Curie temperature, which it is not
+  (it is the temperature at which a grain's direction is set under this head). The command-line option `--tc` is
+  replaced by `--freezing-temperature`. Bundles store it as `freezing` {T, kind, n, source}; bundles made by earlier
+  versions (`Tc`, `Tc_kind`, `Tc_source`, `Tc_n`) open as before. The lag formula in the Write analysis section showed
+  T_c; it now shows T_f.
+- Grains whose magnetisation the laser destroyed (|m| below `--heated` and a lost direction) are called *erased*
+  instead of *melted*; the category shown as "not melted" is "not erased" (stored as `unheated`, as before), and the
+  score reads "erased grains written as intended". Undecided grains are erased grains with no clear direction at the
+  end.
+
 ## 1.1.0 (2026-11-29)
 
 Added:

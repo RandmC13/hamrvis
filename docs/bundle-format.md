@@ -69,7 +69,9 @@ runs: [ {                 in run order (the order the runs started), one per tab
    notes                [text] what was left out and why (no grain-coordinates.txt, unreadable grain.txt)
    hamr (hamr runs)         head model parameters (see docs/how-it-works.md), including Hpeak, field_uz, rise, fall,
                         track_order (the track written in each time slot, 0-based; only when not in position order)
-   Tc, Tc_source, freeze_lag_nm, analysis {grains: [...], thresholds} (hamr runs)
+   freezing             {T (K), kind: "inferred" | "given", n (grains it was inferred from), source} (hamr runs);
+                        bundles of hamrvis 1.1.0 and earlier store it as "Tc", Tc_kind, Tc_source and Tc_n
+   freeze_lag_nm, analysis {grains: [...], thresholds} (hamr runs); grain category "unheated" is shown as "not erased"
    dipole               {nx, ny, nz, cell_nm, cell_nm_xyz [x, y, z] (if the cells are not cubes)}
                         (runs that wrote dipole-field.txt)
    state                {time (s), snapshot, track (0-based by position, or null)}: the state of the ref write a

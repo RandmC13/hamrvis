@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run
 from test_viewer_smoke import HERE, ROOT, SCEN, Expected, have_playwright, reduce, serve
 from hamrvis.verify.reference import Head
 
-CAT = {"full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not melted",
+CAT = {"full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not erased",
        "undecided": "undecided", "empty": "no magnetic atoms"}
 NUM = re.compile(r"[-−+]?\d[\d,]*(?:\.(\d+))?")
 
@@ -149,7 +149,7 @@ class Run:
         return res
 
 
-def melted(a):
+def erased(a):
     return a["category"] not in ("unheated", "empty")
 
 
@@ -276,7 +276,7 @@ class ViewerReadouts(unittest.TestCase):
             if sc is not None:
                 a, (_, w, ok) = e["analysis"]["grains"][g], sc[g]
                 lab = CAT[a["category"]]
-                want["outcome"] = lab if not melted(a) or a["category"] == "undecided" or not w else ("✓ " if ok else "✗ ") + lab
+                want["outcome"] = lab if not erased(a) or a["category"] == "undecided" or not w else ("✓ " if ok else "✗ ") + lab
             elif e.get("analysis"):
                 want["outcome"] = None          # analysis without a head model (not expected); compared loosely
         missing = set(want) ^ (set(got) - {"x, y"})
@@ -306,7 +306,7 @@ class ViewerReadouts(unittest.TestCase):
                 bad.append(("bits tip outside the bits", x, got))
             return
         an = e["analysis"]["grains"]
-        gs = [g for g, a in enumerate(an) if melted(a) and sc[g][1] and a["track"] == 0 and sc[g][0] == b]
+        gs = [g for g, a in enumerate(an) if erased(a) and sc[g][1] and a["track"] == 0 and sc[g][0] == b]
         w = int(np.sign(p["sequence"][b] * p["field_uz"]))
         written = f == R.nF - 1 or any(an[g].get("decision_step") is not None and an[g]["decision_step"] <= R.steps[f] for g in gs)
         now = sum(np.sign(R.mz(f, g)) == sc[g][1] for g in gs)
@@ -376,7 +376,7 @@ class ViewerReadouts(unittest.TestCase):
                     bad.append(("life story", g, st["all"], P["key"]))
         if v["st"]:
             an = e["analysis"]["grains"] if e.get("analysis") else None
-            rows = [g for g in range(len(e["grains"]["id"])) if not an or melted(an[g])]
+            rows = [g for g in range(len(e["grains"]["id"])) if not an or erased(an[g])]
             rows.sort(key=lambda g: (an[g]["track"] if an else 0, e["grains"]["x"][g]))
             if v["st"]["rows"] != rows:
                 bad.append(("space-time rows", v["st"]["rows"][:8], rows[:8]))
@@ -391,7 +391,7 @@ class ViewerReadouts(unittest.TestCase):
             an = e["analysis"]["grains"]
             for i, (l, ok, n, out) in enumerate(v["lagscan"]):
                 sc = R.scores(i / 150 * xmax)
-                m = [g for g, a in enumerate(an) if melted(a)]
+                m = [g for g, a in enumerate(an) if erased(a)]
                 w = [g for g in m if sc[g][1]]
                 want = (sum(sc[g][2] for g in w), len(w), len(m) - len(w))
                 if abs(l - i / 150 * xmax) > 1e-12 or (ok, n, out) != want:

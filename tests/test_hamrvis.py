@@ -418,15 +418,15 @@ class Bundles(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_viewer_rescores_at_another_lag(self):
-        # at another lag the viewer's scoring must equal write_analysis run again with that lag (here via --tc)
+        # at another lag the viewer's scoring must equal write_analysis run again with that lag (here via --freezing-temperature)
         h = vp.Hamr(os.path.join(SCEN, "write-only", "write"))
         e = next(e for e in self.man["write-only"]["runs"] if e["type"] == "hamr")
-        Tc = h.Tmin + (h.Tmax - h.Tmin) * 0.9
-        out = os.path.join(self.tmp, "tc")
-        reduce.reduce([os.path.join(SCEN, "write-only")], out, workers=1, Tc=Tc, opts=dict(snapshots=False))
+        T_f = h.Tmin + (h.Tmax - h.Tmin) * 0.9
+        out = os.path.join(self.tmp, "given-freezing-T")
+        reduce.reduce([os.path.join(SCEN, "write-only")], out, workers=1, freezing_T=T_f, opts=dict(snapshots=False))
         f = next(f for f in json.load(open(os.path.join(out, "manifest.json")))["runs"] if f["type"] == "hamr")
         self.assertNotEqual(f["freeze_lag_nm"], e["freeze_lag_nm"])
-        self.assertEqual(f["Tc_kind"], "given")
+        self.assertEqual((f["freezing"]["kind"], f["freezing"]["T"]), ("given", T_f))
         self.assertEqual(viewer_scores(e, f["freeze_lag_nm"]), [[a["bit"], a["intended"], a["correct"]] for a in f["analysis"]["grains"]])
 
     def test_joined_jobs_equal_one_job(self):
@@ -443,7 +443,7 @@ class Bundles(unittest.TestCase):
                 compared += 1
         self.assertGreater(compared, 20)
         ea, eb = self.man["write-only"]["runs"][0], self.man["split-write"]["runs"][0]
-        for k in ("hamr", "analysis", "Tc", "output", "grain_series", "snapshots"):
+        for k in ("hamr", "analysis", "freezing", "output", "grain_series", "snapshots"):
             self.assertEqual(ea[k], eb[k], msg=k)
         self.assertEqual(len(eb["segments"]), 2)
 
@@ -459,7 +459,7 @@ class Bundles(unittest.TestCase):
     def test_freezing_temperature_above_laser_minimum(self):
         # decisions far from the laser (thermal flips of small grains) used to pull the estimate to Tmin
         e = self.man["chain"]["runs"][1]
-        self.assertGreater(e["Tc"], e["hamr"]["Tmin"] + 50)
+        self.assertGreater(e["freezing"]["T"], e["hamr"]["Tmin"] + 50)
 
     def test_reduce_again_replaces_the_bundle(self):
         out = os.path.join(self.tmp, "again")
@@ -672,7 +672,7 @@ class Parsing(unittest.TestCase):
         reduce.reduce([os.path.join(SCEN, "write-only")], a, workers=1)
         reduce.reduce([os.path.join(SCEN, "custom-names")], b, workers=1)
         ea, eb = (json.load(open(os.path.join(x, "manifest.json")))["runs"][0] for x in (a, b))
-        for k in ("hamr", "analysis", "Tc", "dt", "size_nm", "snapshots", "grain_series", "output", "checks"):
+        for k in ("hamr", "analysis", "freezing", "dt", "size_nm", "snapshots", "grain_series", "output", "checks"):
             self.assertEqual(ea[k], eb[k], msg=k)
         for f in os.listdir(os.path.join(a, "write")):
             if os.path.isfile(os.path.join(a, "write", f)):
@@ -934,7 +934,7 @@ class CappedGrains(unittest.TestCase):
 
 
 class EmptyGrains(unittest.TestCase):
-    """A grain with no magnetic atoms: VAMPIRE writes 0 for it in grain.txt, which must not read as a melted grain."""
+    """A grain with no magnetic atoms: VAMPIRE writes 0 for it in grain.txt, which must not read as an erased grain."""
 
     def reduce_with_empty_grain(self, tmp, g, keep_coordinates):
         d = copy_run(os.path.join(SCEN, "write-only", "write"), os.path.join(tmp, "write"))
@@ -963,7 +963,7 @@ class EmptyGrains(unittest.TestCase):
             ref = json.load(open(os.path.join(tmp, "ref", "manifest.json")))["runs"][0]
         a = ref["analysis"]["grains"]
         g = 1
-        self.assertEqual((a[g]["category"], a[g]["correct"]), ("full-field", True))   # melted and scored before
+        self.assertEqual((a[g]["category"], a[g]["correct"]), ("full-field", True))   # erased and scored before
         for keep in (True, False):
             with self.subTest(coordinates=keep), tempfile.TemporaryDirectory() as tmp:
                 e = self.reduce_with_empty_grain(tmp, g, keep)
@@ -971,8 +971,8 @@ class EmptyGrains(unittest.TestCase):
                     self.assertEqual(e["grains"]["magnetic_atoms"][g], 0)
                 b = e["analysis"]["grains"]
                 self.assertEqual((b[g]["category"], b[g]["correct"]), ("empty", False))
-                melted = lambda an: [r for r in an if r["category"] not in ("unheated", "empty") and r["intended"]]
-                self.assertEqual(len(melted(b)), len(melted(a)) - 1)
+                erased = lambda an: [r for r in an if r["category"] not in ("unheated", "empty") and r["intended"]]
+                self.assertEqual(len(erased(b)), len(erased(a)) - 1)
                 self.assertEqual([r["correct"] for k, r in enumerate(b) if k != g], [r["correct"] for k, r in enumerate(a) if k != g])
                 if shutil.which("node"):                    # the viewer's scoring agrees
                     self.assertEqual(viewer_scores(e, e["freeze_lag_nm"]), [[r["bit"], r["intended"], r["correct"]] for r in b])
@@ -1352,3 +1352,35 @@ class Scale(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Wording(unittest.TestCase):
+    """Users read the freezing temperature as T_f (Tc would mean the Curie temperature) and grains the laser
+    erased as "erased"; the viewer, the command line and the manual keep to that."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+    FILES = ["hamrvis/viewer/app.js", "hamrvis/viewer/index.html", "hamrvis/__main__.py", "hamrvis/reduce.py",
+             "hamrvis/vampire.py", "hamrvis/inspect.py", "docs/user-guide.md", "docs/how-it-works.md",
+             "docs/bundle-format.md", "docs/decisions.md", "README.md"]
+
+    def lines(self):
+        for f in self.FILES:
+            for n, line in enumerate((self.ROOT / f).read_text(encoding="utf-8").splitlines(), 1):
+                yield f, n, line
+
+    def test_no_melted(self):
+        bad = [f"{f}:{n}" for f, n, line in self.lines() if re.search(r"melt", line, re.I)]
+        self.assertEqual(bad, [])
+
+    def test_tc_only_for_curie_temperature(self):
+        # allowed: the keys older bundles store the freezing temperature under (read for compatibility, never shown),
+        # on lines that say so or read them (e.Tc)
+        legacy = re.compile(r"1\.1\.0 and earlier|e\.Tc")
+        bad = [f"{f}:{n}: {line.strip()}" for f, n, line in self.lines()
+               if re.search(r"\bT_?c\b|T<sub>c</sub>|--tc\b", line) and not legacy.search(line)]
+        self.assertEqual(bad, [])
+
+    def test_command_line_has_no_tc(self):
+        r = subprocess.run([sys.executable, "-m", "hamrvis", "reduce", "--help"], cwd=self.ROOT, capture_output=True, text=True)
+        self.assertIn("--freezing-temperature", r.stdout)
+        self.assertNotIn("--tc", r.stdout)

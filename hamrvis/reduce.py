@@ -40,8 +40,8 @@ WORK = ".reduce-work"   # inside the bundle while reducing: per-atom indices and
 
 # write analysis thresholds (see docs/how-it-works.md)
 DECISION = 0.05     # m_z|m| below this in the final direction = not yet decided
-HEATED = 0.1        # |m| below this at some point = the grain was melted
-SETTLED = 0.3       # |final m_z|m|| below this = still disordered at the end
+HEATED = 0.1        # |m| below this at some point (and lost direction) = the laser erased the grain
+SETTLED = 0.3       # |final m_z|m|| below this = no clear direction at the end (undecided)
 FULL_FIELD = 0.4    # |B| / Hpeak at the decision above this = full field, below = reversal
 THRESHOLDS = dict(decision=DECISION, heated=HEATED, settled=SETTLED, full_field=FULL_FIELD)
 
@@ -996,7 +996,7 @@ def reduce_dipole(run_dir, out_dir, entry):
 
 
 # ------------------------------------------------------------------------------------------------ write analysis
-def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
+def write_analysis(h, entry, lead, series, freezing_T=None, thresholds=None):
     """Per-grain outcome of the write: intended polarity, final state, decision moment and its circumstances."""
     th = dict(THRESHOLDS, **(thresholds or {}))
     DECISION, HEATED, SETTLED, FULL_FIELD = (th[k] for k in ("decision", "heated", "settled", "full_field"))
@@ -1007,10 +1007,10 @@ def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
     final, minM, any_below, dec, m_dec = series["acc"].outcome()
     sgn = np.sign(final)
     # grains with no magnetic atoms (e.g. a non-magnetic layer given a grain ID): VAMPIRE writes 0 for them, which
-    # would otherwise read as melted; without atom counts (no coordinate files), |m| = 0 in every frame marks them
+    # would otherwise read as erased; without atom counts (no coordinate files), |m| = 0 in every frame marks them
     na = g.get("magnetic_atoms")
     empty = np.asarray(na) == 0 if na is not None else series["acc"].max_m == 0
-    heated = (minM < HEATED) & any_below & ~empty
+    erased = (minM < HEATED) & any_below & ~empty
     # laser temperature at the grain centres: at the decision frame (the frame after the last one below the threshold
     # in the final direction) and the highest over the run, a block of frames at a time
     Tdec = h.temperature(gx, gy, steps[dec])
@@ -1018,22 +1018,21 @@ def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
     for a in range(0, len(steps), 4096):
         np.maximum(peak, h.temperature(gx[None, :], gy[None, :], steps[a:a + 4096, None]).max(0), out=peak)
 
-    if Tc is None:   # effective freezing temperature: median centre temperature at the decision of heated grains
-        sel = heated & (np.abs(final) >= SETTLED)
+    T_f = freezing_T
+    if T_f is None:   # effective freezing temperature: median centre temperature at the decision of erased grains
+        sel = erased & (np.abs(final) >= SETTLED)
         Td = Tdec[sel]
         Td = Td[Td > h.Tmin + 0.05 * (h.Tmax - h.Tmin)]     # decisions under the laser, not thermal flips far from it
-        Tc = float(np.median(Td)) if len(Td) else None
-        entry["Tc_source"] = "median grain-centre laser temperature at the decision moment of heated grains"
-        entry["Tc_kind"], entry["Tc_n"] = "inferred", int(len(Td))
+        T_f = float(np.median(Td)) if len(Td) else None
+        entry["freezing"] = dict(T=T_f, kind="inferred", n=int(len(Td)),
+                                 source="median grain-centre laser temperature at the decision moment of erased grains")
     else:
-        entry["Tc_source"] = "given on the command line"
-        entry["Tc_kind"] = "given"
-    entry["Tc"] = Tc
-    lag = h.freeze_lag(Tc) if Tc and h.Tmin < Tc < h.Tmax else 0.0
+        entry["freezing"] = dict(T=T_f, kind="given", source="given on the command line (--freezing-temperature)")
+    lag = h.freeze_lag(T_f) if T_f and h.Tmin < T_f < h.Tmax else 0.0
     entry["freeze_lag_nm"] = lag
     if not lag:
         entry["notes"] = entry.get("notes", []) + ["no freezing temperature between the laser's minimum and maximum "
-                                                   "(no settled grain decided under the laser, or --tc outside it): "
+                                                   "(no settled grain decided under the laser, or --freezing-temperature outside it): "
                                                    "grains are scored with no freeze lag"]
 
     res = []
@@ -1047,7 +1046,7 @@ def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
                  peakT=round(float(peak[i]), 1), minM=round(float(minM[i]), 4))
         if empty[i]:
             r["category"] = "empty"
-        elif not heated[i]:
+        elif not erased[i]:
             r["category"] = "unheated"
         elif abs(final[i]) < SETTLED:
             r["category"] = "undecided"
@@ -1069,8 +1068,8 @@ def write_analysis(h, entry, lead, series, Tc=None, thresholds=None):
     for r in res:
         cats[r["category"]] = cats.get(r["category"], 0) + 1
     written = [r for r in res if r["intended"] != 0 and r["category"] not in ("unheated", "empty")]
-    log(f"  Tc {Tc or 0:.0f} K, lag {lag:.2f} nm; categories {cats}; correct {sum(r['correct'] for r in res)}"
-        f" of {len(written)} heated grains inside the bit windows")
+    log(f"  freezing temperature {T_f or 0:.0f} K, lag {lag:.2f} nm; categories {cats}; correct {sum(r['correct'] for r in res)}"
+        f" of {len(written)} erased grains inside the bit windows")
 
 
 def share_grain_map(out, manifest):
@@ -1170,7 +1169,7 @@ def _tables_stage(r, sd, e, opts, work):
     return lead, series
 
 
-def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, layer_factor=None, order=None,
+def reduce(paths, out, volume=True, every=1, freezing_T=None, workers=None, name=None, layer_factor=None, order=None,
            opts=None):
     """opts (all optional, defaults give today's bundle): precision 8|16|32 (snapshot grids), grain_precision
     16|32, grain_every, snapshots (False: leave the spin snapshots out), top_max, layer_max, thresholds
@@ -1182,7 +1181,7 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
         raise SystemExit(f"no run directories (folders with an 'input' file) in {paths}")
     dirs = [os.path.abspath(d) for r in runs for d in r.dirs]
     # anything that changes the bundle; the same request again carries on from where an interrupted reduce stopped
-    request = dict(version=FORMAT_VERSION, hamrvis_version=__version__, dirs=dirs, every=every, volume=volume, Tc=Tc, name=name, layer_factor=layer_factor,
+    request = dict(version=FORMAT_VERSION, hamrvis_version=__version__, dirs=dirs, every=every, volume=volume, freezing_T=freezing_T, name=name, layer_factor=layer_factor,
                    opts={k: v for k, v in opts.items() if k not in ("workers", "mem")},
                    inputs=[[os.path.getsize(f), int(os.path.getmtime(f))] for f in
                            (os.path.join(d, vp.input_name(d)) for d in dirs)])
@@ -1257,7 +1256,7 @@ def reduce(paths, out, volume=True, every=1, Tc=None, workers=None, name=None, l
                 e["notes"] = e.get("notes", []) + [f"head model differs from VAMPIRE's record: {bad}"]
                 log(f"  WARNING: head model differs from VAMPIRE's record: {bad}")
             if lead is not None:
-                write_analysis(h, e, lead, series, Tc, opts.get("thresholds"))
+                write_analysis(h, e, lead, series, freezing_T, opts.get("thresholds"))
             last_hamr = r.id
         last = r.dirs[-1]                              # field maps are written at the end of a run
         if os.path.exists(os.path.join(last, "dipole-field.txt")):

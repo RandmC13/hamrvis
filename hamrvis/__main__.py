@@ -56,11 +56,12 @@ def main():
     r.add_argument("-o", "--out", required=True, help="bundle directory to write")
     r.add_argument("--layer-factor", type=int, help="per-layer cell size in atomic sites (1 = every atom; default 2, "
                                                      "more for large systems)")
-    r.add_argument("--tc", type=float, help="freezing temperature (K) for the write analysis; default: inferred from the data")
+    r.add_argument("--freezing-temperature", type=float, metavar="K",
+                   help="freezing temperature (K) for the write analysis; default: inferred from the data")
     r.add_argument("--name", help="run name shown in the viewer (default: the runs' common folder name)")
     for k, what in (("decision", "m_z|m| below this in the final direction = not yet decided"),
-                    ("heated", "|m| below this at some point = the grain was melted"),
-                    ("settled", "|final m_z|m|| below this = still disordered at the end"),
+                    ("heated", "|m| below this at some point = the laser erased the grain"),
+                    ("settled", "|final m_z|m|| below this = no clear direction at the end (undecided)"),
                     ("full_field", "|B| / peak field at the decision above this = full field, below = reversal")):
         r.add_argument(f"--{k.replace('_', '-')}", type=float, help=f"write analysis: {what} (default {red.THRESHOLDS[k]})")
     c = sub.add_parser("verify", help="check a bundle against the raw run files it was made from (an independent reader) "
@@ -86,7 +87,7 @@ def main():
         from . import inspect
         inspect.inspect(a.runs, a.order, _opts(a))
     elif a.cmd == "reduce":
-        red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, Tc=a.tc, workers=a.workers, name=a.name,
+        red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, freezing_T=a.freezing_temperature, workers=a.workers, name=a.name,
                    layer_factor=a.layer_factor, order=a.order, opts=_opts(a))
     elif a.cmd == "verify":
         if a.every < 1:

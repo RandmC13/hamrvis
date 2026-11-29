@@ -27,9 +27,13 @@ const STRIDE = 2;
       const loading = () => d.snaps && [...d.top.values(), ...d.vol.values()].some(a => a === null);
       const settle = async () => { T.drawAll(); await sleep(30); for (let i = 0; i < 200 && loading(); i++) await sleep(25); T.drawAll(); };
       const grab = (id, st) => {
-        const L = lane(id), c = L.canvas, x = c.getContext("2d"), W = c.width, H = c.height, im = x.getImageData(0, 0, W, H).data, px = [];
-        for (let r = 0; r < H; r += STRIDE) for (let q = 0; q < W; q += STRIDE) { const o = (r * W + q) * 4; px.push(im[o], im[o + 1], im[o + 2]); }
-        return { lane: id, ...st, W, H, stride: STRIDE, win: { ...S.win }, y0: S.y0, ysec: S.ysec, z: S.z, rw: S.rw, px };
+        const L = lane(id), c = L.canvas, x = c.getContext("2d"), W = c.width, H = c.height, im = x.getImageData(0, 0, W, H).data;
+        const px = new Uint8Array(Math.ceil(H / STRIDE) * Math.ceil(W / STRIDE) * 3);
+        let n = 0;
+        for (let r = 0; r < H; r += STRIDE) for (let q = 0; q < W; q += STRIDE) { const o = (r * W + q) * 4; px[n++] = im[o]; px[n++] = im[o + 1]; px[n++] = im[o + 2]; }
+        // RGB bytes as base64: a list of millions of numbers takes far longer to pass back to node as JSON
+        let bin = ""; for (let i = 0; i < px.length; i += 0x8000) bin += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
+        return { lane: id, ...st, W, H, stride: STRIDE, win: { ...S.win }, y0: S.y0, ysec: S.ysec, z: S.z, rw: S.rw, px: btoa(bin) };
       };
       const lastF = d.nF - 1, midF = Math.floor(d.nF / 2);
       const states = [];

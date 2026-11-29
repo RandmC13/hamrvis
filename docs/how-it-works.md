@@ -44,7 +44,7 @@ dipole-field.txt                 centres, per-atom bin indices        vol/*.i8.g
                                snapshot workers: column and layer     top_count, vol_count,
                                  means, lowest |m|, checks            min_m
                                Hamr: head model and its check         dipole.f32,
-                               write_analysis: Tc, lag, outcomes      dipole_atoms.u16
+                               write_analysis: T_f, lag, outcomes     dipole_atoms.u16
                                reduce_dipole: cells by ID
 ```
 
@@ -244,7 +244,7 @@ a note says so, and the snapshots' grain averages (grain atoms only) are not com
 *scenarios/capped-grains*: FePt grains in 4 layers, each with its own 2-layer cap and no cap over the gaps.
 *scenarios/capped*: the same film with a continuous cap, 4,432 FePt atoms and 2,720 cap atoms, 504 of them over the gaps
 (grain 16). The grains alone reach |m| lower than with their cap: in the cap check film of VAMPIRE's validation suite two
-grains drop to 0.043 and 0.025 alone, but only to 0.139 and 0.129 with the cap, which would read as never melted.
+grains drop to 0.043 and 0.025 alone, but only to 0.139 and 0.129 with the cap, which would read as never erased.
 
 ### How the viewer draws grains
 
@@ -491,17 +491,17 @@ The reducer turns each grain's m_z = m_z·|m| trace into an outcome (`reduce.wri
 frames (`GrainAccumulator`): a grain's decision depends on the sign of its final m_z, unknown until the last frame, so
 both signs are followed. `Scale.test_accumulator_matches_the_whole_series` checks it against whole-array formulas.
 
-### No magnetic atoms, melted, decided, undecided
+### No magnetic atoms, erased, decided, undecided
 
 | Quantity | Definition | Default |
 |---|---|---|
 | no magnetic atoms | a grain with 0 magnetic atoms (from the coordinates; without them, \|m\| = 0 in every frame), such as a non-magnetic layer VAMPIRE gives a grain ID, for which `grain.txt` holds 0. Category `empty`, left out of everything below | |
 | final direction | sign of m_z at the last frame | |
-| melted | \|m\| dropped below *heated* at some frame **and** m_z was below *decision* in its final direction at some frame (it lost its direction). Grains at the edge of the hot band can dip in \|m\| without losing their direction | 0.1, 0.05 |
+| erased | \|m\| dropped below *heated* at some frame **and** m_z was below *decision* in its final direction at some frame (it lost its direction): the laser erased the state it had. Grains at the edge of the hot band can dip in \|m\| without losing their direction | 0.1, 0.05 |
 | decision moment | the frame after the last frame with (final sign) · m_z < *decision*: after it the grain never comes back | 0.05 |
-| undecided | melted, and \|final m_z\| < *settled*: still disordered at the end | 0.3 |
+| undecided | erased, and \|final m_z\| < *settled*: no clear direction at the end | 0.3 |
 
-*Large run, grain 0*: it stays disordered while the laser passes, and its m_z last sits below 0.05 at 2.871 ns. The
+*Large run, grain 0*: it has no direction while the laser passes, and its m_z last sits below 0.05 at 2.871 ns. The
 decision moment is the next frame, 2.872 ns (frame 2871, step 2,872,000), when the laser centre was 9.397 nm ahead
 of it and the laser temperature at its centre was 600.6 K. Final m_z +0.753.
 
@@ -517,7 +517,7 @@ also stored: Bz at the grain (0 outside the box), T at the centre, distance behi
 
 | Category | Large run | ✓ | Scale, window | ✓ | Scale, full | ✓ |
 |---|---|---|---|---|---|---|
-| not melted | 259 | | 262 | | 262 | |
+| not erased | 259 | | 262 | | 262 | |
 | full field | 144 | 116 | 146 | 119 | 146 | 120 |
 | field off | 11 | 0 | 6 | 0 | 7 | 0 |
 | undecided | 1 | | 1 | | 0 | |
@@ -531,29 +531,31 @@ grain 1 is full field (head −1.5 T) with 0 T at the grain.
 ### Freezing temperature
 
 ```
-Tc = median laser temperature at the grain centre at the decision moment,
-     over melted grains with |final m_z| ≥ settled whose temperature then was above Tmin + 5 % (Tmax − Tmin)
-     (decisions under the laser, not thermal flips far from it);   Tc_n = number of those grains
---tc T replaces it ("given with --tc")
+T_f = median laser temperature at the grain centre at the decision moment,
+     over erased grains with |final m_z| ≥ settled whose temperature then was above Tmin + 5 % (Tmax − Tmin)
+     (decisions under the laser, not thermal flips far from it);   n = number of those grains
+--freezing-temperature T replaces it ("given on the command line")
+stored as freezing {T, kind: "inferred" | "given", n, source}
 ```
 
 It is an effective value for this head speed and thermal profile, read from the run, not the equilibrium Curie
-temperature. If it does not lie between Tmin and Tmax, the grains are scored with no lag and the run gets a note.
+temperature T_C of the material: a grain sets its direction as it cools through a temperature that depends on how fast
+it cools and on the head field. If it does not lie between Tmin and Tmax, the grains are scored with no lag and the run gets a note.
 
 | | Large run | Scale, window | Scale, full | chain |
 |---|---|---|---|---|
-| Tc | 587.9 K | 590.3 K | 592.4 K | 488.9 K |
-| Tc_n | 155 | 151 | 153 | 1 |
+| T_f | 587.9 K | 590.3 K | 592.4 K | 488.9 K |
+| n | 155 | 151 | 153 | 1 |
 | freeze lag | 10.334 nm | 10.202 nm | 10.085 nm | 2.749 nm |
 
-A Tc from one grain (chain) is a weak estimate, which is why Run details gives the number of grains.
+A T_f from one grain (chain) is a weak estimate, which is why Run details gives the number of grains.
 
 ### Freeze lag and the intended bit
 
-A grain freezes where the laser has cooled it through Tc, a distance behind the laser centre. On the track centre:
+A grain freezes where the laser has cooled it through T_f, a distance behind the laser centre. On the track centre:
 
 ```
-lag = σx · √(2 ln((Tmax − Tmin) / (Tc − Tmin)))         0 if Tc is not between Tmin and Tmax (with a note)
+lag = σx · √(2 ln((Tmax − Tmin) / (T_f − Tmin)))        0 if T_f is not between Tmin and Tmax (with a note)
 bit of grain g      b = floor((x_g + lag) / BL)       on its track t = floor((y_g − pad) / TW), clipped
 intended direction  = sign(sequence[t · bits_per_track + b] · u_z),   0 outside 0 ≤ b < bits_per_track
 ```
@@ -564,20 +566,20 @@ bit's field was on.
 *Large run, grain 0*: lag = 12.740 · √(2 ln(400 / 287.86)) = 10.334 nm. Grain 0 at x = 126.203 nm:
 b = floor(136.537 / 6) = 22 (bit 23). sequence[22] = −1 and u_z = −1, so intended +z. At its decision the head was on
 the plateau of bit 22 with B = −2 T, so Bz = +2 T inside the box: full field. Final m_z = +0.753: ✓. Its distance
-behind the laser at the decision, 9.40 nm, is close to the lag; over all melted grains the median is 8.37 nm, since
+behind the laser at the decision, 9.40 nm, is close to the lag; over all erased grains the median is 8.37 nm, since
 grains off the track centre freeze nearer the laser.
 
 ### The score
 
 ```
 correct  = category not unheated, empty or undecided;  intended ≠ 0;  sign(final m_z) = intended
-score    = correct / melted grains with intended ≠ 0          "melted grains correct"
-left out = melted grains with intended = 0 (outside every bit cell), counted beside the score
+score    = correct / erased grains with intended ≠ 0          "erased grains written as intended"
+left out = erased grains with intended = 0 (outside every bit cell), counted beside the score
 ```
 
 | | Large run | Scale, window | Scale, full | chain |
 |---|---|---|---|---|
-| melted | 156 | 153 | 153 | 5 |
+| erased | 156 | 153 | 153 | 5 |
 | left out (outside the bits) | 14 | 10 | 9 | 2 |
 | score | 116 / 142 (81.7 %) | 119 / 143 (83.2 %) | 120 / 144 (83.3 %) | 2 / 3 |
 | score with no lag | 85 / 151 | 87 / 153 | 87 / 153 | 1 / 4 |
@@ -589,7 +591,7 @@ from the same relaxed state and differ only by thermal noise; their scores and l
 
 The viewer scores the write again at the lag chosen in the Write analysis section (`scoreGrains`, a port of the
 reducer's assignment): category, decision and final sign do not depend on the lag; only the bit, the intended
-direction and "correct" change. Options: *inferred* (the bundle's lag, or *from --tc*), *none* (0 nm), *custom*,
+direction and "correct" change. Options: *inferred* (the bundle's lag, or *from the given freezing T*), *none* (0 nm), *custom*,
 *from bit centres*: bit b is centred at (b + 0.5)·BL − lag, so given centres x_b the lag is the mean of
 (b + 0.5)·BL − x_b. This is viewer state only; the bundle never changes. Every lag-dependent view follows it (grain
 outcomes, "m_z vs intended", bit cells, bit polarity, the bits lane, the read-back's intended transitions, Save PNG) and
@@ -598,7 +600,7 @@ states the lag and its source.
 The chart evaluates 151 lags from 0 to max(3 BL, 2 × inferred lag). *Large run*: highest 117 / 142 at 9.64 nm; the
 inferred 10.33 nm gives 116 / 142. The denominator moves with the lag because cells move over the film's ends. An
 alternating sequence repeats every 2 BL (12 nm here), so the curve does too: a high score cannot tell lag L from
-L + 2 BL. The inferred lag comes from Tc, not from the curve, so it is not affected; a custom or bit-centre lag can
+L + 2 BL. The inferred lag comes from T_f, not from the curve, so it is not affected; a custom or bit-centre lag can
 land on the wrong peak.
 
 Checked by `Bundles.test_viewer_scores_grains_as_the_reducer` (every grain's bit, intended direction and outcome at
@@ -610,7 +612,7 @@ recomputed in Python) and `ViewerReadouts` (the chart's series).
 Bit polarity measures a bit, not a grain: the mean m_z over the bit cell inside the band hot enough to be written.
 
 ```
-band half-width  h = σy · √(2 ln((Tmax − Tmin) / (Tc − Tmin)))       (whole track width TW if there is no Tc)
+band half-width  h = σy · √(2 ln((Tmax − Tmin) / (T_f − Tmin)))      (whole track width TW if there is no T_f)
 cell (t, b)      x in [b·BL − lag, (b + 1)·BL − lag),   |y − (pad + (t + 0.5) TW)| ≤ h
 parts            grain-map pixels whose centre lies in the cell, counted per grain: on the film only
 cell m_z         Σ pixels_g · m_z,g / Σ pixels_g                     at the current grain frame
@@ -632,17 +634,17 @@ equal a Python recomputation from the bundle at both lags.
 ### Bits lane, "m_z vs intended", space–time, decision positions
 
 - **Bits lane**: one row per track. Each bit at [b·BL − lag, (b+1)·BL − lag) shows the intended arrow and, under it,
-  the share of its melted grains (by grain centre) whose current sign matches. Counts stay grey until one of its grains
+  the share of its erased grains (by grain centre) whose current sign matches. Counts stay grey until one of its grains
   has passed its decision step, since before that a grain matches only because of its starting state. The box marks the
   bit under the head. Hover gives "✓ at t" (current sign) and "✓ at end" (the outcome).
-- **m_z vs intended**: m_z × intended on a green–ochre map; grains with intended 0 or never melted are grey. In a
+- **m_z vs intended**: m_z × intended on a green–ochre map; grains with intended 0 or never erased are grey. In a
   later run it uses the reference write's analysis.
-- **Space–time**: one row per melted grain (all grains with the box ticked), sorted by track then x, time left to
+- **Space–time**: one row per erased grain (all grains with the box ticked), sorted by track then x, time left to
   right; the dashed line is the step when the laser centre passed each grain's x, ticks are decision moments, strips
   along the top are the bit windows. Above 16,384 frames or 64M cells it is resampled: each image pixel holds the
   extreme of its frames and grains furthest from the pixel before it.
 - **Decision positions**: each decided grain in a cell at (distance behind the laser, offset from the track centre),
-  ✓ or ✗, with the Tc isotherm x = σx √(2 ln((Tmax − Tmin)/(Tc − Tmin)) − y²/σy²). Grains decide a little inside it on
+  ✓ or ✗, with the T_f isotherm x = σx √(2 ln((Tmax − Tmin)/(T_f − Tmin)) − y²/σy²). Grains decide a little inside it on
   average, which is why the median measured distance (8.37 nm in the large run) is below the lag.
 
 ## 8. Read-back runs (recorded)
@@ -726,13 +728,13 @@ the states after tracks 2, 1 and 3, and no other snapshot.
 | | life story: T, \|m\|, m_z, B_z | recorded / reconstructed | around the hottest frame (−3σx/v to +6σx/v) or the whole run, ≤ 300 points | chart | ViewerReadouts |
 | Inspector (run) | grains correct now / at end | interpreted | now: current sign; at end: outcome | exact | ViewerFidelity |
 | | bits correct now / at end | interpreted | bit polarity over cells with pixels and intended ≠ 0 | exact | ViewerFidelity |
-| | freeze lag, freezing T | interpreted | lag in use; Tc and its source | 0.01 nm, 1 K | ViewerFidelity |
+| | freeze lag, freezing T | interpreted | lag in use; T_f and its source | 0.01 nm, 1 K | ViewerFidelity |
 | | head field, speed, bits written, bit length, laser T | reconstructed | head parameters | as printed | bundle tests |
 | Clock | t / end; laser x; bit; B_z head | reconstructed | frame time; head position, bit and field · u_z | ps or ns, 0.1 nm, 0.01 T | ViewerReadouts |
 | Time bar | M_z, M_l, bit windows | recorded / reconstructed | the output table's `M_norm_z × M_norm_l` and `M_norm_l` placed by `Real_time`; bit windows from the head model | chart | ViewerReadouts |
 | Space–time | grain, t, m_z | recorded | grain series (or its overview) | chart | ViewerReadouts |
 | Read-back lanes | B_x, B_y, B_z, waveform | recorded | dipole cells (section 8) | 0.1 mT | ViewerReadouts |
-| Write analysis | score, Tc, lag, head field; outcome table; charts | interpreted | section 7 | exact counts | ViewerFidelity, ViewerReadouts |
+| Write analysis | score, T_f, lag, head field; outcome table; charts | interpreted | section 7 | exact counts | ViewerFidelity, ViewerReadouts |
 | Run details | source, versions, bits, checks, notes, input | recorded | the manifest; a warning when the bundle's hamrvis is older than the current analysis model (0.9.1) | as stored | `test_viewer_reads_version_1_manifests` |
 | Film, section, stray map | every pixel | as its value | the colour map applied to the bundle's value at that film position | one colour step, one screen pixel | ViewerPixels |
 
@@ -774,7 +776,7 @@ scale bundles (relax, write and read each) passed every one of their 48 `hamrvis
 | head parameters | input values in VAMPIRE's units, relative 1e-12 |
 
 Printed numbers in the viewer tests: the reference value rounded to the digits shown (half a unit of the last digit).
-Derived quantities (head, Tc, lag, outcomes, bit polarity): recomputed from their definitions; the head also against
+Derived quantities (head, T_f, lag, outcomes, bit polarity): recomputed from their definitions; the head also against
 VAMPIRE's `B_applied` and logged positions.
 
 ### Known limits

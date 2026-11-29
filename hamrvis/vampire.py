@@ -716,6 +716,6 @@ class Hamr:
                                     bad=int(bad.sum()))
         return res
 
-    def freeze_lag(self, Tc):
-        """Distance (nm) behind the laser centre where the track centre line cools through Tc."""
-        return self.sigma_x * math.sqrt(2 * math.log((self.Tmax - self.Tmin) / (Tc - self.Tmin)))
+    def freeze_lag(self, T_f):
+        """Distance (nm) behind the laser centre where the track centre line cools through the freezing temperature T_f."""
+        return self.sigma_x * math.sqrt(2 * math.log((self.Tmax - self.Tmin) / (T_f - self.Tmin)))

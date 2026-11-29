@@ -110,10 +110,10 @@ function scoreGrains(e, lag) {
     return { ...a, bit: b, intended, correct: scored && intended !== 0 && Math.sign(a.final) === intended };
   });
 }
-// grains the write analysis counts: melted ones (not "unheated", nor "empty": no magnetic atoms)
-const isMelted = a => a.category !== "unheated" && a.category !== "empty";
-// melted grains matching their intended bit (ok of n) and melted grains outside every bit cell (left out)
-const scoreOf = an => { const m = an.filter(isMelted), w = m.filter(a => a.intended);
+// grains the write analysis counts: the ones the laser erased (category not "unheated", nor "empty": no magnetic atoms)
+const isErased = a => a.category !== "unheated" && a.category !== "empty";
+// erased grains matching their intended bit (ok of n) and erased grains outside every bit cell (left out)
+const scoreOf = an => { const m = an.filter(isErased), w = m.filter(a => a.intended);
   return { ok: w.filter(a => a.correct).length, n: w.length, out: m.length - w.length }; };
 
 // ------------------------------------------------------------------------------------------------ colour maps
@@ -270,9 +270,9 @@ function minGrainM(d, g) {
   }
   return _minGrain[d.st][g];
 }
-// written as intended at frame f: melted at some point in the run, and pointing along its bit's field now
+// written as intended at frame f: erased at some point in the run, and pointing along its bit's field now
 const okAt = (d, f, a, g) => a.intended !== 0 && Math.sign(gmz(d, f, g)) === a.intended;
-const melted = a => isMelted(a) && a.intended !== 0;
+const erasedInBit = a => isErased(a) && a.intended !== 0;
 const refD = d => d.e.ref ? D[d.e.ref] : null;                    // the write before this run, if any
 // a read-back has no grain series of its own: it shows the write it read, at the state it loaded (state: matched when
 // reducing), else at the write's end; the grain frame nearest to that moment
@@ -285,19 +285,23 @@ function writtenFrame(d) {
 const shownWrite = d => !d.g && refD(d) && refD(d).g ? refD(d) : null;
 const stateText = e => e.state ? `${e.state.track != null ? `after track ${e.state.track + 1}, ` : ""}${fmt(e.state.time * 1e9, 2)} ns` : "";
 const wantOf = (d, g) => {                                        // intended z direction of grain g (write analysis);
-  const an = d.an || (refD(d) && refD(d).an);                     // 0 for grains the laser never melts
-  return an && an[g] && isMelted(an[g]) ? an[g].intended : 0;
+  const an = d.an || (refD(d) && refD(d).an);                     // 0 for grains the laser never erases
+  return an && an[g] && isErased(an[g]) ? an[g].intended : 0;
 };
+// freezing temperature of a write run (entry): {T (K), given on the command line, n grains it was inferred from};
+// older bundles store it as Tc, Tc_kind, Tc_source and Tc_n (hamrvis 1.1.0 and earlier)
+const freezingOf = e => e.freezing ? { T: e.freezing.T, given: e.freezing.kind === "given", n: e.freezing.n }
+  : { T: e.Tc, given: e.Tc_kind === "given" || e.Tc_source === "given on the command line", n: e.Tc_n };
 // the lag in use for a write run W (entry) and where it comes from
 function lagOf(W) {
-  const L = S.lag, given = W.Tc_kind === "given" || W.Tc_source === "given on the command line";
+  const L = S.lag, given = freezingOf(W).given;
   if (L.mode === "none") return { lag: 0, src: "none" };
   if (L.mode === "custom") return { lag: L.custom, src: "custom" };
   if (L.mode === "centres") {   // bit b's cell is centred at (b + 0.5) BL - lag: the mean over the centres given
     const c = L.centres.split(/[\s,;]+/).filter(Boolean).map(Number).filter(isFinite);
     if (c.length) return { lag: c.reduce((s, x, b) => s + (b + .5) * W.hamr.BL - x, 0) / c.length, src: `from ${c.length} bit centre${c.length > 1 ? "s" : ""}` };
   }
-  return { lag: W.freeze_lag_nm || 0, src: given ? "from --tc" : "inferred" };
+  return { lag: W.freeze_lag_nm || 0, src: given ? "from the given freezing T" : "inferred" };
 }
 const lagText = W => { const l = lagOf(W); return `lag ${fmt(l.lag, 2)} nm (${l.src})`; };
 const writeOf = d => d.e.hamr ? d.e : d.e.ref ? S.M.byId[d.e.ref] : null;
@@ -566,15 +570,15 @@ function drawFilm(ctx, w, h) {
   }
   setNote("map", [note, `section y ${fmt(S.ysec)} nm`, scrollNote(V)]);
 }
-// bit cells: each bit's region (shifted upstream by the freeze lag) on every track; the band hotter than Tc
+// bit cells: each bit's region (shifted upstream by the freeze lag) on every track; the band hotter than the freezing T
 function cellGeom(d = cur()) {
   const W = d.e.hamr ? d.e : d.e.ref && S.M.byId[d.e.ref]; if (!W || !W.hamr) return null;
-  const p = W.hamr, lag = lagOf(W).lag, Tc = W.Tc;
-  const half = Tc > p.Tmin && Tc < p.Tmax ? p.sigma_y * Math.sqrt(2 * Math.log((p.Tmax - p.Tmin) / (Tc - p.Tmin))) : 0;
-  return { p, lag, Tc, half };
+  const p = W.hamr, lag = lagOf(W).lag, Tf = freezingOf(W).T;
+  const half = Tf > p.Tmin && Tf < p.Tmax ? p.sigma_y * Math.sqrt(2 * Math.log((p.Tmax - p.Tmin) / (Tf - p.Tmin))) : 0;
+  return { p, lag, Tf, half };
 }
 // atom-weighted grain shares of every bit cell, inside the writable band (|y - track centre| <= half, or the
-// whole track without a Tc): [{t, b, want, parts: [[grain, weight], ...]}], from the grain map when there is one
+// whole track without a freezing T): [{t, b, want, parts: [[grain, weight], ...]}], from the grain map when there is one
 const _cells = {};
 function cellParts(d) {
   if (_cells[d.st]) return _cells[d.st];
@@ -597,7 +601,7 @@ const cellMz = (d, c, f) => { let s = 0, n = 0; for (const [g, w] of c.parts) { 
 const bitOk = (d, c, f) => c.want !== 0 && c.parts.length > 0 && Math.sign(cellMz(d, c, f)) === c.want;
 function drawCells(ctx, sx, sy, h) {
   const C = cellGeom(); if (!C) return "";
-  const { p, lag, Tc, half } = C;
+  const { p, lag, Tf, half } = C;
   ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "center";
   for (let t = 0; t < p.n_tracks; t++) {
     const y0 = p.pad + t * p.TW, y1 = y0 + p.TW, yc = y0 + p.TW / 2;
@@ -624,14 +628,14 @@ function drawCells(ctx, sx, sy, h) {
       }
     }
   }
-  return `bit cells shifted ${fmt(lag)} nm upstream (${lagOf(writeOf(cur())).src}); solid: ${fmt(Tc, 0)} K band, ±${fmt(half)} nm` +
+  return `bit cells shifted ${fmt(lag)} nm upstream (${lagOf(writeOf(cur())).src}); solid: ${fmt(Tf, 0)} K band, ±${fmt(half)} nm` +
     (S.pol ? "; outline: sign of the cell's mean m_z inside the band (grey: |m_z| < 0.05)" : "");
 }
 // laser isotherms drawn on the film and keyed in the legend: freezing T solid, then dashed, dash-dot, dotted with falling T
 function isotherms(d) {
-  const p = d.model.p, Tc = d.e.Tc, dashes = [[10, 4], [6, 3, 1.5, 3], [1.5, 3]];
-  const others = [600, 500, 400].filter(T => T > p.Tmin && T < p.Tmax && Math.abs(T - Tc) > 15);
-  return [...(Tc > p.Tmin && Tc < p.Tmax ? [{ T: Tc, w: 2.4, dash: [] }] : []), ...others.map((T, i) => ({ T, w: 1.4, dash: dashes[i] }))];
+  const p = d.model.p, Tf = freezingOf(d.e).T, dashes = [[10, 4], [6, 3, 1.5, 3], [1.5, 3]];
+  const others = [600, 500, 400].filter(T => T > p.Tmin && T < p.Tmax && Math.abs(T - Tf) > 15);
+  return [...(Tf > p.Tmin && Tf < p.Tmax ? [{ T: Tf, w: 2.4, dash: [] }] : []), ...others.map((T, i) => ({ T, w: 1.4, dash: dashes[i] }))];
 }
 // a line over the grain imagery: a wider stroke in the lane colour underneath keeps it readable on red and blue
 function haloStroke(ctx, colour, w) {
@@ -752,8 +756,8 @@ function filmTip(x, y) {
   }
   return kv(rows);
 }
-const CAT = { "full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not melted", "undecided": "undecided", "empty": "no magnetic atoms" };
-const outcome = a => !isMelted(a) || a.category === "undecided" || !a.intended ? CAT[a.category]
+const CAT = { "full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not erased", "undecided": "undecided", "empty": "no magnetic atoms" };
+const outcome = a => !isErased(a) || a.category === "undecided" || !a.intended ? CAT[a.category]
   : `${a.correct ? "✓" : "✗"} ${CAT[a.category]}`;
 
 // ---- cross-section lane (x–z through the section line, from the per-layer volume)
@@ -808,10 +812,10 @@ function bitsLane() {
     return Math.max(0, Math.min(p.n_tracks - shown(p), t - 1));
   };
   const rowTrack = (d, p, py) => firstTrack(d, p) + Math.min(shown(p) - 1, Math.max(0, shown(p) - 1 - Math.floor(py / row(p))));
-  const bitIndex = d => {                                               // melted grains of each bit
+  const bitIndex = d => {                                               // erased grains of each bit
     if (d.bitIdx) return d.bitIdx;
     d.bitIdx = new Map();
-    d.an.forEach((a, g) => { if (melted(a)) { const k = a.track * d.model.p.bits_per_track + a.bit; if (!d.bitIdx.has(k)) d.bitIdx.set(k, []); d.bitIdx.get(k).push(g); } });
+    d.an.forEach((a, g) => { if (erasedInBit(a)) { const k = a.track * d.model.p.bits_per_track + a.bit; if (!d.bitIdx.has(k)) d.bitIdx.set(k, []); d.bitIdx.get(k).push(g); } });
     return d.bitIdx;
   };
   const bitGrains = (d, t, b) => bitIndex(d).get(t * d.model.p.bits_per_track + b) || [];
@@ -850,7 +854,7 @@ function bitsLane() {
           ctx.fillStyle = css(bt && bt[0] === t ? "--ink" : "--muted"); ctx.fillText(bt && bt[0] === t ? `${label} · writing` : label, 4, y0 - 6); ctx.restore();
         }
       }
-      setNote("bits", [p.n_tracks > MAX_ROWS ? `tracks ${t0 + 1}–${t0 + shown(p)} of ${p.n_tracks}` : "", p.n_tracks > 1 ? `${p.n_tracks} tracks, as on the film; box: bit under the head` : "", `✓ / melted grains at ${timeText(d, d.time[S.f])}`, lagText(d.e), "grey: not yet written"]);
+      setNote("bits", [p.n_tracks > MAX_ROWS ? `tracks ${t0 + 1}–${t0 + shown(p)} of ${p.n_tracks}` : "", p.n_tracks > 1 ? `${p.n_tracks} tracks, as on the film; box: bit under the head` : "", `✓ / erased grains at ${timeText(d, d.time[S.f])}`, lagText(d.e), "grey: not yet written"]);
     },
     hover(x, py) {
       const d = cur(), p = d.model.p, lag = lagOf(d.e).lag, t = rowTrack(d, p, py), b = Math.floor((x + lag) / p.BL);
@@ -1252,7 +1256,7 @@ function stResampled(d, rows, pw, ph) {
 function stRows(d) {
   const an = d.an, e = d.e;
   let g = [...Array(d.nG).keys()];
-  if (an && !S.stAll) g = g.filter(i => isMelted(an[i]));
+  if (an && !S.stAll) g = g.filter(i => isErased(an[i]));
   const tr = i => an ? an[i].track : 0;
   return g.sort((a, b) => tr(a) - tr(b) || e.grains.x[a] - e.grains.x[b]);
 }
@@ -1307,7 +1311,7 @@ function drawSt() {
     for (let t = 0; t <= tEnd + 1e-15; t += dtick) ctx.fillText(timeText(d, t), Math.min(w - 20, tx(Math.round(t / d.e.dt))), h - 5);
     REC.st = { rows: [...rows], pass: d.model ? rows.map(g => d.model.passStep(d.e.grains.x[g], d.an ? d.an[g].track : 0)) : null,
                dec: d.an ? rows.map(g => d.an[g].decision_step ?? null) : null };
-    $("st-meta").innerHTML = `<span>${rows.length} grains${S.stAll ? "" : " (melted)"}, sorted by x (nm)</span><span>dashed: laser centre passes</span><span>tick: decision</span>`;
+    $("st-meta").innerHTML = `<span>${rows.length} grains${S.stAll ? "" : " (erased)"}, sorted by x (nm)</span><span>dashed: laser centre passes</span><span>tick: decision</span>`;
     _st.bg = bg; _st.bkey = bkey;
   }
   ctx.clearRect(0, 0, w, h);
@@ -1329,7 +1333,7 @@ function drawInspector() {
   if (g < 0) { el.innerHTML = `<h2>${stageTitle(S.stage)}</h2>` + kv(stageFacts(S.stage)) + fieldSummary(d) + (d.model ? legendHtml() : ""); return; }
   const a = d.an && d.an[g];
   let chip = "";
-  if (a) chip = !isMelted(a) ? `<span class="chip none">${CAT[a.category]}</span>` : a.category === "undecided" ? `<span class="chip none">undecided</span>`
+  if (a) chip = !isErased(a) ? `<span class="chip none">${CAT[a.category]}</span>` : a.category === "undecided" ? `<span class="chip none">undecided</span>`
     : !a.intended ? `<span class="chip none">outside bits</span>` : a.correct ? `<span class="chip ok">✓ intended</span>` : `<span class="chip bad">✗ wrong</span>`;
   const rows = [["x, y", `${fmt(e.grains.x[g])}, ${fmt(e.grains.y[g])} nm`],
     ["magnetic atoms", (e.grains.magnetic_atoms || e.grains.atoms)[g].toLocaleString()]];
@@ -1349,7 +1353,7 @@ function drawInspector() {
   const cb = $("story-all"); if (cb) cb.onchange = () => { S.storyAll = cb.checked; redraw(); };
 }
 const stageTitle = st => S.M.byId[st].title;
-const tcKind = e => e.Tc_kind === "given" || e.Tc_source === "given on the command line" ? "given with --tc" : "inferred";
+const freezingKind = e => freezingOf(e).given ? "given on the command line" : "inferred";
 // bits VAMPIRE reports ("Bits to be written") and the ones its loop wrote, with where the written count comes from
 function bitsText(p, short) {
   const rep = p.bits_per_track * p.n_tracks, w = (p.written ?? p.bits_per_track) * p.n_tracks;
@@ -1361,14 +1365,14 @@ function bitsText(p, short) {
 function stageFacts(st) {
   const d = D[st], e = d.e;
   if (e.hamr && e.analysis) {
-    const an = d.an, heated = an.filter(melted), ok = heated.filter(a => a.correct).length;
-    let now = 0; an.forEach((a, g) => { if (melted(a) && okAt(d, S.f, a, g)) now++; });
-    return [[mk("grains correct now", "i"), `${now} / ${heated.length} (${fmt(100 * now / heated.length, 0)} %)`],
-      [mk("grains correct at end", "i"), `${ok} / ${heated.length} (${fmt(100 * ok / heated.length, 0)} %)`],
+    const an = d.an, erased = an.filter(erasedInBit), ok = erased.filter(a => a.correct).length;
+    let now = 0; an.forEach((a, g) => { if (erasedInBit(a) && okAt(d, S.f, a, g)) now++; });
+    return [[mk("grains correct now", "i"), `${now} / ${erased.length} (${fmt(100 * now / erased.length, 0)} %)`],
+      [mk("grains correct at end", "i"), `${ok} / ${erased.length} (${fmt(100 * ok / erased.length, 0)} %)`],
       ...(() => { const cs = cellParts(d).filter(c => c.want && c.parts.length); if (!cs.length) return [];
         const n = f => cs.filter(c => bitOk(d, c, f)).length;
         return [[mk("bits correct now", "i"), `${n(S.f)} / ${cs.length}`], [mk("bits correct at end", "i"), `${n(d.nF - 1)} / ${cs.length}`]]; })(),
-      [mk("freeze lag", "i"), `${fmt(lagOf(e).lag, 2)} nm`], [mk("freezing T", "i"), `${fmt(e.Tc, 0)} K`],
+      [mk("freeze lag", "i"), `${fmt(lagOf(e).lag, 2)} nm`], [mk("freezing T", "i"), `${fmt(freezingOf(e).T, 0)} K`],
       ["head field", `${fmt(e.hamr.Hpeak, 2)} T`], ["head speed", `${fmt(e.hamr.v, 0)} m/s`],
       ["bits written", bitsText(e.hamr, true)], ["bit length", `${fmt(e.hamr.BL)} nm`], ["laser T", `${fmt(e.hamr.Tmin, 0)}–${fmt(e.hamr.Tmax, 0)} K`]];
   }
@@ -1396,7 +1400,7 @@ function fieldSummary(d) {
 }
 function legendHtml() {
   const d = cur(), iso = isotherms(d).sort((a, b) => b.T - a.T).map(({ T, w, dash }) =>
-    `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${fmt(T, 0)} K${T === d.e.Tc ? " (freezing T)" : ""}</span>`).join("");
+    `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${fmt(T, 0)} K${T === freezingOf(d.e).T ? " (freezing T)" : ""}</span>`).join("");
   return `<div class="legend-mini"><b>laser isotherms</b>${iso}<span><i class="box"></i>head-field box: red ↑, blue ↓, dashed 0 T</span></div>`;
 }
 
@@ -1430,7 +1434,7 @@ function drawStory(d, g, a) {
   const sampled = d.ov ? grainSamples(d, g, f0, f1, pst) : null;
   const vmz = sampled ? f => sampled.mz.get(f) : f => gmz(d, f, g), vml = sampled ? f => sampled.ml.get(f) : f => gml(d, f, g);
   const panels = [];
-  if (m) panels.push({ key: "T", name: "T (K)", lo: m.p.Tmin, hi: m.p.Tmax, v: f => m.T(gx, gy, d.steps[f]), col: css("--ink"), ref: d.e.Tc });
+  if (m) panels.push({ key: "T", name: "T (K)", lo: m.p.Tmin, hi: m.p.Tmax, v: f => m.T(gx, gy, d.steps[f]), col: css("--ink"), ref: freezingOf(d.e).T });
   panels.push({ key: "m", name: "|m|", lo: 0, hi: 1, v: vml, col: css("--muted"), series: true });
   panels.push({ key: "mz", name: "m<tspan baseline-shift='sub' font-size='9'>z</tspan>", lo: -1, hi: 1, v: vmz, col: css("--up"), ref: 0, series: true });
   if (m) panels.push({ key: "Bz", name: "B<tspan baseline-shift='sub' font-size='9'>z</tspan> (T)", lo: -m.p.Hpeak, hi: m.p.Hpeak, v: f => { const hd = m.head(d.steps[f]); return m.inBox(gx, gy, hd) ? m.field(d.steps[f]) * m.p.field_uz : 0; }, col: css("--down"), ref: 0 });
@@ -1464,21 +1468,21 @@ function drawAnalysis() {
   sec.hidden = false;
   const an = d.an, sc = scoreOf(an), L = lagOf(e), p = e.hamr;
   const cats = {}; an.forEach(a => { const k = a.category; cats[k] = cats[k] || { n: 0, ok: 0 }; cats[k].n++; if (a.correct) cats[k].ok++; });
-  const th = e.analysis.thresholds, given = tcKind(e) !== "inferred";
+  const th = e.analysis.thresholds, F = freezingOf(e), given = F.given;
   const opt = (m, label, extra = "") => `<label><input type="radio" name="lag" value="${m}" ${S.lag.mode === m ? "checked" : ""}> ${label}</label>${extra}`;
   const sub = x => `<sub>${x}</sub>`;
   sec.innerHTML = `<h2>Write analysis</h2>
     ${older(S.M.hamrvis_version) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "older than 0.9"}, before the current analysis model (${ANALYSIS_MODEL}):
       its grain outcomes and freezing temperature may differ from what this version computes. Reduce the run again for current numbers.</p>` : ""}
     <div class="stats">
-      <div class="stat"><b>${sc.ok} / ${sc.n} (${fmt(100 * sc.ok / sc.n, 0)} %)</b><span>${mk("melted grains correct", "i")}${sc.out ? ` · ${sc.out} outside the bits not counted` : ""}</span></div>
-      <div class="stat"><b>${fmt(e.Tc, 0)} K</b><span>${mk(given ? "freezing T (--tc)" : "freezing T", "i")}</span></div>
+      <div class="stat"><b>${sc.ok} / ${sc.n} (${fmt(100 * sc.ok / sc.n, 0)} %)</b><span>${mk("erased grains written as intended", "i")}${sc.out ? ` · ${sc.out} outside the bits not counted` : ""}</span></div>
+      <div class="stat"><b>${fmt(F.T, 0)} K</b><span>${mk(given ? "freezing T (given)" : "freezing T", "i")}</span></div>
       <div class="stat"><b>${fmt(e.freeze_lag_nm, 2)} nm</b><span>${mk("freeze lag", "i")}</span></div>
       <div class="stat"><b>${fmt(p.Hpeak, 2)} T</b><span>${mk("head field", "c")}</span></div>
     </div>
     <div class="lagctl" role="radiogroup" aria-label="Freeze lag">
       <b>Freeze lag</b>
-      ${opt("inferred", `${given ? "from --tc" : "inferred"} (${fmt(e.freeze_lag_nm, 2)} nm)`)}
+      ${opt("inferred", `${given ? "from the given freezing T" : "inferred"} (${fmt(e.freeze_lag_nm, 2)} nm)`)}
       ${opt("none", "none (0 nm)")}
       ${opt("custom", "custom", ` <input type="number" id="lag-custom" step="0.1" value="${S.lag.custom}" aria-label="custom lag (nm)"> nm`)}
       ${opt("centres", "from bit centres", ` <input type="text" id="lag-centres" value="${S.lag.centres}" placeholder="x of bit 1, 2, … (nm)" aria-label="bit centre positions (nm)">`)}
@@ -1486,9 +1490,9 @@ function drawAnalysis() {
     </div>
     <div class="figs">
       <div class="fig wide"><h3>Decision positions</h3><svg id="scatter" role="img" aria-label="Decision positions"></svg>
-        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="line"></i>${fmt(e.Tc, 0)} K isotherm</span></div></div>
-      <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Melted grains matching their intended bit against the freeze lag"></svg>
-        <div class="figkey"><span><i class="line solid"></i>lag in use</span><span><i class="line"></i>${given ? "from --tc" : "inferred"}</span></div></div>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="line"></i>${fmt(F.T, 0)} K isotherm (freezing T)</span></div></div>
+      <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Erased grains matching their intended bit against the freeze lag"></svg>
+        <div class="figkey"><span><i class="line solid"></i>lag in use</span><span><i class="line"></i>${given ? "from the given freezing T" : "inferred"}</span></div></div>
       <div class="fig"><h3>Outcome by head field at decision</h3><div class="tablewrap"><table>
         <thead><tr><th>Head field</th><th class="num">Grains</th><th class="num">✓</th></tr></thead><tbody>
         ${Object.entries(cats).map(([k, v]) => `<tr><td>${CAT[k]}</td><td class="num">${v.n}</td><td class="num">${k === "unheated" || k === "undecided" || k === "empty" ? "–" : v.ok}</td></tr>`).join("")}
@@ -1497,10 +1501,10 @@ function drawAnalysis() {
     <details class="how"><summary>How these are worked out</summary><ul>
       <li><b>Bit cells</b>: bit b of a track covers b·BL − lag ≤ x &lt; (b + 1)·BL − lag.</li>
       <li><b>Freeze lag</b>: the distance behind the laser centre at which the track centre cools to the freezing temperature,
-        <div class="formula">lag = σ${sub("x")} √( 2 ln[ (T${sub("max")} − T${sub("min")}) / (T${sub("c")} − T${sub("min")}) ] )</div></li>
-      <li><b>Freezing T</b>: ${given ? "given with <code>--tc</code> when the run was reduced."
-        : `the median laser temperature at the grain centre when the melted grains are decided${e.Tc_n != null ? ` (${e.Tc_n} grains)` : ""}; an effective value for this head speed, not the Curie temperature.`}</li>
-      <li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Melted</b>: |m| &lt; ${th.heated} and lost direction.
+        <div class="formula">lag = σ${sub("x")} √( 2 ln[ (T${sub("max")} − T${sub("min")}) / (T${sub("f")} − T${sub("min")}) ] )</div></li>
+      <li><b>Freezing T</b> (T${sub("f")}): ${given ? "given on the command line when the run was reduced."
+        : `the median laser temperature at the grain centre when the erased grains are decided${F.n != null ? ` (${F.n} grains)` : ""}`}; the temperature at which a grain's direction is set under this head (speed, laser profile), not the Curie temperature T${sub("C")} of the material.</li>
+      <li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Erased</b>: |m| fell below ${th.heated} and the grain lost its direction, so the laser erased its previous state.
         <b>Undecided</b>: |final m${sub("z")}| &lt; ${th.settled}. <b>Reversal</b>: |B| &lt; ${th.full_field} B${sub("peak")}.</li>
       <li><b>Head field</b> is the field at the head at the decision moment, so a grain decided outside the field box counts by it too.</li>
     </ul></details>
@@ -1511,7 +1515,7 @@ function drawAnalysis() {
   drawLagScan(d, L.lag);
   drawScatter(d, an);
 }
-// share of melted grains matching their bit at each lag from 0 to 3 bits (or twice the inferred lag)
+// share of erased grains matching their bit at each lag from 0 to 3 bits (or twice the inferred lag)
 function drawLagScan(d, now) {
   const svg = $("lagscan"), w = svg.clientWidth || 480, h = 280, NS = "http://www.w3.org/2000/svg", e = d.e, inf = e.freeze_lag_nm || 0;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
@@ -1539,7 +1543,7 @@ function drawScatter(d, an) {
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
   const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
   const pts = an.filter(a => a.lag_dec != null && a.intended);
-  const k = e.Tc > p.Tmin && e.Tc < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (e.Tc - p.Tmin)) : -1;   // no isotherm without a Tc
+  const Tf = freezingOf(e).T, k = Tf > p.Tmin && Tf < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (Tf - p.Tmin)) : -1;   // no isotherm without a freezing T
   const xmax = Math.max(5, ...pts.map(a => a.lag_dec)) * 1.1, ymax = Math.max(5, k > 0 ? p.sigma_y * Math.sqrt(k) : 0, ...pts.map(a => Math.abs(a.dy))) * 1.15;   // fit the points and the isotherm
   const L = 44, R = 12, T = 10, B = 32, sx = v => L + v / xmax * (w - L - R), sy = v => T + (1 - (v + ymax) / (2 * ymax)) * (h - T - B);
   for (let v = 0; v <= xmax; v += xmax > 30 ? 10 : 5) { el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") }); el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, v); }
@@ -1581,7 +1585,7 @@ function drawDetails() {
   }
   if (e.state) run.push(["film read", `${S.M.byId[e.ref].title} ${stateText(e)}: its snapshot ${e.state.snapshot} has this run's starting magnetisation`]);
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
-  if (e.analysis) run.push(["freezing T", `${fmt(e.Tc, 0)} K (${tcKind(e)}${e.Tc_n != null ? `, from ${e.Tc_n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
+  if (e.analysis) run.push(["freezing T", `${fmt(freezingOf(e).T, 0)} K (${freezingKind(e)}${!freezingOf(e).given && freezingOf(e).n != null ? `, from ${freezingOf(e).n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
   for (const n of e.notes || []) run.push(["note", n]);
   if (e.grain_time_note) run.push(["note", e.grain_time_note]);
 

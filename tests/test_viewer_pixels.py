@@ -8,6 +8,7 @@ Tolerances: one screen pixel of placement (the browser's rounding where a data p
 one colour map entry (1/127.5 in m_z, rounding of values on an entry edge). Left out: the section line, the head
 (isotherms, field box and its label) while the laser is on, the snapshot time label, the reader band. Skipped without
 node and Playwright."""
+import base64
 import gzip
 import json
 import math
@@ -20,8 +21,8 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run as tests.<module>
-from test_viewer_readouts import Run, melted
-from test_viewer_smoke import HERE, ROOT, SCEN, have_playwright, reduce, serve
+from test_viewer_readouts import Run, erased
+from test_viewer_smoke import HERE, ROOT, SCEN, freezing_T, have_playwright, reduce, serve
 
 OFFSETS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))     # screen pixels around the sampled one
 VOID, MID = -1, -2                                       # expected colour: no data, or the neutral colour
@@ -65,7 +66,7 @@ class Expect:
         self.want = None
         if W is not None and W.e.get("analysis") and W.e.get("hamr"):
             sc = W.scores(W.e.get("freeze_lag_nm") or 0)
-            self.want = np.array([s[1] if melted(a) else 0 for a, s in zip(W.e["analysis"]["grains"], sc)])
+            self.want = np.array([s[1] if erased(a) else 0 for a, s in zip(W.e["analysis"]["grains"], sc)])
 
     def grains(self, x, y):
         """Grain index at film positions (-1: none): the grain map, else the last Voronoi outline drawn over the point."""
@@ -81,11 +82,14 @@ class Expect:
             if not o:
                 continue
             o = np.array(o)
-            inside = np.zeros(x.shape, bool)
+            # only points inside the outline's bounding box can be inside it
+            box = np.nonzero((x >= o[:, 0].min()) & (x <= o[:, 0].max()) & (y >= o[:, 1].min()) & (y <= o[:, 1].max()))
+            px, py = x[box], y[box]
+            inside = np.zeros(px.shape, bool)
             for (xa, ya), (xb, yb) in zip(o, np.roll(o, -1, axis=0)):
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    inside ^= ((ya > y) != (yb > y)) & (x < xa + (y - ya) * (xb - xa) / (yb - ya))
-            g[inside] = k
+                    inside ^= ((ya > py) != (yb > py)) & (px < xa + (py - ya) * (xb - xa) / (yb - ya))
+            g[tuple(i[inside] for i in box)] = k
         return g
 
     def snapshot(self, f, kind):
@@ -173,8 +177,8 @@ class Expect:
 
 def isotherm_reach(e):
     """Largest distance from the laser centre (in sigma) of the isotherms the viewer draws."""
-    p, Tc = e["hamr"], e.get("Tc")
-    Ts = ([Tc] if Tc and p["Tmin"] < Tc < p["Tmax"] else []) + [T for T in (600, 500, 400) if p["Tmin"] < T < p["Tmax"] and not (Tc and abs(T - Tc) <= 15)]
+    p, T_f = e["hamr"], freezing_T(e)
+    Ts = ([T_f] if T_f and p["Tmin"] < T_f < p["Tmax"] else []) + [T for T in (600, 500, 400) if p["Tmin"] < T < p["Tmax"] and not (T_f and abs(T - T_f) <= 15)]
     return max((math.sqrt(2 * math.log((p["Tmax"] - p["Tmin"]) / (T - p["Tmin"]))) for T in Ts), default=0)
 
 
@@ -211,7 +215,7 @@ class ViewerPixels(unittest.TestCase):
     def samples(self, cap):
         st, W, H = cap["stride"], cap["W"], cap["H"]
         q, r = np.meshgrid(np.arange(0, W, st), np.arange(0, H, st))
-        px = np.array(cap["px"], int).reshape(-1, 3)
+        px = np.frombuffer(base64.b64decode(cap["px"]), np.uint8).astype(int).reshape(-1, 3)   # RGB bytes, base64
         return q.ravel(), r.ravel(), px
 
     def check_capture(self, R, X, cap):

@@ -70,6 +70,11 @@ from collections import Counter  # noqa: E402
 import numpy as np  # noqa: E402
 
 
+def freezing_T(e):
+    """Freezing temperature of a write run; bundles of hamrvis 1.1.0 and earlier store it as Tc."""
+    return e["freezing"]["T"] if "freezing" in e else e.get("Tc")
+
+
 def serve(bundle):
     """Start `hamrvis view` on a free port; returns (process, url)."""
     with socket.socket() as s:
@@ -114,8 +119,8 @@ class Expected:
 
     def cells(self, lag):
         p, e = self.p, self.e
-        Tc = e["Tc"]
-        half = p["sigma_y"] * math.sqrt(2 * math.log((p["Tmax"] - p["Tmin"]) / (Tc - p["Tmin"]))) if Tc and p["Tmin"] < Tc < p["Tmax"] else 0
+        T_f = freezing_T(e)
+        half = p["sigma_y"] * math.sqrt(2 * math.log((p["Tmax"] - p["Tmin"]) / (T_f - p["Tmin"]))) if T_f and p["Tmin"] < T_f < p["Tmax"] else 0
         hw, out = half or p["TW"] / 2, []
         for t in range(p["n_tracks"]):
             for b in range(p["bits_per_track"]):
@@ -178,6 +183,7 @@ class ViewerFidelity(unittest.TestCase):
                     facts = dict(v["facts"])
                     ok, n = X.grains_ok(lag)
                     self.assertEqual(facts["grains correct at end"], f"{ok} / {n} ({100 * ok / n:.0f} %)")
+                    self.assertEqual(facts["freezing T"], f"{freezing_T(e):.0f} K")   # new bundles and 1.1.0 ones (Tc)
                     bok, bn = X.bits_ok(cells)
                     if bn:
                         self.assertEqual(facts["bits correct at end"], f"{bok} / {bn}")

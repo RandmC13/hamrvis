@@ -76,7 +76,7 @@ choice costs. Keep `hamr:active-window` snapshots as they are: hamrvis reads the
 **A cap over the grains.** Magnetic materials above the lowest magnetic layer (a cap, per grain or continuous) are
 shown apart from the grains (see [Runs it adapts to](#runs-it-adapts-to)). Add `grain:material-magnetisation` after `grain:magnetisation` so that the
 grain views and the write analysis use the grains alone: VAMPIRE's `grain:magnetisation` includes the cap atoms over
-each grain, which keep their order while the grain melts.
+each grain, which keep their direction while the laser erases the grain.
 
 **Chained runs.** Run each stage (relax, write, read, anneal, ...) in its own folder and chain them with checkpoints as
 usual; hamrvis orders them by the time each started. Keep the same output keywords in jobs that continue one run.
@@ -141,10 +141,10 @@ All are optional; the defaults suit most runs.
 | `--layer-factor N` | 2, more for large systems | Layer cell size in atomic sites; 1 stores every atom (one site per layer can be empty in non-cubic lattices, so 1 can leave holes) |
 | `--top-max P` | 4000000 | Pixels per snapshot before the atom-column map is coarsened |
 | `--layer-max C` | 2500000 | Cells per snapshot before the layer grid is coarsened |
-| `--tc K` | inferred from the data | Freezing temperature for the write analysis; sets the freeze lag through the laser profile |
+| `--freezing-temperature K` | inferred from the data | Freezing temperature T_f for the write analysis (the temperature at which a grain's direction is set under this head, not the Curie temperature); sets the freeze lag through the laser profile |
 | `--decision X` | 0.05 | Write analysis: m_z/\|m\| below this in the final direction counts as not yet decided |
-| `--heated X` | 0.1 | \|m\| below this at some point means the grain was melted |
-| `--settled X` | 0.3 | \|final m_z/\|m\|\| below this means still disordered at the end (undecided) |
+| `--heated X` | 0.1 | \|m\| below this at some point (and a lost direction) means the laser erased the grain |
+| `--settled X` | 0.3 | \|final m_z/\|m\|\| below this means no clear direction at the end (undecided) |
 | `--full-field X` | 0.4 | \|B\| / peak field at the decision above this is "full field", below it "field reversal" |
 | `-j`, `--workers N` | CPUs − 1, limited by memory | Parallel snapshot workers |
 | `--mem GB` | free memory, or what is left of the Slurm job's limit | Memory budget for the snapshot workers |
@@ -254,8 +254,8 @@ Controls that do not apply to the run or its data are hidden or greyed out.
 |---|---|---|
 | Film view | Grains · Atom columns · One layer · Cap | Grains: one colour per grain from `grain.txt`. Atom columns: the mean spin of each column of atoms through the film (about 40 atoms). One layer: one atomic layer, cells of 2 × 2 sites by default. Cap (runs with a continuous layer): the mean spin of each column of cap atoms; Grains and Atom columns then hold the grain atoms only. Atom views show the nearest snapshot |
 | Layer | slider, `z <x> nm` | One-layer view only: which atomic layer; with a cap, `· cap` or `· grains` says which part it is |
-| Smooth | off · 2 × 2 · 4 × 4 · 8 × 8 | Atom views coloured by m_z or m_z vs intended. Averages neighbouring pixels on screen (empty pixels stay empty; the data and the tooltip are unchanged). A column averages only ~40 atoms, so a melted region looks speckled rather than white without it |
-| Colour by | m_z · m_z vs intended · Peak T · Lowest \|m\| | m_z: blue (down) to red (up). m_z vs intended: green where it matches the bit written there, ochre where not, grey for grains never melted (writes only). Peak T: the highest laser temperature each point reaches in the run (head model needed). Lowest \|m\|: the lowest magnetisation length each grain or column reaches in the run, which shows where the film melted |
+| Smooth | off · 2 × 2 · 4 × 4 · 8 × 8 | Atom views coloured by m_z or m_z vs intended. Averages neighbouring pixels on screen (empty pixels stay empty; the data and the tooltip are unchanged). A column averages only ~40 atoms, so an erased region looks speckled rather than white without it |
+| Colour by | m_z · m_z vs intended · Peak T · Lowest \|m\| | m_z: blue (down) to red (up). m_z vs intended: green where it matches the bit written there, ochre where not, grey for grains the laser never erased (writes only). Peak T: the highest laser temperature each point reaches in the run (head model needed). Lowest \|m\|: the lowest magnetisation length each grain or column reaches in the run, which shows where the laser erased the film |
 | Sensor z, Reader width | sliders; width 1–40 nm (default 10) | Read-back runs: the height of the stray-field map (it opens at the layer holding the field when only probe cells were computed, else at 55 % of the film height) and the width of the band the read-back waveform averages |
 | Bit cells | checkbox | Writes: every bit's region on every track, shifted upstream by the freeze lag, and the band hotter than the freezing temperature (the part of the track that can be written) |
 | Bit polarity | checkbox (after Bit cells) | Outlines each cell's part inside that band in the colour of its mean m_z (atom-weighted over the grain pieces it holds; grey if \|m_z\| < 0.05) and marks ✓ / ✗ against the bit where the cell is wide enough; field-free `0` bits get no mark |
@@ -272,7 +272,7 @@ is printed under the lane. Hovering any lane draws one crosshair through all of 
 ### Lanes
 
 - **Bits** (writes): the intended bits of every track, one row per track as on the film (more than 8 tracks: 4 at a
-  time), shifted upstream by the freeze lag, each marked ↑, ↓ or 0. Under each bit a bar shows the share of its melted
+  time), shifted upstream by the freeze lag, each marked ↑, ↓ or 0. Under each bit a bar shows the share of its erased
   grains written correctly (green) and wrongly (ochre), with the count; grey until written. A box marks the bit under
   the head. Hover for the bit, track, intended direction, x and when it was written.
 - **Film** ("Written" in a read-back): the film in the chosen view and colour. A read-back has no grain data of its own,
@@ -337,7 +337,7 @@ freeze lag, bit correctness). [how-it-works.md](how-it-works.md) gives the sourc
 With no grain selected it shows the run's facts: for a write, grains and bits correct now and at the end, freeze lag,
 freezing temperature, head field and speed, bits written, bit length and laser temperatures, with a legend for the
 isotherms and the head box; for other runs, program, integrator, temperature, steps and grains. Hover a grain or click
-to keep it: its outcome (✓ intended, ✗ wrong, outside bits, undecided, not melted), position, magnetic atoms, m_z,
+to keep it: its outcome (✓ intended, ✗ wrong, outside bits, undecided, not erased), position, magnetic atoms, m_z,
 |m|, intended bit, final m_z, decision moment and what it felt then (temperature, head field, field at the grain, how
 far behind the laser and off the track centre), peak temperature and lowest |m|. Below, its life story: laser
 temperature, |m|, m_z and field felt against time around its hottest moment (*whole run* shows all of it); the green
@@ -345,16 +345,16 @@ line marks the decision, the other line the current time. Click the chart to go 
 
 ### Space–time
 
-One row per melted grain (*all grains* for every grain), sorted by x, time left to right, coloured by m_z; dashed: the
+One row per erased grain (*all grains* for every grain), sorted by x, time left to right, coloured by m_z; dashed: the
 laser centre passes the grain; tick: its decision. Track and bit boundaries are marked. Hover for the grain, time and
 m_z; click to select the grain and go to that time. With more frames or grains than pixels, each pixel shows the frame
 or grain that differs most from the pixel before it, so a short event stays visible (the time bar does the same).
 
 ### Write analysis
 
-For writes: melted grains matching their intended bit (grains outside the bits are not counted), the freezing
-temperature (inferred, or "--tc"), the freeze lag and the head field. The **freeze lag** control rescores everything
-in the viewer only (the bundle is unchanged): *inferred* (or *from --tc*), *none*, *custom* (a number in nm) or *from
+For writes: erased grains written as intended (grains outside the bits are not counted), the freezing
+temperature (inferred, or given with `--freezing-temperature`), the freeze lag and the head field. The **freeze lag** control rescores everything
+in the viewer only (the bundle is unchanged): *inferred* (or *from the given freezing T*), *none*, *custom* (a number in nm) or *from
 bit centres* (the x of bit 1, 2, ... as measured elsewhere, in nm); *in use* shows the value. Charts: *Decision
 positions* (where each grain froze relative to the laser, ✓ / ✗, with the freezing isotherm; click a point to select
 that grain), *Score against lag* (the score for every lag, the one in use and the inferred one marked), and *Outcome by
@@ -381,7 +381,7 @@ Stacks the axis and all lanes, with a header line (run, stage, time, lag), into 
 ### Colours
 
 Magnetisation: blue (down) to red (up). Fields: green (down) to purple (up), so a field never reads as magnetisation.
-Written as intended: green; wrong: ochre; not melted: grey.
+Written as intended: green; wrong: ochre; not erased: grey.
 
 ## export: one page to share
 
@@ -529,7 +529,7 @@ warnings are printed in the log and the run goes on; notes are stored in the bun
 | note `grain.txt has no time column: frame times assumed from grain:output-rate` | Add `grain:real-time` for exact times |
 | `head model differs from VAMPIRE's record: ...` | hamrvis's head model does not match VAMPIRE's head positions or `B_applied`: report it, with the run's input |
 | note `bits written per track (w of n) taken from VAMPIRE's bit loop, as the log has no whole track` | The log stopped before a track ended; the count follows VAMPIRE's code |
-| note `no freezing temperature between the laser's minimum and maximum` | No settled grain decided under the laser (or `--tc` lies outside it): grains are scored with no freeze lag |
+| note `no freezing temperature between the laser's minimum and maximum` | No settled grain decided under the laser (or `--freezing-temperature` lies outside it): grains are scored with no freeze lag |
 
 ### In the viewer
 

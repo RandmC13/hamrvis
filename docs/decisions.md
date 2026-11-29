@@ -64,8 +64,8 @@ snapshots and a film cut by a geometry file (1.6M atoms).
 - **Randomly ordered media.** With `initial-spin-direction = random`, a Monte Carlo relaxation orders each grain up or
   down at random (47 % up in the large run), and every grain starts the write with the sign it ended the relaxation
   with. A saturated start makes writing easy to see; for random media the "m_z vs intended" colour mode shows agreement
-  with the bit each grain sits in, and greys out grains the laser never melts (large run: only 156 of 416 grains, a
-  band of about 24 nm, melt in a 58 nm track).
+  with the bit each grain sits in, and greys out grains the laser never erases (large run: only 156 of 416 grains, a
+  band of about 24 nm, are erased in a 58 nm track).
 
 ## Generality
 
@@ -98,12 +98,12 @@ snapshots and a film cut by a geometry file (1.6M atoms).
 ## Bit polarity
 
 - A better measure of a write than single grains. A bit's polarity = mean m_z over the bit cell (x shifted by the
-  freeze lag, one bit length) inside the band hotter than Tc (|y - track centre| <= sigma_y sqrt(2 ln((Tmax - Tmin)/(Tc
-  - Tmin))); the whole track if there is no Tc), weighted by the grain-map pixels each grain has in that region
+  freeze lag, one bit length) inside the band hotter than T_f (|y - track centre| <= sigma_y sqrt(2 ln((Tmax - Tmin)/(T_f
+  - Tmin))); the whole track if there is no T_f), weighted by the grain-map pixels each grain has in that region
   (pixels ~ atom columns), using the grain magnetisation of the current frame. Without a grain map: grains whose centre
   lies in the region, weighted by atom count. A bit is correct when the sign matches the intended field direction.
 - Large run: 29 of 31 bits correct at the end (the first bit cell lies off the film once shifted by the lag, and
-  the 33rd bit was never written), against 116 of 142 melted grains inside the bit cells; a cell holds parts of about 9 grains
+  the 33rd bit was never written), against 116 of 142 erased grains inside the bit cells; a cell holds parts of about 9 grains
   (8-11) of either sign, so its mean |m_z| is well below 1 (median 0.45, 0.15-0.56 for 80 % of the cells).
 
 ## Runs instead of fixed stages
@@ -155,7 +155,7 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   marked "writing"), so no track switch is needed. A bit's counts are greyed until one of its grains has frozen (its
   decision step): before that a grain matches its bit only because of the starting magnetisation.
 - The transport bar sits directly under the film (the main view), with slow-motion speeds (0.1x-0.5x). Space-time has one
-  row per melted grain sorted by x, time left to right, laser pass dashed, decision ticks. Labelled data instead of
+  row per erased grain sorted by x, time left to right, laser pass dashed, decision ticks. Labelled data instead of
   prose everywhere.
 - Chrome: cool aluminium / slate neutrals (the platter), one typeface (Instrument Sans, condensed bold for titles,
   tabular figures for numbers), sentence-case labels.
