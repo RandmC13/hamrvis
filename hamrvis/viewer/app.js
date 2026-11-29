@@ -77,9 +77,16 @@ const MARK = { r: "recorded by VAMPIRE", c: "reconstructed by hamrvis from the r
 const mk = (k, t) => `<span title="${MARK[t]}">${k}</span>`;
 const kv = rows => `<dl class="facts">${rows.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
 
+
 // ------------------------------------------------------------------------------------------------ HAMR model
 // Port of hamrvis/vampire.py Hamr (itself src/hamr/hamr_continuous.cpp + field_profiles.cpp). Steps count from
 // the start of the write run; lengths nm.
+// Bit b of a track starts at x = lead + b BL - lag (lead: hamr:lead-in-length, none in bundles of hamrvis 1.1.0 and
+// earlier), where the head sets it at lead + b BL and the grains freeze the lag behind the laser; the head is in the
+// lead-in for ne + nl steps of each track before the first bit
+const bitX = (p, b, lag) => (p.lead || 0) + b * p.BL - lag;
+const bitOf = (p, x, lag) => Math.floor((x + lag - (p.lead || 0)) / p.BL);
+const leadSteps = p => p.ne + (p.nl || 0);
 function Model(p) {
   const w = p.written ?? p.bits_per_track;                         // bits VAMPIRE's loop writes per track
   // hamr:track-order: the track (by position) written in each time slot; slotOf(track) is when it is written
@@ -93,8 +100,8 @@ function Model(p) {
   };
   const field = step => {                                         // signed B_applied (T)
     const h = head(step); if (!h.on) return 0;
-    const j0 = h.j - 1, b = Math.floor((j0 - p.ne) / p.nb), i = (j0 - p.ne) - b * p.nb;
-    if (j0 < p.ne || b >= p.bits_per_track) return 0;
+    const j0 = h.j - 1, b = Math.floor((j0 - leadSteps(p)) / p.nb), i = (j0 - leadSteps(p)) - b * p.nb;
+    if (j0 < leadSteps(p) || b >= p.bits_per_track) return 0;
     let mag = Math.min((i + 1) / p.rise, 1);
     if (i >= p.nb - p.fall) mag = (p.nb - 1 - i) / p.fall;
     const pol = p.sequence[Math.min(h.track * p.bits_per_track + b, p.sequence.length - 1)] || 0;
@@ -104,8 +111,8 @@ function Model(p) {
     Math.exp(-((x - h.x) ** 2) / (2 * p.sigma_x ** 2) - ((y - h.y) ** 2) / (2 * p.sigma_y ** 2)) : p.Tmin;
   const inBox = (x, y, h) => h.on && Math.abs(x - (h.x - p.NPS)) <= p.box_x / 2 && Math.abs(y - h.y) <= p.box_y / 2;
   const bit = step => {                                           // [track, bit] being written, or null
-    const h = head(step), b = Math.floor((h.j - 1 - p.ne) / p.nb);
-    return h.on && h.j - 1 >= p.ne && b < w ? [h.track, b] : null;
+    const h = head(step), b = Math.floor((h.j - 1 - leadSteps(p)) / p.nb);
+    return h.on && h.j - 1 >= leadSteps(p) && b < w ? [h.track, b] : null;
   };
   const peakT = (x, y) => {                                       // hottest laser temperature ever at x, y
     const x0 = -p.BL / 2 - p.NPS + 2 * p.step_nm, x1 = -p.BL / 2 - p.NPS + (p.nt + 1) * p.step_nm;
@@ -127,7 +134,7 @@ function Model(p) {
 function scoreGrains(e, lag) {
   const p = e.hamr, seq = p.sequence, n = p.bits_per_track;
   return e.analysis.grains.map((a, g) => {
-    const b = Math.floor((e.grains.x[g] + lag) / p.BL), k = a.track * n + b;
+    const b = bitOf(p, e.grains.x[g], lag), k = a.track * n + b;
     const intended = Math.sign((b >= 0 && b < n && k < seq.length ? seq[k] : 0) * p.field_uz) || 0;
     const scored = a.category !== "unheated" && a.category !== "undecided" && a.category !== "empty";
     return { ...a, bit: b, intended, correct: scored && intended !== 0 && Math.sign(a.final) === intended };
@@ -322,7 +329,7 @@ function lagOf(W) {
   if (L.mode === "custom") return { lag: L.custom, src: "custom" };
   if (L.mode === "centres") {   // bit b's cell is centred at (b + 0.5) BL - lag: the mean over the centres given
     const c = L.centres.split(/[\s,;]+/).filter(Boolean).map(Number).filter(isFinite);
-    if (c.length) return { lag: c.reduce((s, x, b) => s + (b + .5) * W.hamr.BL - x, 0) / c.length, src: `from ${c.length} bit centre${c.length > 1 ? "s" : ""}` };
+    if (c.length) return { lag: c.reduce((s, x, b) => s + bitX(W.hamr, b + .5, 0) - x, 0) / c.length, src: `from ${c.length} bit centre${c.length > 1 ? "s" : ""}` };
   }
   return { lag: W.freeze_lag_nm || 0, src: given ? "from the given freezing T" : "inferred" };
 }
@@ -656,7 +663,7 @@ function cellParts(d) {
   if (_cells[d.st]) return _cells[d.st];
   const C = cellGeom(d), p = C.p, out = [], M = d.e.grain_map, e = d.e;
   for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {
-    const yc = p.pad + (t + .5) * p.TW, hw = C.half || p.TW / 2, x0 = b * p.BL - C.lag, x1 = x0 + p.BL;
+    const yc = p.pad + (t + .5) * p.TW, hw = C.half || p.TW / 2, x0 = bitX(p, b, C.lag), x1 = x0 + p.BL;
     const w = new Map();
     if (M && d.gmap) {
       const gg = aGeo(d, M.pitch_nm), cx = pixC(d, M.pitch_nm);
@@ -678,18 +685,18 @@ function drawCells(ctx, sx, sy, h) {
   for (let t = 0; t < p.n_tracks; t++) {
     const y0 = p.pad + t * p.TW, y1 = y0 + p.TW, yc = y0 + p.TW / 2;
     ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1; ctx.globalAlpha = .7; ctx.setLineDash([3, 3]);
-    for (let b = 0; b <= p.bits_per_track; b++) { const x = (b * p.BL - lag) * sx; ctx.beginPath(); ctx.moveTo(x, h - y1 * sy); ctx.lineTo(x, h - y0 * sy); ctx.stroke(); }
-    ctx.setLineDash([]); ctx.strokeRect(-lag * sx, h - y1 * sy, p.bits_per_track * p.BL * sx, p.TW * sy);
+    for (let b = 0; b <= p.bits_per_track; b++) { const x = bitX(p, b, lag) * sx; ctx.beginPath(); ctx.moveTo(x, h - y1 * sy); ctx.lineTo(x, h - y0 * sy); ctx.stroke(); }
+    ctx.setLineDash([]); ctx.strokeRect(bitX(p, 0, lag) * sx, h - y1 * sy, p.bits_per_track * p.BL * sx, p.TW * sy);
     if (half) { ctx.lineWidth = 1.6; ctx.globalAlpha = .9;
-      for (const yy of [yc - half, yc + half]) { ctx.beginPath(); ctx.moveTo(-lag * sx, h - yy * sy); ctx.lineTo((p.bits_per_track * p.BL - lag) * sx, h - yy * sy); ctx.stroke(); } }
+      for (const yy of [yc - half, yc + half]) { ctx.beginPath(); ctx.moveTo(bitX(p, 0, lag) * sx, h - yy * sy); ctx.lineTo(bitX(p, p.bits_per_track, lag) * sx, h - yy * sy); ctx.stroke(); } }
     ctx.globalAlpha = 1; ctx.fillStyle = css("--ink");
-    for (let b = 0; b < p.bits_per_track; b++) if (p.BL * sx > 14) ctx.fillText(b + 1, ((b + .5) * p.BL - lag) * sx, h - y1 * sy + 12);
+    for (let b = 0; b < p.bits_per_track; b++) if (p.BL * sx > 14) ctx.fillText(b + 1, bitX(p, b + .5, lag) * sx, h - y1 * sy + 12);
   }
   const d = cur();
   if (S.pol && d.g) {   // outline each cell's writable part in the colour of its mean m_z; mark it against the bit
     const hw = half || p.TW / 2;
     for (const c of cellParts(d)) {
-      const v = cellMz(d, c, S.f), yc = p.pad + (c.t + .5) * p.TW, x0 = (c.b * p.BL - lag) * sx;
+      const v = cellMz(d, c, S.f), yc = p.pad + (c.t + .5) * p.TW, x0 = bitX(p, c.b, lag) * sx;
       const rx = x0 + 2, ry = h - (yc + hw) * sy + 2, rw = p.BL * sx - 4, rh = 2 * hw * sy - 4;
       ctx.strokeStyle = css("--ink"); ctx.lineWidth = 5; ctx.strokeRect(rx, ry, rw, rh);              // halo
       ctx.strokeStyle = Math.abs(v) < .05 ? css("--mid") : css(v > 0 ? "--up" : "--down"); ctx.lineWidth = 3; ctx.strokeRect(rx, ry, rw, rh);
@@ -817,7 +824,7 @@ function filmTip(x, y) {
   }
   if (d.model) rows.push([mk("laser T now", "c"), U.temp(d.model.T(x, y, d.steps[S.f]))], [mk("peak laser T", "c"), U.temp(d.model.peakT(x, y))]);
   if (S.cells && S.pol && d.g && cellGeom(d)) {
-    const C = cellGeom(d), p = C.p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW))), b = Math.floor((x + C.lag) / p.BL);
+    const C = cellGeom(d), p = C.p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW))), b = bitOf(p, x, C.lag);
     const c = b >= 0 && b < p.bits_per_track ? cellParts(d)[t * p.bits_per_track + b] : null;
     if (c) rows.push([mk(`bit ${b + 1} mean m<sub>z</sub>`, "i"), `${fmt(cellMz(d, c, S.f), 3)} ${c.want ? (bitOk(d, c, S.f) ? "✓" : "✗") : ""}`]);
   }
@@ -905,7 +912,7 @@ function bitsLane() {
       for (let t = t0; t < t0 + shown(p); t++) {
         const y0 = (shown(p) - 1 - (t - t0)) * row(p) + head(p);
         for (let b = 0; b < p.bits_per_track; b++) {
-          const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), x0 = X(b * p.BL - lag, w), x1 = X((b + 1) * p.BL - lag, w);
+          const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), x0 = X(bitX(p, b, lag), w), x1 = X(bitX(p, b + 1, lag), w);
           if (x1 < 0 || x0 > w) continue;
           ctx.fillStyle = want ? rgb(LUT.m, idxDiv(want * .45)) : css("--rule"); ctx.fillRect(x0 + .5, y0 + 2, x1 - x0 - 1, 18);
           const gs = bitGrains(d, t, b), ok = gs.filter(g => okAt(d, f, d.an[g], g)).length;
@@ -920,7 +927,7 @@ function bitsLane() {
           }
           if (x1 - x0 > 9) { ctx.fillStyle = css("--ink"); ctx.fillText(want > 0 ? "↑" : want < 0 ? "↓" : "0", (x0 + x1) / 2, y0 + 11); }
         }
-        if (bt && bt[0] === t) { ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2; ctx.strokeRect(X(bt[1] * p.BL - lag, w) + 1, y0 + 1, X(p.BL, w) - 2, 20); }
+        if (bt && bt[0] === t) { ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2; ctx.strokeRect(X(bitX(p, bt[1], lag), w) + 1, y0 + 1, X(p.BL, w) - 2, 20); }
         if (p.n_tracks > 1) {
           const label = `track ${t + 1}`;
           ctx.save(); ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "left";
@@ -930,11 +937,11 @@ function bitsLane() {
       setNote("bits", [p.n_tracks > MAX_ROWS ? `tracks ${t0 + 1}–${t0 + shown(p)} of ${p.n_tracks}` : "", p.n_tracks > 1 ? `${p.n_tracks} tracks, as on the film; box: bit under the head` : "", `✓ / erased grains at ${timeText(d, d.time[S.f])}`, lagText(d.e), "grey: not yet written"]);
     },
     hover(x, py) {
-      const d = cur(), p = d.model.p, lag = lagOf(d.e).lag, t = rowTrack(d, p, py), b = Math.floor((x + lag) / p.BL);
+      const d = cur(), p = d.model.p, lag = lagOf(d.e).lag, t = rowTrack(d, p, py), b = bitOf(p, x, lag);
       if (b < 0 || b >= p.bits_per_track) return "";
       const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), gs = bitGrains(d, t, b);
       return kv([["bit", `${b + 1} / ${p.bits_per_track}`], p.n_tracks > 1 && ["track", t + 1], [mk("intended", "i"), want > 0 ? "up (+z)" : want < 0 ? "down (−z)" : "no field"],
-        [mk("x", "i"), `${fmt(b * p.BL - lag)}–${fmt((b + 1) * p.BL - lag)} nm`], !written(d, S.f, gs) && ["written", "not yet"], [mk(`✓ at ${timeText(d, d.time[S.f])}`, "i"), `${gs.filter(g => okAt(d, S.f, d.an[g], g)).length} / ${gs.length}`],
+        [mk("x", "i"), `${fmt(bitX(p, b, lag))}–${fmt(bitX(p, b + 1, lag))} nm`], !written(d, S.f, gs) && ["written", "not yet"], [mk(`✓ at ${timeText(d, d.time[S.f])}`, "i"), `${gs.filter(g => okAt(d, S.f, d.an[g], g)).length} / ${gs.length}`],
         [mk("✓ at end", "i"), `${gs.filter(g => d.an[g].correct).length} / ${gs.length}`], ["", lagText(d.e)]]);
     },
   };
@@ -1023,7 +1030,7 @@ function waveLane() {
         const p = wr.hamr, lag = lagOf(wr).lag, t = trackOfSection(p);
         ctx.strokeStyle = css("--muted"); ctx.setLineDash([2, 3]);
         for (let b = 1; b < p.bits_per_track; b++) if (p.sequence[t * p.bits_per_track + b] !== p.sequence[t * p.bits_per_track + b - 1]) {
-          const xx = X(b * p.BL - lag, w); ctx.beginPath(); ctx.moveTo(xx, 4); ctx.lineTo(xx, h - 4); ctx.stroke();
+          const xx = X(bitX(p, b, lag), w); ctx.beginPath(); ctx.moveTo(xx, 4); ctx.lineTo(xx, h - 4); ctx.stroke();
         }
         ctx.setLineDash([]);
       }
@@ -1062,8 +1069,8 @@ function fieldBits(d, t, y = S.ysec) {
   if (st && st.track != null && wm && wm.slotOf(t) > wm.slotOf(st.track)) return { t, unwritten: true };
   const f = d.g ? d.nF - 1 : writtenFrame(d), P = d.e.dipole, cw = cellNm(P, 0), wv = waveform(d, y);
   const at = x => { const u = Math.max(0, Math.min(wv.length - 1, x / cw - .5)), i = Math.min(wv.length - 2, Math.floor(u)); return wv[i] + (wv[i + 1] - wv[i]) * (u - i); };
-  const bits = cellParts(W).filter(c => c.t === t && c.want && c.parts.length && c.b * p.BL - C.lag >= 0 && (c.b + 1) * p.BL - C.lag <= Lx())
-    .map(c => { const x = (c.b + .5) * p.BL - C.lag; return { b: c.b, x, v: at(x), want: c.want, wr: W.g ? Math.sign(cellMz(W, underReader(W, c.b * p.BL - C.lag, y), f)) : 0 }; });
+  const bits = cellParts(W).filter(c => c.t === t && c.want && c.parts.length && bitX(p, c.b, C.lag) >= 0 && bitX(p, c.b + 1, C.lag) <= Lx())
+    .map(c => { const x = bitX(p, c.b + .5, C.lag); return { b: c.b, x, v: at(x), want: c.want, wr: W.g ? Math.sign(cellMz(W, underReader(W, bitX(p, c.b, C.lag), y), f)) : 0 }; });
   if (bits.length < 2) return null;
   const vs = bits.map(c => c.v), mean = a => a.reduce((s, v) => s + v, 0) / a.length;
   let th = mean(vs);
@@ -1298,7 +1305,7 @@ function drawScrub() {
   if (d.model) {
     const p = d.model.p;
     for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {
-      const s0 = p.eq + d.model.slotOf(t) * p.nt + p.ne + b * p.nb + 1, x0 = tx(frameAt(d, s0)), x1 = tx(frameAt(d, s0 + p.nb - 1));
+      const s0 = p.eq + d.model.slotOf(t) * p.nt + leadSteps(p) + b * p.nb + 1, x0 = tx(frameAt(d, s0)), x1 = tx(frameAt(d, s0 + p.nb - 1));
       ctx.fillStyle = rgb(LUT.m, idxDiv(Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz) * .3)); ctx.fillRect(x0, 0, x1 - x0, h);
     }
   }
@@ -1409,7 +1416,7 @@ function drawSt() {
     if (d.model) {
       const p = d.model.p;
       for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {   // bit windows along the top
-        const s0 = p.eq + d.model.slotOf(t) * p.nt + p.ne + b * p.nb, want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz);
+        const s0 = p.eq + d.model.slotOf(t) * p.nt + leadSteps(p) + b * p.nb, want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz);
         ctx.fillStyle = css(want > 0 ? "--up" : want < 0 ? "--down" : "--rule"); ctx.fillRect(tx(s0) + .5, 4, tx(s0 + p.nb) - tx(s0) - 1, 6);
       }
       ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.1; ctx.setLineDash([4, 3]); ctx.beginPath();   // laser over each grain
@@ -1629,7 +1636,7 @@ function drawAnalysis() {
         </tbody></table></div></div>
     </div>
     <details class="how"><summary>How these are worked out</summary><ul>
-      <li><b>Bit cells</b>: bit b of a track covers b·BL − lag ≤ x &lt; (b + 1)·BL − lag.</li>
+      <li><b>Bit cells</b>: bit b of a track covers ${p.lead ? `${fmt(p.lead)} nm + ` : ""}b·BL − lag ≤ x &lt; ${p.lead ? `${fmt(p.lead)} nm + ` : ""}(b + 1)·BL − lag${p.lead ? " (hamr:lead-in-length before the first bit)" : ""}.</li>
       <li><b>Freeze lag</b>: the distance behind the laser centre at which the track centre cools to the freezing temperature,
         <div class="formula">lag = σ${sub("x")} √( 2 ln[ (T${sub("max")} − T${sub("min")}) / (T${sub("f")} − T${sub("min")}) ] )</div></li>
       <li><b>Freezing T</b> (T${sub("f")}): ${given ? "given on the command line when the run was reduced."
@@ -1705,6 +1712,8 @@ function drawDetails() {
   if (e.segments && e.segments.length > 1) run.splice(1, 0, ["continued in", e.segments.slice(1).join(", ")]);
   if (older(S.M.hamrvis_version) && S.M.runs.some(r => r.analysis)) run.push(["warning", `reduced before the current analysis model (hamrvis ${ANALYSIS_MODEL}): reduce again for current write analysis numbers`]);
   if (e.hamr) run.push(["bits", bitsText(e.hamr)]);
+  if (e.analysis) { const x0 = bitX(e.hamr, 0, lagOf(e).lag);          // where the first bit is recorded, at the lag in use
+    run.push(["first bit", `recorded from x = ${fmt(x0, 2)} nm${e.hamr.lead ? ` (hamr:lead-in-length ${fmt(e.hamr.lead)} nm, lag ${fmt(lagOf(e).lag, 2)} nm)` : ""}${x0 < 0 ? ": partly off the film" : ""}`]); }
   if (e.hamr && e.hamr.track_order) run.push(["track order", `written in the order ${e.hamr.track_order.map(t => t + 1).join(", ")} (hamr:track-order; tracks numbered from y = 0)`]);
   if (e.cap) {
     const gs = e.grain_series && e.grain_series.cap, only = (e.grains.cap_atoms || []).map((n, g) => n && !e.grains.magnetic_atoms?.[g] ? e.grains.id[g] : null).filter(g => g != null);

@@ -65,6 +65,7 @@ and `dipole:output-dipole-field` to a read-back run.
 | `create:grain-shape-output` | Grain list and outlines (`grain-coordinates.txt`) | VAMPIRE writes it for granular systems only; a continuous film gets atom views only |
 | `config:atoms`, `config:atoms-output-rate`, `config:output-format = binary` | Atom-column view, one-layer view, x–z section, lowest-\|m\| map, exact grain outlines | Spin snapshots; binary is smaller and faster to read than text, and either works |
 | `dipole:output-dipole-field` (read-back) | Stray-field map, field section, read-back waveform | The field VAMPIRE computed above the film |
+| `hamr:lead-in-length` (writes) | The first bit of each track recorded whole on the film | A grain sets its direction where the laser has cooled it to its freezing temperature, the freeze lag behind the laser centre, so every bit lands that far upstream of where the head writes it; with no lead-in the first bit lands partly or wholly before the film. Half of `hamr:laser-FWHM-x` is enough for any freezing temperature above the middle of the laser's range (`inspect` gives the number for a run, and the reduce says when a run needed more) |
 | `output:applied-field-strength` | Not needed | The head field is rebuilt from the input exactly as VAMPIRE applies it; if the column is there it is used to check that |
 
 **Choosing the rates.** `grain:output-rate` sets the time resolution of every grain view and of the write analysis
@@ -89,7 +90,8 @@ hamrvis inspect <runs...> [reduce options]
 
 Lists every run it finds, in tab order, and for each: its kind and tab title, folder, start time, VAMPIRE program and
 integrator, the input and output file names, materials, output columns, whether grain views, atom views, the head
-model and the field map are possible (and the input keyword that would add a missing one), the grid and the snapshots
+model and the field map are possible (and the input keyword that would add a missing one), for a write the lead-in
+before its first bit and whether it holds the first bit on the film, the grid and the snapshots
 kept, the memory a reduce would need, and the estimated bundle size and reduce time. It reads only small files, so it
 is quick on any run. It takes the same options as `reduce`, so the estimate follows them. Run it first, and include its
 output when reporting a problem. Example (the example chain's write):

@@ -99,6 +99,8 @@ def check_run(bundle, e, res, every=1, log=None):
                 ref.value(keys, "sim:maximum-applied-field-strength", "field", 1), ref.value(keys, "hamr:track-size", "length", 0) / 10,
                 ref.value(keys, "hamr:NPS", "length", 0) / 10]
         compare(res, rid, "head parameters", np.array(got) / np.array(want), np.ones(len(got)), 1e-12, "(relative)")
+        compare(res, rid, "lead-in before the first bit", np.array([p.get("lead", 0.0)]),
+                np.array([ref.value(keys, "hamr:lead-in-length", "length", 0) / 10]), 1e-9, "nm")
         if "hamr:track-order" in keys:
             order = [int(t) - 1 for t in keys["hamr:track-order"][0].split(",")]
             res.add(rid, "track order", len(order), 0, "exact", p.get("track_order", list(range(p["n_tracks"]))) == order)

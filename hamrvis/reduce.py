@@ -1030,6 +1030,12 @@ def write_analysis(h, entry, lead, series, freezing_T=None, thresholds=None):
         entry["freezing"] = dict(T=T_f, kind="given", source="given on the command line (--freezing-temperature)")
     lag = h.freeze_lag(T_f) if T_f and h.Tmin < T_f < h.Tmax else 0.0
     entry["freeze_lag_nm"] = lag
+    if lag and h.lead - lag < -1e-9:                  # the first bit's cell starts before the film
+        msg = (f"the first bit of each track is recorded from x = {h.lead - lag:.2f} nm, partly off the film (freeze lag "
+               f"{lag:.2f} nm{f' after a lead-in of {h.lead:g} nm' if h.lead else ''}): for the next write, "
+               f"hamr:lead-in-length = {math.ceil(lag):g} !nm or more puts it on the film")
+        entry["notes"] = entry.get("notes", []) + [msg]
+        log(f"  note: {msg}")
     if not lag:
         entry["notes"] = entry.get("notes", []) + ["no freezing temperature between the laser's minimum and maximum "
                                                    "(no settled grain decided under the laser, or --freezing-temperature outside it): "
@@ -1038,7 +1044,7 @@ def write_analysis(h, entry, lead, series, freezing_T=None, thresholds=None):
     res = []
     for i in range(len(gx)):
         t = int(h.track_of(gy[i]))
-        b = int(math.floor((gx[i] + lag) / h.BL))
+        b = h.bit_of(gx[i], lag)
         seq = h.sequence
         pol = seq[t * h.bits_per_track + b] if 0 <= b < h.bits_per_track and t * h.bits_per_track + b < len(seq) else 0
         want = int(np.sign(pol * h.field_uz))                         # the z direction the field asked for

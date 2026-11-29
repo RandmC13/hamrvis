@@ -4,6 +4,11 @@
 
 Added:
 
+- `hamr:lead-in-length` (VAMPIRE): the head model, the viewer and `hamrvis verify` follow a lead-in before the first
+  bit of each track, the bit cells start after it, and Run details says where the first bit is recorded. The reduce
+  notes when a write recorded its first bit partly off the film and gives the lead-in that would hold it, and
+  `hamrvis inspect` gives the lead-in for a write before it is run (half the laser's FWHM along x holds the first bit
+  for any freezing temperature above the middle of the laser's range).
 - A units button (**SI units** / **Industry units**): in industry units, temperatures in °C, head fields in kOe, read-back fields in Oe, and for writes the
   linear density (kBPI), track density (kTPI), areal density (Tb/in²) and data rate (Gb/s). Remembered by the browser;
   the bundle and the command line stay in SI.

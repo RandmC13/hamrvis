@@ -1,0 +1,92 @@
+29-11-2026 [22:34:43] Logfile opened
+29-11-2026 [22:34:43] Executable : vampire-serial
+29-11-2026 [22:34:43] Host name  : localhost:
+29-11-2026 [22:34:43] Directory  : /path/to/hamrvis/tests/runs/lead-in-split/job2
+29-11-2026 [22:34:43] Process ID : 269557
+29-11-2026 [22:34:43] Version    : 7.0.0
+29-11-2026 [22:34:43] Githash    : 946be5589d56f5ccd3d3473b4bc756a8d7583803
+29-11-2026 [22:34:43] Opening main input file "input".
+29-11-2026 [22:34:43]    Loading text file input on root process
+29-11-2026 [22:34:43]    File successfully loaded on root process with 1433 characters and size 0.001433 [ 13.784 ] MB/s
+29-11-2026 [22:34:43] Parsing system parameters from main input file.
+29-11-2026 [22:34:43] Opening material file "m.mat".
+29-11-2026 [22:34:43]    Loading text file m.mat on root process
+29-11-2026 [22:34:43]    File successfully loaded on root process with 366 characters and size 0.000366 [ 0.129928 ] MB/s
+29-11-2026 [22:34:43] Parsing material file for parameters.
+29-11-2026 [22:34:43] Setting periodic boundary conditions in x,y directions
+29-11-2026 [22:34:43] Generating neighbour interactions for a lattice of 5 x 5 x 5 unit cells for neighbour calculation
+29-11-2026 [22:34:43] Granular film: requested mean diameter = 3 nm
+  Placed 9 grains, 0 vanished during weight fitting.
+  Measured mean equivalent diameter: primary = 3.00999 nm (sd 1.06106 nm)
+  Warning: grain seed packing did not fully relax (jammed with max overlap fraction 0.198445 after 800 iterations).
+  Warning: grain weight fitting did not fully converge (achieved tolerance 0.307464 after 500 iterations).
+29-11-2026 [22:34:43] Generating Voronoi Grains.........done!
+29-11-2026 [22:34:43] Calculating alloy properties of system
+29-11-2026 [22:34:43] Removed 0 non-magnetic atoms from system
+29-11-2026 [22:34:43] Determining atomic composition:
+29-11-2026 [22:34:43] Material 1 FePt makes up 100 % of all atoms ( 2624 atoms )
+29-11-2026 [22:34:43] Material 2 fill makes up 0 % of all atoms ( 0 atoms )
+29-11-2026 [22:34:43] Memory required for neighbourlist calculation:0.0256 MB
+29-11-2026 [22:34:43] Allocating memory for supercell array in neighbourlist calculation
+29-11-2026 [22:34:43] 	Allocating memory done
+29-11-2026 [22:34:43] Populating supercell array for neighbourlist calculation...
+29-11-2026 [22:34:43] 	Populating supercell array completed
+29-11-2026 [22:34:43] Memory required for neighbour list:0.1536 MB
+29-11-2026 [22:34:43] Generating neighbour list...
+29-11-2026 [22:34:43] 	Neighbour list calculation complete
+29-11-2026 [22:34:43] Deallocating supercell array for neighbour list calculation
+29-11-2026 [22:34:43] 	Supercell array deallocated
+29-11-2026 [22:34:43] Copying system data to optimised data structures.
+29-11-2026 [22:34:43] Number of atoms generated on rank 0: 2624
+29-11-2026 [22:34:43] Memory required for copying to performance array on rank 0: 0.398848 MB RAM
+29-11-2026 [22:34:43] Identifying surface atoms using global threshold value of 6
+29-11-2026 [22:34:43] 1752 surface atoms found.
+29-11-2026 [22:34:43] Memory required for creation of 1D neighbour list on rank 0: 0.041984 MB RAM
+29-11-2026 [22:34:43] Initialising data structures for exchange calculation.
+29-11-2026 [22:34:43] Unrolled exchange template requires 0.104576MB RAM
+29-11-2026 [22:34:43] Generated 9 grains
+29-11-2026 [22:34:43] Number of atoms generated: 2624
+29-11-2026 [22:34:43] Host memory after system creation: current 8.75781 MB (largest rank), 8.75781 MB (all ranks); peak 8.75781 MB (largest rank), 8.75781 MB (all ranks)
+29-11-2026 [22:34:43] Initializing vampire modules
+29-11-2026 [22:34:43] Macrocell size = 10,10,10 Angstroms
+29-11-2026 [22:34:43] Macrocells in x,y,z: 13	7	2
+29-11-2026 [22:34:43] Total number of macrocells: 182
+29-11-2026 [22:34:43] Memory required for macrocell arrays: 0.01456 MB
+29-11-2026 [22:34:43] Calculated (magnetic) atomic volume: 27 cubic Angstroms
+29-11-2026 [22:34:43] Number of local macrocells on rank 0: 72
+29-11-2026 [22:34:43] Initialising data structures for hamr calculation.
+29-11-2026 [22:34:43] Creating singletone bit sequence ...
+29-11-2026 [22:34:43] Checking length of bit sequence ...
+29-11-2026 [22:34:43] Warning: number of bits 3 too big for system size. Reducing to 2
+29-11-2026 [22:34:43] Tracks written in the order: 1
+29-11-2026 [22:34:43] Initialising data structures for anisotropy calculation for 2 materials
+29-11-2026 [22:34:43] Initialising statistics module
+29-11-2026 [22:34:43] Flag:checkpoint_loaded_flag = 1
+29-11-2026 [22:34:43] Checkpoint file loaded at sim::time 8500.
+29-11-2026 [22:34:43] Starting Simulation with Program HAMR-Simulation...
+29-11-2026 [22:34:43] Equilibration terminated, enabling laser ...
+29-11-2026 [22:34:43] Bits to be written: 2, in x,y: 2, 1
+29-11-2026 [22:34:43] Lead-in before the first bit of each track: 3 nm
+29-11-2026 [22:34:43] Head position at beginning of track 1 : -2.4985 nm, 2.5 nm
+29-11-2026 [22:34:43] Head position at beginning of first bit in track 1 : 3.0035 nm, 2.5 nm
+29-11-2026 [22:34:43] Written bit 1 : bit 1 on track 1
+29-11-2026 [22:34:43] Head moving to position: 6.0035 nm, 2.5 nm
+29-11-2026 [22:34:43] Written bit 2 : bit 2 on track 1
+29-11-2026 [22:34:43] Head moving to position: 9.0035 nm, 2.5 nm
+29-11-2026 [22:34:43] HAMR simulation continued from checkpoint at head position 9.9515 nm
+29-11-2026 [22:34:43] Initialising configuration output... done!
+29-11-2026 [22:34:44] Head position at end of track 1 : 11.504, 2.5 nm
+29-11-2026 [22:34:44] Disabling laser and external field and integrating system for extra 10 ps
+29-11-2026 [22:34:44] Total coordinate data filesize: 0.094464 MB
+29-11-2026 [22:34:44] Total spin data filesize (per snapshot): 0.062976 MB
+29-11-2026 [22:34:44] Outputting atomic coordinate file to disk 0.0343882 GB/s in 0.00274698 s
+29-11-2026 [22:34:44] Outputting configuration file 00000005 to disk 0.0606569 GB/s in 0.00103823 s [ 0.00606478 s]
+29-11-2026 [22:34:45] Outputting configuration file 00000006 to disk 0.0887764 GB/s in 0.000709378 s [ 0.00386108 s]
+29-11-2026 [22:34:46] Outputting configuration file 00000007 to disk 0.11303 GB/s in 0.000557164 s [ 0.00322107 s]
+29-11-2026 [22:34:47] Outputting configuration file 00000008 to disk 0.130513 GB/s in 0.000482526 s [ 0.00301706 s]
+29-11-2026 [22:34:48] Outputting configuration file 00000009 to disk 0.108083 GB/s in 0.000582663 s [ 0.00556957 s]
+29-11-2026 [22:34:48] Outputting configuration file 00000010 to disk 0.0991269 GB/s in 0.000635307 s [ 0.00772558 s]
+29-11-2026 [22:34:48] Simulation run time [s]: 5.24647
+29-11-2026 [22:34:48] Host memory after simulation: current 9.58203 MB (largest rank), 9.58203 MB (all ranks); peak 9.58203 MB (largest rank), 9.58203 MB (all ranks)
+29-11-2026 [22:34:48] Checkpoint file written to disk.
+29-11-2026 [22:34:48] Simulation ended gracefully.

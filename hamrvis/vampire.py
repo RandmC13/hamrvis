@@ -579,6 +579,7 @@ class Hamr:
         self.BL = n("hamr:bit-size", 0.0)
         self.TW = n("hamr:track-size", 0.0)
         self.pad = n("hamr:track-padding", 0.0)
+        self.lead = n("hamr:lead-in-length", 0.0)                         # x of the start of the first bit of a track
         self.NPS = n("hamr:NPS", n("hamr:NFT-to-pole-spacing", 0.0))
         self.fwhm_x, self.fwhm_y = n("hamr:laser-FWHM-x", 20.0), n("hamr:laser-FWHM-y", 20.0)
         self.box_x = min(n("hamr:head-field-x", 20.0), self.Lx)
@@ -588,7 +589,7 @@ class Hamr:
         if self.BL <= 0 or self.TW <= 0:
             raise ValueError(f"{run_dir}: a HAMR write needs hamr:bit-size and hamr:track-size in its input")
         # tracks, bits and sequence as src/hamr/initialize.cpp and bit_sequence.cpp decide them (lengths in A there)
-        self.bits_per_track = int(math.floor((self.Lx - 0.1) / self.BL))
+        self.bits_per_track = int(math.floor((self.Lx - 0.1 - self.lead) / self.BL))
         max_tracks = int(math.floor((self.Ly - 0.1 - 2 * self.pad) / self.TW))
         n_bits = n("hamr:number-of-bits", 0, "int")
         try_tracks = int(round(n_bits / self.bits_per_track)) if self.bits_per_track else 0
@@ -607,10 +608,11 @@ class Hamr:
         self.step_nm = vdt
         self.nb = int(round(self.BL / vdt))
         self.ne = int(round(self.BL / 2 / vdt)) + int(round(self.NPS / vdt))
-        self.nt = self.bits_per_track * self.nb + 2 * self.ne
+        self.nl = int(round(self.lead / vdt))                            # steps of the lead-in before the first bit
+        self.nt = self.bits_per_track * self.nb + 2 * self.ne + self.nl
         self.laser_steps = self.n_tracks * self.nt
         # bits written per track, as the run's log records them. Before VAMPIRE's bit loop was fixed it counted from
-        # the end of the lead-in (ne) but stopped at bits_per_track * nb, so a lead-in of a bit or more lost bits at the
+        # the end of the lead-in (ne, no hamr:lead-in-length then) but stopped at bits_per_track * nb, so a lead-in of a bit or more lost bits at the
         # end of every track (the field stays off over their cells); that model is used when the log has no whole track
         self.written = _bits_written_per_track(segments or [run_dir])
         self.written_source = "log"
@@ -624,7 +626,7 @@ class Hamr:
     def params(self):
         """Everything the viewer needs to rebuild the head, as plain numbers."""
         keys = ("dt", "eq", "Tmin", "Tmax", "Hmin", "Hmax", "Hpeak", "field_uz", "rise", "fall", "Lx", "Ly", "Lz", "v", "BL", "TW", "pad", "NPS", "fwhm_x",
-                "fwhm_y", "box_x", "box_y", "sigma_x", "sigma_y", "step_nm", "nb", "ne", "bits_per_track", "written", "written_source", "nt",
+                "fwhm_y", "box_x", "box_y", "sigma_x", "sigma_y", "step_nm", "nb", "ne", "nl", "lead", "bits_per_track", "written", "written_source", "nt",
                 "n_tracks", "laser_steps")
         p = {k: getattr(self, k) for k in keys}
         p["sequence"] = self.sequence
@@ -662,8 +664,8 @@ class Hamr:
         k = np.asarray(steps, np.int64) - self.eq
         on = (k >= 1) & (k <= self.laser_steps)
         j = (np.clip(k, 1, None) - 1) % self.nt                       # 0-based step within the track
-        b, i = np.divmod(j - self.ne, self.nb)                        # bit within track, 0-based step within bit
-        inbit = on & (j >= self.ne) & (b < self.bits_per_track)
+        b, i = np.divmod(j - self.ne - self.nl, self.nb)              # bit within track, 0-based step within bit
+        inbit = on & (j >= self.ne + self.nl) & (b < self.bits_per_track)
         mag = np.minimum((i + 1) / self.rise, 1.0)
         mag = np.where(i >= self.nb - self.fall, (self.nb - 1 - i) / self.fall, mag) * self.Hpeak
         slot = np.minimum((np.clip(k, 1, None) - 1) // self.nt, self.n_tracks - 1)
@@ -708,13 +710,17 @@ class Hamr:
                 n = None
         if seen and self.written:
             n = np.array(sorted(seen))
-            j = self.ne + (n % self.written + 1) * self.nb + 1                 # step in the track after bit n
+            j = self.ne + self.nl + (n % self.written + 1) * self.nb + 1       # step in the track after bit n
             x, y = -self.BL / 2 - self.NPS + (j + 1) * self.step_nm, self.track_y(n // self.written)
             lx, ly = np.array([seen[k] for k in n]).T
             bad = ~(np.isclose(x, lx, rtol=1e-5, atol=1e-6) & np.isclose(y, ly, rtol=1e-5, atol=1e-6))
             res["positions"] = dict(lines=len(n), max_dx_nm=float(np.abs(x - lx).max()), max_dy_nm=float(np.abs(y - ly).max()),
                                     bad=int(bad.sum()))
         return res
+
+    def bit_of(self, x, lag):
+        """Bit (0-based, along the track) whose cell holds x: bit b starts at lead + b BL - lag."""
+        return int(math.floor((x + lag - self.lead) / self.BL))
 
     def freeze_lag(self, T_f):
         """Distance (nm) behind the laser centre where the track centre line cools through the freezing temperature T_f."""

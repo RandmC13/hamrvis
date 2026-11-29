@@ -3,6 +3,7 @@
 Reads only small files (inputs, logs, meta files, file sizes, the first rows of tables and the first atoms of the
 coordinate file), so it is quick on any size of run.
 """
+import math
 import os
 
 import numpy as np
@@ -49,6 +50,19 @@ def _sample_atoms(path, pieces=64, each=4096):
 
 def _mb(b):
     return f"{b / 1e6:.1f} MB" if b < 1e9 else f"{b / 1e9:.2f} GB"
+
+
+def lead_in_advice(h):
+    """What the write's lead-in (hamr:lead-in-length) holds: a grain freezes the freeze lag behind the laser, which on
+    the track centre is sigma_x sqrt(2 ln((Tmax - Tmin) / (T_f - Tmin))); a lead-in of FWHM_x / 2 equals it when T_f is
+    halfway between Tmin and Tmax, so it holds the whole first bit for any freezing temperature above that."""
+    half = h.fwhm_x / 2
+    mid = (h.Tmin + h.Tmax) / 2
+    if h.lead >= half - 1e-9:
+        return f"{h.lead:g} nm: the first bit lies whole on the film for a freezing temperature above {mid:.0f} K"
+    need = "for a freezing temperature T_f the first bit needs at least sigma_x sqrt(2 ln((Tmax - Tmin)/(T_f - Tmin))) nm"
+    return (f"{h.lead:g} nm: the first bit may be recorded partly off the film ({need}); hamr:lead-in-length = "
+            f"{math.ceil(half):g} !nm holds it for any T_f above {mid:.0f} K, the middle of the laser's range")
 
 
 def run_report(r, opts):
@@ -148,6 +162,7 @@ def run_report(r, opts):
             h = vp.Hamr(d, r.dirs)
             say(f"  head          {h.n_tracks} track(s) x {h.bits_per_track} bits, {h.written} written per track,"
                 f" bit {h.BL:g} nm, track {h.TW:g} nm, speed {h.v:g} m/s")
+            say("  lead-in       " + lead_in_advice(h))
         except (ValueError, ZeroDivisionError) as err:
             say(f"  head          NOT USABLE: {err}")
     last = r.dirs[-1]

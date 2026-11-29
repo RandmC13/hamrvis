@@ -380,10 +380,12 @@ record.
 ```
 step_nm        = v · dt                                   head travel per step
 nb             = round(BL / step_nm)                      steps per bit
-ne             = round(BL/2 / step_nm) + round(NPS / step_nm)    lead-in = run-out (field off)
-bits_per_track = floor((Lx − 0.1 nm) / BL)
+ne             = round(BL/2 / step_nm) + round(NPS / step_nm)    run-out after the last bit (field off)
+nl             = round(lead / step_nm)                    lead = hamr:lead-in-length (0 by default)
+lead-in        = ne + nl steps before the first bit (field off)
+bits_per_track = floor((Lx − 0.1 nm − lead) / BL)
 max_tracks     = floor((Ly − 0.1 nm − 2 pad) / TW);  tracks = round(n_bits / bits_per_track) if fewer, else max_tracks
-nt             = bits_per_track · nb + 2 ne              steps per track
+nt             = bits_per_track · nb + 2 ne + nl         steps per track
 laser on       for 1 ≤ k ≤ tracks · nt,  k = step − equilibration steps;  then 10 ps cool-down at Tmin
 slot s         = (k − 1) // nt,   step in track j = (k − 1) % nt + 1
 track t        = order[floor(s · w / bits_per_track)]      w = bits written per track; order = hamr:track-order − 1 (default 0, 1, ...)
@@ -394,8 +396,8 @@ sequence       single-tone: −1, +1, −1, ...;  user-defined: hamr:bit-sequenc
 ```
 
 BL = `hamr:bit-size`, TW = `hamr:track-size`, pad = `hamr:track-padding`, NPS = the laser-to-pole distance. The
-lead-in brings the laser from half a bit plus NPS before the film to x = 0; during bit b the laser centre crosses
-[b·BL, (b + 1)·BL).
+lead-in brings the laser from half a bit plus NPS before the film to x = lead; during bit b the laser centre crosses
+[lead + b·BL, lead + (b + 1)·BL). Bundles of hamrvis 1.1.0 and earlier have no lead (nl = 0).
 
 *Large run, from its input*: v = 50 m/s, dt = 1 fs, so step_nm = 5e-5 nm. nb = 6 / 5e-5 = 120,000.
 ne = round(3 / 5e-5) + round(5 / 5e-5) = 160,000. bits_per_track = floor(199.9 / 6) = 33.
@@ -556,12 +558,14 @@ A grain freezes where the laser has cooled it through T_f, a distance behind the
 
 ```
 lag = σx · √(2 ln((Tmax − Tmin) / (T_f − Tmin)))        0 if T_f is not between Tmin and Tmax (with a note)
-bit of grain g      b = floor((x_g + lag) / BL)       on its track t = floor((y_g − pad) / TW), clipped
+bit of grain g      b = floor((x_g + lag − lead) / BL)   on its track t = floor((y_g − pad) / TW), clipped
 intended direction  = sign(sequence[t · bits_per_track + b] · u_z),   0 outside 0 ≤ b < bits_per_track
 ```
 
-So bit b's cell covers [b·BL − lag, (b + 1)·BL − lag): the cells sit a lag upstream of where the laser was when the
-bit's field was on.
+So bit b's cell covers [lead + b·BL − lag, lead + (b + 1)·BL − lag): the cells sit a lag upstream of where the laser
+was when the bit's field was on. The first cell starts on the film when lead ≥ lag; when it does not, the reduce adds
+a note with the lead-in that would have been enough (`hamr:lead-in-length = ⌈lag⌉ nm`). With lead = FWHM_x / 2 the
+condition lead ≥ lag reads T_f ≥ (Tmin + Tmax) / 2, which `hamrvis inspect` reports before a run.
 
 *Large run, grain 0*: lag = 12.740 · √(2 ln(400 / 287.86)) = 10.334 nm. Grain 0 at x = 126.203 nm:
 b = floor(136.537 / 6) = 22 (bit 23). sequence[22] = −1 and u_z = −1, so intended +z. At its decision the head was on
@@ -613,7 +617,7 @@ Bit polarity measures a bit, not a grain: the mean m_z over the bit cell inside 
 
 ```
 band half-width  h = σy · √(2 ln((Tmax − Tmin) / (T_f − Tmin)))      (whole track width TW if there is no T_f)
-cell (t, b)      x in [b·BL − lag, (b + 1)·BL − lag),   |y − (pad + (t + 0.5) TW)| ≤ h
+cell (t, b)      x in [lead + b·BL − lag, lead + (b + 1)·BL − lag),   |y − (pad + (t + 0.5) TW)| ≤ h
 parts            grain-map pixels whose centre lies in the cell, counted per grain: on the film only
 cell m_z         Σ pixels_g · m_z,g / Σ pixels_g                     at the current grain frame
 bit matches      intended ≠ 0, the cell has pixels, sign(cell m_z) = intended
@@ -633,7 +637,7 @@ equal a Python recomputation from the bundle at both lags.
 
 ### Bits lane, "m_z vs intended", space–time, decision positions
 
-- **Bits lane**: one row per track. Each bit at [b·BL − lag, (b+1)·BL − lag) shows the intended arrow and, under it,
+- **Bits lane**: one row per track. Each bit at [lead + b·BL − lag, lead + (b+1)·BL − lag) shows the intended arrow and, under it,
   the share of its erased grains (by grain centre) whose current sign matches. Counts stay grey until one of its grains
   has passed its decision step, since before that a grain matches only because of its starting state. The box marks the
   bit under the head. Hover gives "✓ at t" (current sign) and "✓ at end" (the outcome).
@@ -671,7 +675,7 @@ not match.
   and the film top = z0 + (nz − 0.5) · a_z of the snapshot grid (this run's, or the reference write's).
 - **Read-back**: for each x cell, the mean B_z over cell rows whose centre lies within half the reader width of the
   section line, at the sensor height. Dotted lines mark the intended transitions of the reference write under the
-  section line: x = b·BL − lag wherever sequence entry b differs from entry b − 1, at the lag in use.
+  section line: x = lead + b·BL − lag wherever sequence entry b differs from entry b − 1, at the lag in use.
 - **Bits read** (`fieldBits`): for each bit of the track that "bits correct" counts, lying whole on the film, on a track
   already written in the state read: the waveform at the bit centre x = (b + ½)·BL − lag (linear between cell centres);
   threshold th from th₀ = mean of the samples, then th = (mean above th + mean at or below th)/2 until it settles; field

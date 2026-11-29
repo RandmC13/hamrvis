@@ -345,7 +345,8 @@ class Head:
     """The HAMR head at a step, from the head parameters of a bundle (themselves checked against the input by
     test_head_parameters_in_any_units), written from the definitions in docs/how-it-works.md and src/hamr/hamr_continuous.cpp:
     the laser starts half a bit plus NPS before the film, moves step_nm per step, writes bits_per_track bits of nb
-    steps after a lead-in of ne steps with the field off; scalar on purpose."""
+    steps after a lead-in of ne + nl steps with the field off (nl: hamr:lead-in-length, absent before hamrvis 1.2);
+    scalar on purpose."""
 
     def __init__(self, p):
         self.p = p
@@ -367,7 +368,7 @@ class Head:
         """Signed head field (T) along the field unit vector."""
         p = self.p
         _, _, on, track, j = self.at(step)
-        i = j - 1 - p["ne"]                              # step within the written part of the track
+        i = j - 1 - p["ne"] - p.get("nl", 0)              # step within the written part of the track
         if not on or i < 0:
             return 0.0
         b, i = divmod(i, p["nb"])
@@ -381,7 +382,7 @@ class Head:
         """(track, bit) the field is writing, or None."""
         p = self.p
         _, _, on, track, j = self.at(step)
-        i = j - 1 - p["ne"]
+        i = j - 1 - p["ne"] - p.get("nl", 0)
         return (track, i // p["nb"]) if on and i >= 0 and i // p["nb"] < self.w else None
 
     def T(self, x, y, step):

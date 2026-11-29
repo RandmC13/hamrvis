@@ -48,6 +48,8 @@ hamr:field-fall-time = 0.1e-12 !s
 config:atoms-output-rate = 2000
 """
 
+LEAD_IN = "hamr:lead-in-length = 3 !nm\n"
+
 MC_RELAX = """sim:temperature = 300
 sim:equilibration-temperature = 300
 sim:time-step = 1.0 !fs
@@ -216,6 +218,11 @@ def scenario(name, vampire):
     elif name == "custom-names":              # --input-file / --output-file and other units, same write
         run(vampire, j("write"), "", save=False, film=[in_units(FILM + [HAMR])], input_name="write.in",
             args=["--input-file", "write.in", "--output-file", "results.txt"])
+    elif name == "lead-in":                   # the first bit 3 nm into the film (hamr:lead-in-length), so that it
+        run(vampire, j("write"), HAMR + LEAD_IN, save=False)   # is recorded on the film after the freeze lag
+    elif name == "lead-in-split":             # the same write over two jobs, the first killed mid-write
+        run(vampire, j("job1"), HAMR + LEAD_IN, kill_after_snapshot=4)
+        continue_from(vampire, j("job1"), j("job2"), HAMR + LEAD_IN)
     elif name == "llg-relax":                 # an equilibration hamrvis has no specific views for, then a write
         run(vampire, j("anneal"), LLG_RELAX)
         run(vampire, j("write"), HAMR, load=j("anneal"), save=False)
@@ -225,12 +232,22 @@ def scenario(name, vampire):
         for f in fs:
             if f.endswith(".chk"):
                 os.remove(os.path.join(dp, f))
+            elif f in ("log", "stdout", "output", "results.txt"):
+                anonymise(os.path.join(dp, f))
+
+
+def anonymise(path):
+    """The machine VAMPIRE ran on and its folders replaced by neutral names in a text file the tests keep."""
+    text = open(path, encoding="utf-8", errors="surrogateescape").read()
+    text = text.replace(OUT, "/path/to/hamrvis/tests/runs")
+    text = re.sub(r"(Host name  : |hostname   : )\S+?(:?)$", lambda m: m.group(1) + "localhost" + m.group(2), text, flags=re.M)
+    open(path, "w", encoding="utf-8", errors="surrogateescape").write(text)
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     names = sys.argv[2:] or ["chain", "write-only", "split-write", "rewrite", "llg-relax", "two-tracks", "continuous",
-                             "text-snapshots", "custom-names", "capped", "capped-grains"]   # file-per-process: run with the parallel build
+                             "text-snapshots", "custom-names", "capped", "capped-grains", "lead-in", "lead-in-split"]   # file-per-process: run with the parallel build
     for n in names:
         scenario(n, os.path.abspath(sys.argv[1]))

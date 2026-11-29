@@ -15,6 +15,7 @@ import gzip
 import http.server
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -29,7 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
-from hamrvis import export, reduce, runs, serve, vampire as vp
+from hamrvis import export, inspect, reduce, runs, serve, vampire as vp
+from hamrvis.verify import check
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "fixture-run")
@@ -276,7 +278,7 @@ class Reduce(unittest.TestCase):
     def test_viewer_model_matches_python(self):
         # the viewer's JavaScript port of the head / field / temperature model must agree with vampire.py
         src = open(APP, encoding="utf-8").read()
-        model = src[src.index("function Model(p)"):src.index("// ---", src.index("function Model(p)"))]
+        model = bit_helpers(src) + src[src.index("function Model(p)"):src.index("// ---", src.index("function Model(p)"))]
         for run in (RUN, LEADIN):
             h = vp.Hamr(run)
             steps = list(range(0, h.eq + h.laser_steps + 50, 37))
@@ -578,11 +580,16 @@ class Bundles(unittest.TestCase):
                                ["read", "Read-back", "dipole-read", "write", False]])
 
 
+def bit_helpers(src):
+    """app.js's bit position helpers (bitX, bitOf, leadSteps), which Model and scoreGrains use."""
+    return src[src.index("// Bit b of a track starts"):src.index("function Model(p)")]
+
+
 def viewer_scores(e, lag):
     """[bit, intended, correct] per grain from the viewer's own scoring code (app.js scoreGrains, run in node)."""
     src = open(APP, encoding="utf-8").read()
     a = src.index("function scoreGrains(e, lag)")
-    js = src[a:src.index("// ---", a)] + f"""
+    js = bit_helpers(src) + src[a:src.index("// ---", a)] + f"""
         const e = {json.dumps(dict(hamr=e["hamr"], grains=dict(x=e["grains"]["x"]), analysis=e["analysis"]))};
         console.log(JSON.stringify(scoreGrains(e, {json.dumps(lag)}).map(a => [a.bit, a.intended, a.correct])));"""
     return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
@@ -836,7 +843,8 @@ class CappedFilm(unittest.TestCase):
         # with the cap, as grain:magnetisation has it, the grains look less hot
         with_cap = rows[:, 1:1 + 4 * nG].reshape(len(rows), nG, 4)
         self.assertGreater(np.abs(with_cap[:, :16, 3] - got[:, :16, 3]).max(), 0.01)
-        self.assertEqual(self.e.get("notes"), None)
+        # no note about the cap (the write has no lead-in, so its first bit is noted as partly off the film)
+        self.assertEqual([n for n in self.e.get("notes", []) if "first bit" not in n], [])
         self.assertGreater(self.e["checks"]["grain_txt_one_step_earlier"]["n"], 0)
 
     def test_without_material_magnetisation_the_series_includes_the_cap(self):
@@ -1384,3 +1392,62 @@ class Wording(unittest.TestCase):
         r = subprocess.run([sys.executable, "-m", "hamrvis", "reduce", "--help"], cwd=self.ROOT, capture_output=True, text=True)
         self.assertIn("--freezing-temperature", r.stdout)
         self.assertNotIn("--tc", r.stdout)
+
+
+class LeadIn(unittest.TestCase):
+    """hamr:lead-in-length: the first bit 3 nm into the film, so that it is recorded on the film after the freeze lag;
+    once in one job and once over two (scenarios/lead-in and lead-in-split, made with VAMPIRE's lead-in)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.out = os.path.join(cls.tmp, "lead-in")
+        reduce.reduce([os.path.join(SCEN, "lead-in"), os.path.join(SCEN, "lead-in-split")], cls.out, workers=1)
+        cls.runs = {e["id"]: e for e in json.load(open(os.path.join(cls.out, "manifest.json")))["runs"]}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_head_model_follows_vampire(self):
+        for e in self.runs.values():
+            hc, p = e["head_check"], e["hamr"]
+            self.assertEqual((hc["B_applied"]["bad"], hc["positions"]["bad"]), (0, 0), e["id"])
+            self.assertGreater(hc["B_applied"]["rows"], 1000)
+            self.assertEqual((p["lead"], p["bits_per_track"], p["written"], p["written_source"]), (3.0, 2, 2, "log"))
+            self.assertEqual(p["nl"], round(3.0 / p["step_nm"]))
+            self.assertEqual(p["nt"], p["bits_per_track"] * p["nb"] + 2 * p["ne"] + p["nl"])
+
+    def test_first_bit_on_the_film(self):
+        e = self.runs["write"]
+        self.assertGreater(e["hamr"]["lead"] - e["freeze_lag_nm"], 0)
+        self.assertFalse([n for n in e.get("notes", []) if "first bit" in n])
+        first = [a for a in e["analysis"]["grains"] if a["bit"] == 0 and a["category"] not in ("unheated", "empty")]
+        self.assertTrue(first and all(a["intended"] for a in first), "no erased grain scored in the first bit")
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_viewer_scores_with_the_lead_in(self):
+        e = self.runs["write"]
+        self.assertEqual(viewer_scores(e, e["freeze_lag_nm"]), [[a["bit"], a["intended"], a["correct"]] for a in e["analysis"]["grains"]])
+
+    def test_two_jobs_equal_one(self):
+        a, b = self.runs["write"], self.runs["job1"]
+        self.assertEqual(len(b["segments"]), 2)
+        for k in ("hamr", "analysis", "freezing", "freeze_lag_nm", "head_check"):
+            self.assertEqual(a[k], b[k], msg=k)
+
+    def test_verify(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(self.out), 0)
+
+    def test_advice_without_a_lead_in(self):
+        # the write without a lead-in records its first bit partly off the film (lag 2.7 nm), and the reduce says so
+        out = os.path.join(self.tmp, "no-lead-in")
+        reduce.reduce([os.path.join(SCEN, "write-only")], out, workers=1, opts=dict(snapshots=False))
+        w = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
+        note = [n for n in w["notes"] if "first bit" in n]
+        self.assertEqual(len(note), 1, w.get("notes"))
+        self.assertIn(f"hamr:lead-in-length = {math.ceil(w['freeze_lag_nm'])} !nm", note[0])
+        h = vp.Hamr(os.path.join(SCEN, "write-only", "write"))
+        self.assertIn("may be recorded partly off the film", inspect.lead_in_advice(h))
+        self.assertIn("lies whole on the film", inspect.lead_in_advice(vp.Hamr(os.path.join(SCEN, "lead-in", "write"))))
