@@ -12,7 +12,7 @@ const { chromium } = require("playwright");
     await page.waitForFunction(() => document.querySelectorAll(".lane canvas").length > 0, null, { timeout: 30000 });
     await page.waitForTimeout(500);
     const lanes = await page.evaluate(() => [...document.querySelectorAll(".lane")].filter(l => l.offsetParent).map(l => {
-      const c = l.querySelector("canvas"), px = c.width && c.height ? c.getContext("2d").getImageData(0, 0, c.width, c.height).data : [];
+      const c = l.querySelector(":scope > canvas"), px = c.width && c.height ? c.getContext("2d").getImageData(0, 0, c.width, c.height).data : [];
       let drawn = false;
       for (let i = 3; i < px.length && !drawn; i += 4) drawn = px[i] !== 0;
       return { id: l.id, drawn };

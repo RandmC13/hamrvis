@@ -11,15 +11,15 @@ const { chromium } = require("playwright");
     await page.goto(`${url}#${run}`);
     await page.waitForFunction(r => window.HV_TEST && window.HV_TEST.D[r] && window.HV_TEST.S.stage === r, run, { timeout: 30000 });
     await page.waitForTimeout(300);
-    const canvas = page.locator("#lane-map canvas");
+    const canvas = page.locator("#lane-map > canvas");
     await canvas.scrollIntoViewIfNeeded();
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     // the view of the film lane: window, film y at the lane's bottom and top, pixels per nm, where the canvas is
     const view = async () => { await canvas.scrollIntoViewIfNeeded(); return page.evaluate(() => {
-      const T = window.HV_TEST, S = T.S, c = document.querySelector("#lane-map canvas"), r = c.getBoundingClientRect();
+      const T = window.HV_TEST, S = T.S, c = document.querySelector("#lane-map > canvas"), r = c.getBoundingClientRect();
       const w = c.clientWidth, h = r.height, V = T.filmScale(w, h);
       return { x0: S.win.x0, x1: S.win.x1, y0: V.y0, y1: V.y1, sx: V.sx, sy: V.sy, w, h, left: r.left + c.clientLeft, top: r.top,
-               ysec: S.ysec, sel: S.sel, dspan: S.dspan, L: T.D[S.stage].e.size_nm, mini: !document.getElementById("mini-row").hidden,
+               ysec: S.ysec, sel: S.sel, dspan: S.dspan, L: T.D[S.stage].e.size_nm, mini: !document.getElementById("overview").hidden,
                hint: !!document.getElementById("nav-hint"), fitShown: !document.getElementById("zoom-fit").hidden,
                help: getComputedStyle(document.getElementById("navhelp-pop")).display !== "none" };
     }); };
@@ -83,7 +83,8 @@ const { chromium } = require("playwright");
 
     // the overview: after zooming in, a click on it centres the view on that film point
     await page.keyboard.press("0"); await page.keyboard.press("+"); await page.keyboard.press("+"); await settle();
-    await page.locator("#minimap").scrollIntoViewIfNeeded();
+    await page.locator("#mini-thumb").scrollIntoViewIfNeeded();
+    await page.hover("#mini-thumb"); await settle();               // the thumbnail opens the larger overview over the film
     const mini = await page.locator("#minimap").boundingBox();
     await page.mouse.click(mini.x + 0.75 * mini.width, mini.y + 0.5 * mini.height);
     await rec("minimap", { target: [0.75, 0.5] });

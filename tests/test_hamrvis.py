@@ -9,6 +9,7 @@ tests/make_scenarios.py; the tests reduce each folder as a whole. They also cove
 a continuous (grain-less) film, text snapshots, one data file per MPI process, custom file names with other
 units, and caps over the grains (continuous, or in each grain's column) with tracks written in another order. tests/fidelity/ checks bundles against an independent reader of the raw files.
 """
+import base64
 import contextlib
 import functools
 import gzip
@@ -588,10 +589,10 @@ def bit_helpers(src):
 def viewer_scores(e, lag):
     """[bit, intended, correct] per grain from the viewer's own scoring code (app.js scoreGrains, run in node)."""
     src = open(APP, encoding="utf-8").read()
-    a = src.index("function scoreGrains(e, lag)")
+    a = src.index("function scoreGrains(rows, e, lag)")
     js = bit_helpers(src) + src[a:src.index("// ---", a)] + f"""
         const e = {json.dumps(dict(hamr=e["hamr"], grains=dict(x=e["grains"]["x"]), analysis=e["analysis"]))};
-        console.log(JSON.stringify(scoreGrains(e, {json.dumps(lag)}).map(a => [a.bit, a.intended, a.correct])));"""
+        console.log(JSON.stringify(scoreGrains(e.analysis.grains, e, {json.dumps(lag)}).map(a => [a.bit, a.intended, a.correct])));"""
     return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
 
 
@@ -803,10 +804,11 @@ class CappedFilm(unittest.TestCase):
 
     def test_cap_binned_apart_from_the_grains(self):
         e, cap = self.e, self.t == 2
-        self.assertEqual(e["cap_types"], [2])
-        self.assertEqual(e["cap"]["materials"], ["cap"])
-        self.assertEqual(e["cap"]["atoms"], int(cap.sum()))
-        self.assertEqual(e["cap"]["layers"], [4, 5])
+        self.assertEqual([(c["name"], c["types"], c["dir"]) for c in e["components"]], [("FePt", [0], "top"), ("cap", [2], "cap")])
+        self.assertEqual(e["components"][1]["materials"], ["cap"])
+        self.assertEqual(e["components"][1]["atoms"], int(cap.sum()))
+        self.assertEqual((e["components"][0]["layers"], e["components"][1]["layers"]), ([0, 3], [4, 5]))
+        self.assertEqual(e["snapshots"]["components"], ["top", "cap"])
         G = e["snapshots"]["grid"]
         top = np.fromfile(os.path.join(self.out, "write", "top_count.u8"), np.uint8)
         capc = np.fromfile(os.path.join(self.out, "write", "cap_count.u8"), np.uint8)
@@ -822,14 +824,15 @@ class CappedFilm(unittest.TestCase):
         G, a = e["grains"], e["analysis"]["grains"]
         only = [g for g in range(len(G["id"])) if G["magnetic_atoms"][g] == 0]
         self.assertEqual(only, [16])
-        self.assertEqual(G["cap_atoms"][16], int(((self.t == 2) & (self.g == 16)).sum()))
-        self.assertEqual(G["cap_atoms"][:16], np.bincount(self.g[self.t == 2], minlength=17)[:16].tolist())
+        self.assertEqual(G["component_atoms"][1][16], int(((self.t == 2) & (self.g == 16)).sum()))
+        self.assertEqual(G["component_atoms"][1][:16], np.bincount(self.g[self.t == 2], minlength=17)[:16].tolist())
+        self.assertEqual(G["component_atoms"][0], G["magnetic_atoms"])
         self.assertEqual(a[16]["category"], "empty")
         self.assertNotIn(16, np.fromfile(os.path.join(self.out, "write", "grain_map.i16"), np.int16))
 
     def test_grains_shown_without_the_cap(self):
         # moment-weighted grain magnetisation of the FePt atoms alone, from the per-material block of grain.txt
-        self.assertEqual(self.e["grain_series"]["cap"], "left out")
+        self.assertEqual(self.e["grain_series"]["components"], "apart")
         nG, mu = 17, {0: 2.0, 2: 1.6}
         rows = np.loadtxt(os.path.join(self.src, "grain.txt"))
         block = rows[:, 1 + 4 * nG:].reshape(len(rows), nG, 3, 4)
@@ -855,13 +858,14 @@ class CappedFilm(unittest.TestCase):
         out = os.path.join(self.tmp, "nomat-b")
         reduce.reduce([os.path.dirname(d)], out, workers=1)
         e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
-        self.assertEqual(e["grain_series"]["cap"], "included")
-        self.assertTrue(any("cap atoms over each grain" in n for n in e["notes"]))
+        self.assertEqual(e["grain_series"]["components"], "together")
+        self.assertNotIn("series", e["components"][1])
+        self.assertTrue(any("holds every component of each grain" in n for n in e["notes"]))
         # the snapshots' moment-weighted grain + cap means against grain.txt: as close as the grains alone are to theirs
         # (one time step apart); equal weights for grain and cap (1.6 and 2.0 muB here) would be further off
-        early, alone = e["checks"]["grain_txt_one_step_earlier"], self.e["checks"]["grain_txt_one_step_earlier"]
+        early = e["checks"]["grain_txt_one_step_earlier"]
         self.assertGreater(early["n"], 0)
-        self.assertLess(early["median_diff"], 1.5 * alone["median_diff"])
+        self.assertLess(early["median_diff"], 0.05)
         got = np.fromfile(os.path.join(out, "write", "grains.i16"), np.int16).reshape(-1, 17, 4) / 32767
         self.assertLess(np.abs(got - np.clip(read_grain_file(d, 17)[1], -1, 1)).max(), 1 / 32767)
 
@@ -888,6 +892,158 @@ class CappedFilm(unittest.TestCase):
         self.assertTrue(np.allclose(reduce.grains_alone(block, np.array([[0.0, 0.0]])), 0))   # no atoms: 0, as VAMPIRE
 
 
+class ThreeLayers(unittest.TestCase):
+    """Three magnetic components (scenarios/three-layers): a hard recording layer, a soft layer on it and a continuous
+    cap over both, with grain:material-magnetisation and output:material-magnetisation."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.src = os.path.join(SCEN, "three-layers", "write")
+        cls.out = os.path.join(cls.tmp, "b")
+        with contextlib.redirect_stdout(io.StringIO()):
+            reduce.reduce([os.path.dirname(cls.src)], cls.out, workers=1)
+        cls.e = json.load(open(os.path.join(cls.out, "manifest.json")))["runs"][0]
+        cls.t, cls.xyz, cls.g = read_coords(os.path.join(cls.src, "atoms-coords.data"))
+        rows = np.loadtxt(os.path.join(cls.src, "grain.txt"))
+        cls.time, cls.nG = rows[:, 0], 17
+        cls.whole = rows[:, 1:1 + 4 * cls.nG].reshape(len(rows), cls.nG, 4)
+        cls.block = rows[:, 1 + 4 * cls.nG:].reshape(len(rows), cls.nG, 4, 4)       # [frames, grains, materials, 4]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def series(self, k):
+        name = "grains.i16" if k == 0 else self.e["components"][k]["series"]
+        return np.fromfile(os.path.join(self.out, "write", name), np.int16).reshape(len(self.time), self.nG, 4) / 32767
+
+    def test_components_by_height(self):
+        C = self.e["components"]
+        self.assertEqual([(c["name"], c["types"], c["dir"], c["layers"]) for c in C],
+                         [("FePt", [0], "top", [0, 2]), ("soft", [1], "cap", [3, 3]), ("cap", [3], "cap2", [4, 5])])
+        self.assertEqual([c["atoms"] for c in C], [int((self.t == m).sum()) for m in (0, 1, 3)])
+        self.assertEqual(self.e["snapshots"]["components"], ["top", "cap", "cap2"])
+        for k, kind in enumerate(("top", "cap", "cap2")):           # each component's own columns
+            n = np.fromfile(os.path.join(self.out, "write", f"{kind}_count.u8"), np.uint8)
+            self.assertEqual(int(n.sum()), C[k]["atoms"])
+            self.assertEqual(len(os.listdir(os.path.join(self.out, "write", kind))), len(self.e["snapshots"]["frames"]))
+        # the component of each layer cell: one per atomic layer here
+        G = self.e["snapshots"]["grid"]
+        vm = np.fromfile(os.path.join(self.out, "write", "vol_material.u8"), np.uint8).reshape(G["nz"], G["vy"], G["vx"])
+        for z, k in enumerate((0, 0, 0, 1, 2, 2)):
+            self.assertEqual(set(np.unique(vm[z])) - {255}, {k})
+        self.assertEqual(self.e["grains"]["component_atoms"], [np.bincount(self.g[self.t == m], minlength=self.nG).tolist() for m in (0, 1, 3)])
+
+    def test_each_component_alone(self):
+        # each component's series: its material's block of grain.txt (one material per component here)
+        self.assertEqual(self.e["grain_series"]["components"], "apart")
+        for k, m in enumerate((0, 1, 3)):
+            want = self.block[:, :, m, :]
+            has = np.array(self.e["grains"]["component_atoms"][k]) > 0
+            got = self.series(k)
+            self.assertLess(np.abs(got[:, has, 2] * got[:, has, 3] - want[:, has, 2] * want[:, has, 3]).max(), 1e-4, k)
+        # their moment-weighted mean is VAMPIRE's whole grain magnetisation
+        W = np.array(self.e["grains"]["component_moments"])
+        v = sum(W[k][None, :, None] * self.series(k)[..., :3] * self.series(k)[..., 3:4] for k in range(3)) / np.maximum(W.sum(0), 1e-30)[None, :, None]
+        self.assertLess(np.abs(v - self.whole[..., :3] * self.whole[..., 3:4])[:, W.sum(0) > 0].max(), 1e-3)
+
+    def test_component_analysis(self):
+        # numbers of the soft layer recomputed from its own series and the head model
+        h, an = vp.Hamr(self.src), self.e["components"][1]["analysis"]["grains"]
+        rec = self.e["analysis"]["grains"]
+        m = self.series(1)
+        steps = np.rint(self.time / h.dt).astype(int)
+        gx, gy = np.array(self.e["grains"]["x"]), np.array(self.e["grains"]["y"])
+        for g, a in enumerate(an):
+            self.assertAlmostEqual(a["minM"], float(m[:, g, 3].min()), delta=1e-3)
+            low = np.nonzero(m[:, g, 3] < reduce.HEATED)[0]
+            if len(low):
+                self.assertAlmostEqual(a["T_lost"], float(h.temperature(gx[g], gy[g], steps[low[0]])), delta=0.1)
+            else:
+                self.assertNotIn("T_lost", a)
+            if "decision_step" in a and "decision_step" in rec[g]:
+                self.assertEqual(a["delay_steps"], a["decision_step"] - rec[g]["decision_step"])
+            if "parallel" in a:
+                self.assertEqual(a["parallel"], np.sign(a["final"]) == np.sign(rec[g]["final"]))
+        # scored against the recording layer's bit cells (its lag), whatever the component's own freezing T
+        bits = [h.bit_of(x, self.e["freeze_lag_nm"]) for x in gx]
+        self.assertEqual([a["bit"] for a in an], bits)
+        S = self.e["components"][1]["summary"]
+        par = [a["parallel"] for a in an if "parallel" in a]
+        self.assertEqual((S["parallel"]["n"], S["parallel"]["of"]), (sum(par), len(par)))
+        self.assertEqual(S["delay_n"], sum("delay_steps" in a for a in an))
+        self.assertEqual(S["categories"], {c: sum(a["category"] == c for a in an) for c in {a["category"] for a in an}})
+        Td = [a["T_dec"] for a in an if a["category"] not in ("unheated", "undecided", "empty") and a["T_dec"] > h.Tmin + 0.05 * (h.Tmax - h.Tmin)]
+        self.assertAlmostEqual(S["freezing"]["T"], float(np.median(Td)), delta=0.1)
+        self.assertEqual(set(self.e["components"][0]["summary"]), {"categories", "freezing", "freeze_lag_nm", "T_lost_median", "minM_median", "correct", "written"})
+
+    def test_material_curves_and_moments(self):
+        C = self.e["components"]
+        self.assertEqual([c["moments"] for c in C], [[2.0], [1.8], [1.6]])
+        self.assertEqual([c["material_atoms"] for c in C], [[c["atoms"]] for c in C])
+        self.assertIn("m3M_norm_z", self.e["output"]["columns"])
+
+    def test_given_components(self):
+        out = os.path.join(self.tmp, "given")
+        with contextlib.redirect_stdout(io.StringIO()):
+            reduce.reduce([os.path.dirname(self.src)], out, workers=1, opts=dict(components=["hard=1", "top=2,4"]))
+        e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
+        self.assertEqual([(c["name"], c["types"]) for c in e["components"]], [("hard", [0]), ("top", [1, 3])])
+        self.assertEqual(e["components_from"], "--components")
+        for bad in (["hard=1"], ["a=1", "b=1,2,4"], ["a=1,2,3,4"], ["oops"]):   # a material left out, twice, non-magnetic, no list
+            with self.assertRaises(SystemExit):
+                reduce.components(self.src, bad)
+        from hamrvis.verify import check
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(out), 0)
+
+    def test_verify_passes(self):
+        from hamrvis.verify import check
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.verify(self.out), 0)
+
+    def test_export_holds_every_component(self):
+        html = os.path.join(self.tmp, "page.html")
+        with contextlib.redirect_stdout(io.StringIO()):
+            export.export(self.out, html, grain_step=2)
+        emb = json.loads(open(html, encoding="utf-8").read().split("window.HV_EMBED=", 1)[1].split(";</script>", 1)[0])
+        for f in ("grains_cap.i16", "grains_cap2.i16", "cap_count.u8", "cap2_count.u8", "vol_material.u8"):
+            self.assertIn(f"write/{f}", emb)
+        self.assertTrue(any(k.startswith("write/cap2/") for k in emb))
+        self.assertEqual(len(gzip.decompress(base64.b64decode(emb["write/grains_cap2.i16"]))),
+                         len(gzip.decompress(base64.b64decode(emb["write/grains.i16"]))))
+
+
+class ComponentGrouping(unittest.TestCase):
+    """Materials grouped into components from a material file alone."""
+
+    def group(self, mat):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        open(os.path.join(d, "input"), "w").write("material:file = m.mat\n")
+        open(os.path.join(d, "m.mat"), "w").write(mat)
+        return [(c["name"], c["types"]) for c in reduce.components(d)]
+
+    def test_sublattices_and_alloys_merge_layers_stay_apart(self):
+        mat = "".join(f"material[{i}]:material-name={n}\nmaterial[{i}]:minimum-height={lo}\nmaterial[{i}]:maximum-height={hi}\n"
+                      for i, (n, lo, hi) in enumerate([("FePt1", 0, 0.5), ("FePt2", 0, 0.5), ("FePt3", 0, 0.5), ("fill", 0, 0.5),
+                                                       ("Co3Pt_1", 0.5, 1), ("Co3Pt_2", 0.5, 1)], 1))
+        mat += "material[4]:non-magnetic=keep\nmaterial[1]:material-element=Fe\n"
+        self.assertEqual(self.group(mat), [("FePt", [0, 1, 2]), ("Co3Pt", [4, 5])])
+
+    def test_core_and_shell_and_joined_names(self):
+        mat = ("material[1]:material-name=core\nmaterial[1]:core-shell-size=0.5\n"
+               "material[2]:material-name=shell\n"                                       # VAMPIRE's default size 1
+               "material[3]:material-name=\"Fe\"\nmaterial[3]:minimum-height=0.8\n"
+               "material[4]:material-name=Pt\nmaterial[4]:minimum-height=0.8\n")
+        self.assertEqual(self.group(mat), [("core", [0]), ("shell", [1]), ("Fe+Pt", [2, 3])])
+
+    def test_one_alloy_in_two_layers(self):
+        mat = "material[1]:material-name=FePt\nmaterial[1]:maximum-height=0.5\nmaterial[2]:material-name=FePt\nmaterial[2]:minimum-height=0.5\n"
+        self.assertEqual(self.group(mat), [("FePt (0–0.5)", [0]), ("FePt (0.5–1)", [1])])
+
+
 class CappedGrains(unittest.TestCase):
     """A cap made per grain (scenarios/capped-grains): the cap material lies in each grain's column, without
     material:continuous, so its atoms carry the grain IDs and the gaps hold none."""
@@ -906,18 +1062,18 @@ class CappedGrains(unittest.TestCase):
         shutil.rmtree(cls.tmp)
 
     def test_cap_found_from_the_heights(self):
-        self.assertEqual(reduce.cap_types(self.src), [2])
-        self.assertEqual(self.e["cap"]["atoms"], int((self.t == 2).sum()))
-        self.assertEqual(reduce.cap_types(os.path.join(SCEN, "two-tracks", "write")), [])     # one magnetic layer: no cap
+        self.assertEqual([c["types"] for c in reduce.components(self.src)], [[0], [2]])
+        self.assertEqual(self.e["components"][1]["atoms"], int((self.t == 2).sum()))
+        self.assertEqual([c["types"] for c in reduce.components(os.path.join(SCEN, "two-tracks", "write"))], [[0]])   # one magnetic layer
 
     def test_cap_on_each_grain_and_none_between(self):
         G = self.e["grains"]
-        self.assertEqual(G["cap_atoms"], np.bincount(self.g[self.t == 2], minlength=len(G["id"])).tolist())
+        self.assertEqual(G["component_atoms"][1], np.bincount(self.g[self.t == 2], minlength=len(G["id"])).tolist())
         self.assertTrue(all(n > 0 for n in G["magnetic_atoms"]))                              # no cap-only grain
         top = np.fromfile(os.path.join(self.out, "write", "top_count.u8"), np.uint8)
         capc = np.fromfile(os.path.join(self.out, "write", "cap_count.u8"), np.uint8)
         self.assertEqual(int(((capc > 0) & (top == 0)).sum()), 0)                             # the cap only over grains
-        self.assertEqual(self.e["grain_series"]["cap"], "left out")
+        self.assertEqual(self.e["grain_series"]["components"], "apart")
 
     def test_verify_passes(self):
         from hamrvis.verify import check
@@ -934,8 +1090,8 @@ class CappedGrains(unittest.TestCase):
         e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
         self.assertNotIn("snapshots", e)
         self.assertTrue(any("not the data files" in n for n in e["notes"]))
-        self.assertEqual(e["grain_series"]["cap"], "included")   # no atoms to weigh the materials: the cap stays in
-        self.assertEqual((e["head_check"]["positions"]["bad"], e["cap_types"]), (0, [2]))
+        self.assertEqual(e["grain_series"]["components"], "together")   # no atoms to weigh the materials: one series of both
+        self.assertEqual((e["head_check"]["positions"]["bad"], [c["types"] for c in e["components"]]), (0, [[0], [2]]))
         from hamrvis.verify import check
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(check.verify(out), 0)

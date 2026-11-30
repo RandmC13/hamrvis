@@ -74,10 +74,13 @@ atom picture. Snapshots dominate the disk use: one binary snapshot of an 8.7M-at
 choice costs. Keep `hamr:active-window` snapshots as they are: hamrvis reads them (see
 [Runs it adapts to](#runs-it-adapts-to)).
 
-**A cap over the grains.** Magnetic materials above the lowest magnetic layer (a cap, per grain or continuous) are
-shown apart from the grains (see [Runs it adapts to](#runs-it-adapts-to)). Add `grain:material-magnetisation` after `grain:magnetisation` so that the
-grain views and the write analysis use the grains alone: VAMPIRE's `grain:magnetisation` includes the cap atoms over
-each grain, which keep their direction while the laser erases the grain.
+**Several magnetic materials.** hamrvis groups the magnetic materials into components (a recording layer, a cap, a soft
+layer, a core and a shell; see [Runs it adapts to](#runs-it-adapts-to)) and shows each apart. Add
+`grain:material-magnetisation` after `grain:magnetisation` so that each component has its own grain series and write
+analysis: VAMPIRE's `grain:magnetisation` holds every component of a grain, so a cap that keeps its direction while the
+laser erases the grain under it would hide the erasure. It makes `grain.txt` larger: one more block of the same size per
+material (`hamrvis inspect` gives the size). Add `output:material-magnetisation` (cheap) for each component's M_z
+against time in the timeline.
 
 **Chained runs.** Run each stage (relax, write, read, anneal, ...) in its own folder and chain them with checkpoints as
 usual; hamrvis orders them by the time each started. Keep the same output keywords in jobs that continue one run.
@@ -243,7 +246,7 @@ the space-time diagram, the write analysis and the Run details. The ◐ button s
 ### Industry units
 
 The units button in the header names the units shown, **SI units** or **Industry units**; click it to switch
-(remembered). Industry units are those of the recording industry. Only what is
+(SI until you choose otherwise; your choice is remembered for each bundle). Industry units are those of the recording industry. Only what is
 shown changes; the bundle, the write analysis and the command line stay in SI.
 
 | Quantity | SI (default) | Industry units |
@@ -278,10 +281,12 @@ Controls that do not apply to the run or its data are hidden or greyed out.
 
 | Control | Options | Notes |
 |---|---|---|
-| Film view | Grains · Atom columns · One layer · Cap | Grains: one colour per grain from `grain.txt`. Atom columns: the mean spin of each column of atoms through the film (about 40 atoms). One layer: one atomic layer, cells of 2 × 2 sites by default. Cap (runs with a continuous layer): the mean spin of each column of cap atoms; Grains and Atom columns then hold the grain atoms only. Atom views show the nearest snapshot |
-| Layer | slider, `z <x> nm` | One-layer view only: which atomic layer; with a cap, `· cap` or `· grains` says which part it is |
+| Film view | Grains · Atom columns · One layer | Grains: one colour per grain from `grain.txt`. Atom columns: the mean spin of each column of atoms through the film (about 40 atoms), of the component selected. One layer: one atomic layer, cells of 2 × 2 sites by default. Atom views show the nearest snapshot |
+| Component | Whole grain · one button per component | Runs of several magnetic components: which one the Grains colours, the grain inspector's m_z, the space–time panel, the bits lane, the write analysis and the Atom columns show. Each component has its own grain series and analysis with `grain:material-magnetisation`; Whole grain is their moment-weighted mean (VAMPIRE's `grain:magnetisation`), scored with the recording layer's analysis, and its atom columns hold every component. A component without a series of its own (no `grain:material-magnetisation`) has its atom columns only |
+| Layer | slider, `z <x> nm` | One-layer view only: which atomic layer, and the component(s) in it |
 | Smooth | off · 2 × 2 · 4 × 4 · 8 × 8 | Atom views coloured by m_z or m_z vs intended. Averages neighbouring pixels on screen (empty pixels stay empty; the data and the tooltip are unchanged). A column averages only ~40 atoms, so an erased region looks speckled rather than white without it |
-| Colour by | m_z · m_z vs intended · Peak T · Lowest \|m\| | m_z: blue (down) to red (up). m_z vs intended: green where it matches the bit written there, ochre where not, grey for grains the laser never erased (writes only). Peak T: the highest laser temperature each point reaches in the run (head model needed). Lowest \|m\|: the lowest magnetisation length each grain or column reaches in the run, which shows where the laser erased the film |
+| Colour by | m_z · m_z vs intended · Peak T · Lowest \|m\| · Material | m_z: blue (down) to red (up). m_z vs intended: green where it matches the bit written there, ochre where not, grey for grains the laser never erased (writes only). Peak T: the highest laser temperature each point reaches in the run (head model needed). Lowest \|m\|: the lowest magnetisation length each grain or column reaches in the run, which shows where the laser erased the film (the recording layer's columns). Material (One layer, runs of several components): a colour per component, also in the x–z section; the inspector lists the colours |
+| Material outlines | checkbox | Runs of several components: lines between cells of two components in One layer and the x–z section, over any colouring, so m_z stays readable while showing where each material is |
 | Sensor z, Reader width | sliders; width 1–40 nm (default 10) | Read-back runs: the height of the stray-field map (it opens at the layer holding the field when only probe cells were computed, else at 55 % of the film height) and the width of the band the read-back waveform averages |
 | Bit cells | checkbox | Writes: every bit's region on every track, shifted upstream by the freeze lag, and the band hotter than the freezing temperature (the part of the track that can be written) |
 | Bit polarity | checkbox (after Bit cells) | Outlines each cell's part inside that band in the colour of its mean m_z (atom-weighted over the grain pieces it holds; grey if \|m_z\| < 0.05) and marks ✓ / ✗ against the bit where the cell is wide enough; field-free `0` bits get no mark |
@@ -295,8 +300,9 @@ together, on the others in x. The − + buttons zoom about the middle of the vie
 opened on. That view holds the whole film unless the film is too long to read at full width or taller than its lane;
 then a ↔ button (or F) shows the whole film, smaller, centred in the lane with the lane's background around it. A film too flat to read at full width opens on its first part; a film
 taller than its lane shows part of its height, with a scroll bar at the right edge and its y range under the lane.
-While not all of the film is in view, an overview under the axis boxes the part in view: click or drag on it to
-move there. For a write, *follow head* keeps the head in view (any zoom or pan turns it off). The section line (the
+While not all of the film is in view, a thumbnail of the whole film appears under the Film lane's title, at the
+film's true shape. Hover over it (or focus it with Tab) to show it larger beside it, with its grains, the head and a
+box around the part in view: click or drag on it to move there. For a write, *follow head* keeps the head in view (any zoom or pan turns it off). The section line (the
 dashed line on the film) moves when you click the film, or drag from the line itself. A short hint over the film says
 how to move about until you first zoom or pan; afterwards, hover the **?** beside the Film lane's title for the same
 list. Hovering any lane draws one crosshair through all of them with its x.
@@ -374,10 +380,12 @@ freeze lag, bit correctness). [how-it-works.md](how-it-works.md) gives the sourc
 
 With no grain selected it shows the run's facts: for a write, grains and bits correct now and at the end, freeze lag,
 freezing temperature, head field and speed, bits written, bit length and laser temperatures, with a legend for the
-isotherms and the head box; for other runs, program, integrator, temperature, steps and grains. Hover a grain or click
+isotherms and the head box (and with several components, their colours); for other runs, program, integrator, temperature, steps and grains. Hover a grain or click
 to keep it: its outcome (✓ intended, ✗ wrong, outside bits, undecided, not erased), position, magnetic atoms, m_z,
 |m|, intended bit, final m_z, decision moment and what it felt then (temperature, head field, field at the grain, how
-far behind the laser and off the track centre), peak temperature and lowest |m|. Below, its life story: laser
+far behind the laser and off the track centre), peak temperature and lowest |m|. With several components, a table
+gives each component of the grain: its atoms, m_z now, lowest |m|, the temperature at its decision and its outcome
+(from its own analysis). Below, its life story: laser
 temperature, |m|, m_z and field felt against time around its hottest moment (*whole run* shows all of it); the green
 line marks the decision, the other line the current time. Click the chart to go there.
 
@@ -400,11 +408,21 @@ head field at decision* (full field, field reversal, field off). *How these are 
 rules. A bundle reduced before hamrvis 0.9.1 shows a warning that its outcomes come from the older analysis: reduce it
 again.
 
+With several components the analysis is the selected component's (Whole grain, or one without a series of its own,
+shows the recording layer's, and the heading says so). Every component is scored against the same bit cells, at the
+recording layer's lag, so the bits do not move when you switch component; its own freezing temperature is shown
+beside them. A *Components* table lists every component with its own analysis: erased grains, freezing temperature
+and the lag it alone would give, the median temperature
+at which it lost its order, its median lowest |m|, in how many grains it ends parallel to the recording layer, the
+median delay of its decision after the recording layer's (ps, and nm the head moved), and its score. A line under the
+table says how each component follows the recording layer.
+
 ### Run details
 
 The source folders, when and with which hamrvis it was reduced, the viewer version, the jobs a run was continued in,
-bits written and reported, the track order (`hamr:track-order`), the cap (its materials, height, atoms,
-whether the grain magnetisation includes it, and any grain ID that holds cap atoms only), snapshots (and any
+bits written and reported, the track order (`hamr:track-order`), the components (each one's materials, height and
+atoms, whether the grain magnetisation holds them apart or together, and any grain ID that holds no recording layer),
+snapshots (and any
 left out as unreadable), the freezing temperature and lag with their
 source, and every note the reduce made (see [Messages](#messages-and-troubleshooting)). Under *Checks made when
 reducing*: the head model against VAMPIRE's head positions and `B_applied` column, the stored column values against the
@@ -473,13 +491,16 @@ Nothing is tied to one run. The reducer reads everything from the run's own file
 - tracks, bits per track and the bit sequence follow VAMPIRE's rules (`hamr:number-of-bits`, `track-size`,
   `track-padding`, single-tone or user-defined sequences, field-free `0` bits), and the tracks are written in the order
   of `hamr:track-order`; the extra snapshots of `hamr:save-track-states` are read like the others;
-- a cap: the magnetic materials above the lowest magnetic layer (by their `minimum-height` / `maximum-height`), whether
-  made per grain or continuous across the film. Its atoms are left out of the grain map, the grain outlines, centres
-  and atom counts and the atom columns, and get their own columns (the Cap view); the layer views and the x–z section
-  keep them, marked as cap. A continuous cap's atoms over the gaps get a grain ID of their own from VAMPIRE, which
-  hamrvis lists as no grain ("no magnetic atoms") and leaves out of the analysis. With
-  `grain:material-magnetisation` the grain series is the grains alone, the moment-weighted sum of their non-cap
-  materials; without it, VAMPIRE's grain magnetisation with the cap atoms, and a note says so;
+- several magnetic materials: grouped into components, the materials with the same `minimum-height`,
+  `maximum-height` and `core-shell-size` (so FePt1, FePt2, FePt3 of one layer are one component, "FePt"; a cap, a
+  soft layer, a core and its shell are each one), named by their common stem; the lowest is the recording layer, scored
+  against the bits; `--components NAME=1,2,3 ...` (material numbers, the recording layer first) groups them yourself.
+  The grain map, outlines, centres and atom counts are the recording layer's; each component has its own atom
+  columns, its place in the layer views and the x–z section, and with `grain:material-magnetisation` its own grain
+  series and write analysis (freezing temperature, where it lost its order, lowest \|m\|, whether it ends parallel to
+  the recording layer and how long after it it is decided). A continuous layer's atoms over the gaps get a grain ID
+  of their own from VAMPIRE, which hamrvis lists as no grain of the recording layer ("no magnetic atoms"). Without
+  `grain:material-magnetisation` the grain series is VAMPIRE's grain magnetisation of every component, and a note says so;
 - the head field follows `sim:min/maximum-applied-field-strength`, rise/fall times and the field direction;
 - `grain.txt` columns follow the input's `grain:` keywords in order (`time-steps` or `real-time` etc.); a `grain.txt`
   hamrvis cannot read (no `grain:magnetisation`, or an unknown keyword before it) leaves out the grain views with a
@@ -563,7 +584,8 @@ warnings are printed in the log and the run goes on; notes are stored in the bun
 | `the folder holds atoms-coords.meta but not the data files it lists` | The snapshots stayed where the run was made: no atom views. Copy `atoms-coords*.data` and `spins-*.data` next to their `.meta` files, or reduce on the cluster |
 | `the coordinate files hold no grain IDs (older text format)` | Grain shapes stay VAMPIRE's approximate Voronoi outlines |
 | note `no grain-coordinates.txt` | Not a granular system: atom views only |
-| note `the grain magnetisation of grain.txt includes the atoms of the continuous layer (cap) ...` | Add `grain:material-magnetisation` (and keep the coordinate files) to see the grains alone; the snapshots' grain averages are then not compared with `grain.txt` |
+| note `the grain magnetisation of grain.txt holds every component of each grain (...)` | Add `grain:material-magnetisation` (and keep the coordinate files) to see each component alone, with its own analysis |
+| `--components ...: each magnetic material (...) must be in exactly one component` and similar | `--components` lists every magnetic material once, as `NAME=1,2,3` with the material numbers of the material file |
 | note `grain.txt has no time column: frame times assumed from grain:output-rate` | Add `grain:real-time` for exact times |
 | `head model differs from VAMPIRE's record: ...` | hamrvis's head model does not match VAMPIRE's head positions or `B_applied`: report it, with the run's input |
 | note `bits written per track (w of n) taken from VAMPIRE's bit loop, as the log has no whole track` | The log stopped before a track ended; the count follows VAMPIRE's code |

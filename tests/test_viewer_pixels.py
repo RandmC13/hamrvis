@@ -130,10 +130,17 @@ class Expect:
                 low = np.minimum(1.0, R.g[:, :, 3].min(0) / R.gs)
                 return "s", np.where(g >= 0, idx_seq(1 - low[gg]), VOID)
         G = R.grid
-        if view == "cap":       # the cap's own columns, coloured like the atom columns
+        if view == "atoms" and cap.get("kind"):   # a component's own columns, or every component's (all): atom-weighted
             ix, iy, a, k = self.cols(x, y, G["pitch_nm"])
             ok = (ix >= 0) & (ix < G["nx"]) & (iy >= 0) & (iy < G["ny"])
-            v = self.snapshot(f, "cap").reshape(3, G["ny"], G["nx"])[2, np.clip(iy, 0, G["ny"] - 1), np.clip(ix, 0, G["nx"] - 1)]
+            ix, iy = np.clip(ix, 0, G["nx"] - 1), np.clip(iy, 0, G["ny"] - 1)
+            sv = sw = 0
+            for kd in (R.kinds if cap["kind"] == "all" else [cap["kind"]]):
+                n = R.counts[kd][iy, ix].astype(float)
+                v = self.snapshot(f, kd).reshape(3, G["ny"], G["nx"])[2, iy, ix]
+                sv, sw = sv + np.where(n > 0, np.nan_to_num(v) * n, 0), sw + n
+            with np.errstate(invalid="ignore", divide="ignore"):
+                v = np.where(sw > 0, sv / sw, np.nan)
             return "m", np.where(ok & (v == v), idx_div(np.nan_to_num(v)), VOID)
         if view == "atoms":
             ix, iy, a, k = self.cols(x, y, G["pitch_nm"])
@@ -158,7 +165,11 @@ class Expect:
             else:
                 iz = np.full(x.shape, cap["layer"])
             ok = (ix >= 0) & (ix < G["vx"]) & (iy >= 0) & (iy < G["vy"]) & (iz >= 0) & (iz < G["nz"])
-            v = vol[np.clip(iz, 0, G["nz"] - 1), np.clip(iy, 0, G["vy"] - 1), np.clip(ix, 0, G["vx"] - 1)]
+            at = (np.clip(iz, 0, G["nz"] - 1), np.clip(iy, 0, G["vy"] - 1), np.clip(ix, 0, G["vx"] - 1))
+            if mode == "material":   # the component of each layer cell, from vol_material.u8
+                vm = np.fromfile(os.path.join(R.d, "vol_material.u8"), np.uint8).reshape(G["nz"], G["vy"], G["vx"])[at].astype(int)
+                return "mat", np.where(ok & (vm != 255), vm, VOID)
+            v = vol[at]
             return "m", np.where(ok & (v == v), idx_div(np.nan_to_num(v)), VOID)
         raise AssertionError(f"no expectation for {view}/{mode}")
 
@@ -169,7 +180,7 @@ class Expect:
         good |= (ent == MID) & (np.abs(px - self.mid).max(1) <= 1)
         if lut:
             L = self.luts[lut]
-            for dk in (-1, 0, 1):
+            for dk in ((0,) if lut == "mat" else (-1, 0, 1)):   # categories: the colour itself
                 k = np.clip(ent + dk, 0, 255)
                 good |= (ent >= 0) & (np.abs(px - L[k]).max(1) <= 1)
         return good
@@ -228,9 +239,11 @@ class ViewerPixels(unittest.TestCase):
             F = Film(cap, R.e["size_nm"])
             x = F.xy(q, r)[0]
             iz = np.floor((cap["H"] - (r + 0.5)) / cap["H"] * G["nz"]).astype(int)
-            if R.e.get("cap") and R.e["cap"].get("layers"):    # the dashed line at the bottom of the cap and its labels
-                yc = cap["H"] * (1 - R.e["cap"]["layers"][0] / G["nz"])
-                keep = (np.abs(r + 0.5 - yc) > 3) & ~((q > q.max() - 60) & (np.abs(r + 0.5 - yc) < 20))
+            starts = sorted({c["layers"][0] for c in R.e.get("components") or [] if c.get("layers")})
+            if len(starts) > 1:    # the dashed line where each component's layers start, and their names at the right
+                keep = q < q.max() - 70
+                for z in starts[1:]:
+                    keep &= np.abs(r + 0.5 - cap["H"] * (1 - z / G["nz"])) > 3
                 q, r, px = q[keep], r[keep], px[keep]
             ok = np.zeros(len(q), bool)
             for dq, dr in OFFSETS:
@@ -348,7 +361,7 @@ class ViewerPixels(unittest.TestCase):
             self.check_bundle(b)
 
 
-scenario_tests(ViewerPixels, ("chain", "two-tracks", "continuous", "capped", "capped-grains"))
+scenario_tests(ViewerPixels, ("chain", "two-tracks", "continuous", "capped", "capped-grains", "three-layers"))
 
 
 if __name__ == "__main__":

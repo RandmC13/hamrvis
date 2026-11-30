@@ -96,7 +96,8 @@ def run_report(r, opts):
         nG = len(vp.read_grain_coordinates(d))
         if not os.path.exists(vp.grain_path(d)):
             say(f"  grain views   no: {nG} grains but no grain.txt (add grain:magnetisation and grain:real-time)")
-        else:
+        gbytes = 0
+        if os.path.exists(vp.grain_path(d)):
             try:
                 vp.grain_columns(d, nG)
                 frames = sum(_table_rows(vp.grain_path(x)) for x in r.dirs)
@@ -111,12 +112,21 @@ def run_report(r, opts):
                     f"{' (estimated from the file size)' if est else ''} ({_mb(gbytes)} in the bundle)")
             except ValueError as err:
                 say(f"  grain views   no: grain.txt not usable: {err}")
-        caps = red.cap_types(d)
-        if caps:
-            alone = all(vp.material_block(x, nG, len(red.material_moments(d))) is not None for x in r.dirs)
-            series = "" if not os.path.exists(vp.grain_path(d)) else "; grain series " + (
-                "of the grains alone (grain:material-magnetisation)" if alone else "includes the cap (add grain:material-magnetisation for the grains alone)")
-            say(f"  cap           materials {', '.join(str(m + 1) for m in caps)} (above the lowest magnetic layer): shown apart from the grains{series}")
+        comps = red.components(d, opts.get("components"))
+        if len(comps) > 1:
+            n_mat = len(red.material_moments(d))
+            apart = all(vp.material_block(x, nG, n_mat) is not None for x in r.dirs)
+            for k, c in enumerate(comps):
+                say(f"  {'components' if k == 0 else '':14s}{c['name']}: materials {', '.join(str(t + 1) for t in c['types'])}, "
+                    f"heights {c['height'][0]:g}-{c['height'][1]:g}" + (" (recording layer)" if k == 0 else ""))
+            if apart:
+                size += gbytes * (len(comps) - 1)
+                say(f"                each component's grain series and analysis from grain:material-magnetisation "
+                    f"(+{len(comps) - 1} grain series in the bundle)")
+            elif os.path.exists(vp.grain_path(d)):
+                gm = os.path.getsize(vp.grain_path(d))
+                say(f"                grain.txt has no grain:material-magnetisation: the grain series holds every component "
+                    f"together; with it each is shown alone (grain.txt about {1 + n_mat}x larger, ~{_mb(gm * (1 + n_mat))})")
     # atoms
     cfiles = vp.coord_files(d)
     snaps = red.run_snapshots(r.dirs, inp.num("sim:time-step", 1e-15, "time")) if cfiles else []
@@ -138,7 +148,8 @@ def run_report(r, opts):
         g.nz = max(1, int(round(Lz * 10 / g.pz)))   # first atoms may miss layers
         bits = opts.get("precision", 8)
         kept = len(snaps[::opts.get("every", 1)])
-        top, vol = 3 * g.nx * g.ny * bits // 8, 3 * g.nz * g.vy * g.vx * bits // 8
+        n_comp = max(1, len(red.components(d, opts.get("components"))))     # columns of each component
+        top, vol = 3 * g.nx * g.ny * bits // 8 * n_comp, 3 * g.nz * g.vy * g.vx * bits // 8
         gz = (GZ_TOP, GZ_VOL) if bits == 8 else (1.0, 1.0)
         snap_bytes = kept * (top * gz[0] + (vol * gz[1] if opts.get("volume", True) else 0))
         if opts.get("snapshots", True):

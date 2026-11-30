@@ -205,23 +205,19 @@ def _material_keys(run):
     return parse_input(path) if name and os.path.isfile(path) else {}
 
 
-def cap_materials(run):
-    """0-based magnetic materials of a cap: every magnetic material whose minimum height is at or above the highest
-    maximum height of the materials that start lowest (src/create assigns materials to atoms by height; defaults 0, 1)."""
+def material_components(run):
+    """0-based magnetic materials of each component, the lowest first: materials whose minimum-height,
+    maximum-height and core-shell-size (VAMPIRE's defaults 0, 1, 1) are all the same form one; ordered by those three
+    numbers. [] without a material file."""
     keys = _material_keys(run)
     ids = sorted({int(re.match(r"material\[(\d+)\]", k).group(1)) for k in keys if re.match(r"material\[\d+\]", k)})
     off = {int(re.match(r"material\[(\d+)\]", k).group(1)) for k in keys if re.match(r"material\[\d+\]:non-magnetic$", k)}
-    lo, hi = {}, {}
+    shape = {}
     for m in ids:
-        if m in off:
-            continue
-        lo[m] = float(keys.get(f"material[{m}]:minimum-height", ("0", ""))[0])
-        hi[m] = float(keys.get(f"material[{m}]:maximum-height", ("1", ""))[0])
-    if not lo:
-        return []
-    bottom = min(lo.values())
-    ceiling = max(hi[m] for m in lo if lo[m] == bottom)
-    return [m - 1 for m in sorted(lo) if lo[m] >= ceiling - 1e-9]
+        if m not in off:
+            shape[m] = tuple(float(keys.get(f"material[{m}]:{k}", (d, ""))[0])
+                             for k, d in (("minimum-height", "0"), ("maximum-height", "1"), ("core-shell-size", "1")))
+    return [[m - 1 for m in sorted(shape) if shape[m] == sh] for sh in sorted(set(shape.values()))]
 
 
 def grain_magnetisation_alone(run, n_grains, types, grains, leave_out):

@@ -43,7 +43,8 @@ const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", lay
             z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
             win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, follow: true,
             lag: { mode: "inferred", custom: 0, centres: "" },     // freeze lag used to score the write (viewer state only)
-            units: "si" };                                              // "si" or "industry" (see U)
+            units: "si",                                              // "si" or "industry" (see U)
+            comp: null, matLines: false };                            // component selected (null: the run's first with its own analysis); material outlines
 const D = {};                                                    // per-stage data, filled by loadStage
 const REC = {};                                                  // the values each chart last drew, read back by the tests
 const $ = id => document.getElementById(id);
@@ -131,9 +132,9 @@ function Model(p) {
 // ------------------------------------------------------------------------------------------------ write scoring
 // Port of reduce.write_analysis's grain-to-bit assignment: grain g lies in bit floor((x + lag) / BL) of its track and
 // is intended to point along that bit's field. Category, decision and final state do not depend on the lag.
-function scoreGrains(e, lag) {
+function scoreGrains(rows, e, lag) {
   const p = e.hamr, seq = p.sequence, n = p.bits_per_track;
-  return e.analysis.grains.map((a, g) => {
+  return rows.map((a, g) => {
     const b = bitOf(p, e.grains.x[g], lag), k = a.track * n + b;
     const intended = Math.sign((b >= 0 && b < n && k < seq.length ? seq[k] : 0) * p.field_uz) || 0;
     const scored = a.category !== "unheated" && a.category !== "undecided" && a.category !== "empty";
@@ -186,16 +187,8 @@ async function loadStage(st) {
   d.nG = e.grains.id.length;
   if (e.grain_series) {
     const nF = e.grain_series.frames, nL = e.grain_series.lead.length;
-    const gt = e.grain_series.dtype || "i16";                  // grains.i16 (x 1/32767) or grains.f32 (exact)
-    d.gs = gt === "f32" ? 1 : 32767;
-    if (e.grain_series.overview) {                             // too long to hold: blocks of frames on demand, overview for whole-run views
-      d.g = { blocks: new Map(), T: gt === "f32" ? Float32Array : Int16Array, path: `${st}/grains.${gt}` };
-      d.g.frames = Math.max(1, Math.ceil(16e6 / (d.nG * 4 * d.g.T.BYTES_PER_ELEMENT)));
-      d.ov = new Int16Array(await getBuf(`${st}/grains_overview.i16`));
-      d.ovB = e.grain_series.overview.bins;
-    } else d.g = gt === "f32" ? new Float32Array(await getBuf(`${st}/grains.f32`)) : new Int16Array(await getBuf(`${st}/grains.i16`));
+    Object.assign(d, { nF, nL }, await loadSeries(d, "grains", ""));
     d.lead = new Float64Array(await getBuf(`${st}/grain_lead.f64`));
-    Object.assign(d, { nF, nL });
     d.time = Float64Array.from({ length: nF }, (_, f) => d.lead[f * nL]);
     if (d.ov) await loadFrame(d, nF - 1);                      // the final state is always wanted
     d.steps = Float64Array.from(d.time, t => Math.round(t / e.dt));
@@ -212,20 +205,27 @@ async function loadStage(st) {
     d.grid = e.snapshots.grid;
     d.topCount = new Uint8Array(await getBuf(`${st}/top_count.u8`));
     d.minm = new Uint8Array(await getBuf(`${st}/min_m.u8`));
-    d.top = new Map(); d.vol = new Map(); d.cap = new Map();
-    if (e.snapshots.cap) d.capCount = new Uint8Array(await getBuf(`${st}/cap_count.u8`));   // the cap atoms' own columns
+    d.vol = new Map();
+    d.counts = { top: d.topCount };
+    for (const kind of colKinds(e)) {                          // columns of each component: top (the recording layer), cap, cap2, ...
+      d[kind] = new Map();
+      if (kind !== "top") d.counts[kind] = new Uint8Array(await getBuf(`${st}/${kind}_count.u8`));
+    }
+    if (comps(e).length > 1 && has(`${st}/vol_material.u8`)) d.volMat = await tryBuf(`${st}/vol_material.u8`).then(b => b && new Uint8Array(b));
   }
   if (e.dipole) d.B = new Float32Array(await getBuf(`${st}/dipole.f32`));
   if (e.hamr) d.model = Model(e.hamr);
   d.an0 = e.analysis && e.hamr ? e.analysis.grains : null;            // as reduced; d.an is rescored at the lag in use
-  d.an = d.an0 ? scoreGrains(e, lagOf(e).lag) : e.analysis ? e.analysis.grains : null;
-  return (D[st] = d);
+  d.parts = await loadParts(d);
+  D[st] = d;
+  useComp(d);
+  return d;
 }
 // snapshot grid encodings (reduce --precision): array type, scale, empty-pixel marker
 const SNAP = { i8: [Int8Array, 127, -128], i16: [Int16Array, 32767, -32768], f32: [Float32Array, 1, NaN] };
 const snapPath = (d, kind, idx) => `${d.st}/${kind}/${String(idx).padStart(8, "0")}.${d.e.snapshots.dtype || "i8"}.gz`;
 const snapVal = (a, i) => { const v = a[i]; return v === a.E || v !== v ? NaN : v / a.S; };   // NaN: no atoms
-// Snapshot arrays kept per kind (top, vol, cap): at most 80, and at most SNAP_BYTES of them, so the fine layer grids of a
+// Snapshot arrays kept per kind (top, vol, each component's columns): at most 80, and at most SNAP_BYTES of them, so the fine layer grids of a
 // large film (tens of MB each) cannot fill the browser's memory; the oldest go first, never the one just loaded
 const SNAP_BYTES = 400e6;
 function trimSnaps(cache, keep) {
@@ -279,6 +279,7 @@ async function loadBlock(d, b) {
 const loadFrame = (d, f) => loadBlock(d, Math.floor(f / d.g.frames));
 const frameReady = (d, f) => !d.ov || !!frameBlock(d, f);
 function gv(d, f, g, c) {
+  if (!d.g) return NaN;                                           // a component without a grain series of its own
   if (!d.ov) return d.g[(f * d.nG + g) * 4 + c];
   const a = frameBlock(d, f);
   return a ? a[((f % d.g.frames) * d.nG + g) * 4 + c] : NaN;
@@ -292,13 +293,14 @@ function frameAt(d, step) {                                       // last frame 
 }
 const _minGrain = {};
 function minGrainM(d, g) {
-  if (!_minGrain[d.st]) {
+  const key = `${d.st}|${d.comp}`;
+  if (!_minGrain[key]) {
     const a = new Float32Array(d.nG).fill(1);
     if (d.ov) { for (let b = 0; b < d.ovB; b++) for (let k = 0; k < d.nG; k++) a[k] = Math.min(a[k], d.ov[(b * d.nG + k) * 4 + 2] / 32767); }
     else for (let f = 0; f < d.nF; f++) for (let k = 0; k < d.nG; k++) a[k] = Math.min(a[k], gml(d, f, k));
-    _minGrain[d.st] = a;
+    _minGrain[key] = a;
   }
-  return _minGrain[d.st][g];
+  return _minGrain[key][g];
 }
 // written as intended at frame f: erased at some point in the run, and pointing along its bit's field now
 const okAt = (d, f, a, g) => a.intended !== 0 && Math.sign(gmz(d, f, g)) === a.intended;
@@ -322,8 +324,11 @@ const wantOf = (d, g) => {                                        // intended z 
 // older bundles store it as Tc, Tc_kind, Tc_source and Tc_n (hamrvis 1.1.0 and earlier)
 const freezingOf = e => e.freezing ? { T: e.freezing.T, given: e.freezing.kind === "given", n: e.freezing.n }
   : { T: e.Tc, given: e.Tc_kind === "given" || e.Tc_source === "given on the command line", n: e.Tc_n };
+// the freezing temperature of the component selected (information: its bits and score use the recording layer's)
+const compFreezing = e => { const c = compOf(e), F = c && c.summary && c.summary.freezing;
+  return F ? { T: F.T, given: false, n: F.n, name: c.name } : freezingOf(e); };
 // the lag in use for a write run W (entry) and where it comes from
-function lagOf(W) {
+function lagOf(W) {                                              // every component is scored against the recording layer's bits
   const L = S.lag, given = freezingOf(W).given;
   if (L.mode === "none") return { lag: 0, src: "none" };
   if (L.mode === "custom") return { lag: L.custom, src: "custom" };
@@ -333,10 +338,11 @@ function lagOf(W) {
   }
   return { lag: W.freeze_lag_nm || 0, src: given ? "from the given freezing T" : "inferred" };
 }
+const inferredLag = W => W.freeze_lag_nm || 0;
 const lagText = W => { const l = lagOf(W); return `lag ${fmt(l.lag, 2)} nm (${l.src})`; };
 const writeOf = d => d.e.hamr ? d.e : d.e.ref ? S.M.byId[d.e.ref] : null;
 function applyLag() {   // rescore every loaded write and drop what was built from the old lag
-  for (const d of Object.values(D)) if (d.an0) { d.an = scoreGrains(d.e, lagOf(d.e).lag); delete d.bitIdx; }
+  for (const d of Object.values(D)) if (d.an0) useComp(d);
   for (const k in _cells) delete _cells[k];
   _st = null; _stCache.clear();                                   // the space-time image colours against the intended bit
   syncControls(); drawAnalysis(); drawDetails(); redraw();
@@ -396,6 +402,96 @@ function grainColour(d, f, g) {
   if (S.colour === "agree") { const w = wantOf(d, g); return w ? rgbOf(LUT.agree, idxDiv(gmz(d, f, g) * w)) : LUT.mid; }
   return rgbOf(LUT.m, idxDiv(gmz(d, f, g)));
 }
+
+// ------------------------------------------------------------------------------------------------ components
+// The magnetic components of a run (reduce: materials grouped by height range), the recording layer first. A part is
+// what the component selector shows: a grain series (null without one), the write analysis it is scored with (its own,
+// or the recording layer's), and the atom columns of the atom views (a component's own, or "all" of them together).
+const comps = e => e.components || [];
+const colKinds = e => (e.snapshots && e.snapshots.components) || ["top"];
+async function loadSeries(d, stem, suffix) {                     // grains.i16 or a component's grains_<dir>.i16
+  const e = d.e, gt = e.grain_series.dtype || "i16", T = gt === "f32" ? Float32Array : Int16Array, out = { gs: gt === "f32" ? 1 : 32767 };
+  if (e.grain_series.overview) {                                 // too long to hold: blocks of frames on demand, overview for whole-run views
+    out.g = { blocks: new Map(), T, path: `${d.st}/${stem}.${gt}` };
+    out.g.frames = Math.max(1, Math.ceil(16e6 / (d.nG * 4 * T.BYTES_PER_ELEMENT)));
+    out.ov = new Int16Array(await getBuf(`${d.st}/grains_overview${suffix}.i16`));
+    out.ovB = e.grain_series.overview.bins;
+  } else out.g = new T(await getBuf(`${d.st}/${stem}.${gt}`));
+  return out;
+}
+// the whole grain from its components' series: their moment-weighted mean, as VAMPIRE forms grain:magnetisation
+function wholeGrain(d, parts) {
+  const W = d.e.grains.component_moments, n = d.nF * d.nG, out = new Int16Array(4 * n), sc = parts[0].gs;
+  for (let i = 0; i < n; i++) {
+    const g = i % d.nG; let x = 0, y = 0, z = 0, w = 0;
+    parts.forEach((P, k) => { const o = 4 * i, l = P.g[o + 3] / sc * W[k][g]; x += P.g[o] / sc * l; y += P.g[o + 1] / sc * l; z += P.g[o + 2] / sc * l; w += W[k][g]; });
+    if (!w) continue;
+    x /= w; y /= w; z /= w; const m = Math.hypot(x, y, z), r = m ? 1 / m : 0;
+    out.set([x * r, y * r, z * r, m].map(v => Math.round(Math.max(-1, Math.min(1, v)) * 32767)), 4 * i);
+  }
+  return { g: out, gs: 32767 };
+}
+async function loadParts(d) {
+  const e = d.e, C = comps(e), base = { g: d.g, ov: d.ov, ovB: d.ovB, gs: d.gs };
+  const rec = d.an0, own = k => k === 0 ? rec : rec && C[k].analysis ? C[k].analysis.grains.map((a, g) => ({ track: rec[g].track, peakT: rec[g].peakT, ...a })) : null;
+  const kinds = colKinds(e), kind = k => kinds[k] || null;
+  if (C.length < 2) return [{ key: 0, label: C[0] ? C[0].name : "", series: base, an0: rec, own: true, kind: "top" }];
+  const gs = e.grain_series, apart = gs && (gs.components === "apart" || gs.cap === "left out");
+  if (!apart)   // one grain series of every component together (or none): the components only have their atom columns
+    return [{ key: "whole", label: "Whole grain", series: base, an0: rec, own: true, kind: "all" },
+      ...C.map((c, k) => ({ key: k, label: c.name, series: null, an0: rec, own: false, kind: kind(k) }))];
+  const parts = [];
+  for (const [k, c] of C.entries())
+    parts.push({ key: k, label: c.name, series: k === 0 ? base : c.series ? await loadSeries(d, c.series.replace(/\.\w+$/, ""), `_${c.dir}`) : null,
+      an0: own(k) || rec, own: !!own(k), kind: kind(k) });
+  // shortcut: the whole grain is built from series held whole; a long series (read in blocks) offers its components only
+  if (parts.every(P => P.series && !P.series.ov) && e.grains.component_moments)
+    parts.unshift({ key: "whole", label: "Whole grain", series: wholeGrain(d, parts.map(P => P.series)), an0: rec, own: false, kind: "all" });
+  return parts;
+}
+const partOf = d => d.parts.find(P => P.key === S.comp) || d.parts.find(P => P.own) || d.parts[0];
+// switch a run to the part selected (S.comp): its series, analysis (scored at its lag) and columns
+function useComp(d) {
+  const P = partOf(d);
+  Object.assign(d, { g: null, ov: null, ovB: 0, gs: 1 }, P.series || {});
+  d.comp = P.key; d.part = P;
+  d.an = d.an0 ? partRows(d, P) : d.e.analysis ? d.e.analysis.grains : null;
+  delete d.bitIdx; delete _cells[d.st];
+}
+// the component whose numbers (freezing T, lag) apply to write W: the one selected, when it has its own analysis
+const compOf = W => { const d = D[W.id], P = d && d.part; return P && P.own && typeof P.key === "number" && P.key > 0 ? comps(W)[P.key] : null; };
+// the material palette (Colour by Material): colour-blind-safe categories (Okabe and Ito), by component
+const MAT_COLOURS = ["#0072b2", "#e69f00", "#009e73", "#cc79a7", "#56b4e9", "#d55e00", "#f0e442", "#000000"];
+const matRgb = k => hex(MAT_COLOURS[k % MAT_COLOURS.length]);
+const colKind = d => (d.part && d.part.kind) || "top";           // the atom columns shown: a component's, or "all"
+// magnetic atoms per column of the columns shown ("all": every component's; u8 counts, capped at 255)
+function colCount(d, kind = colKind(d)) {
+  if (kind !== "all") return d.counts[kind] || d.topCount;
+  if (!d._allCount) { d._allCount = new Uint16Array(d.topCount.length); for (const c of Object.values(d.counts)) c.forEach((n, i) => { d._allCount[i] += n; }); }
+  return d._allCount;
+}
+// mean m_z (component c = 0, 1, 2) of the columns shown at snapshot idx, i => value (NaN: no atoms); null while loading.
+// "all": the atom-weighted mean of every component's column, as one column of all the grain's atoms
+function colValue(d, idx, kind = colKind(d), c = 2) {
+  const G = d.grid, n = G.nx * G.ny;
+  if (kind !== "all") { const a = snapArray(d, kind, idx); return a ? i => snapVal(a, c * n + i) : a; }
+  const kinds = colKinds(d.e), arrs = kinds.map(k => snapArray(d, k, idx));
+  if (arrs.some(a => !a)) return arrs.some(a => a === null) ? null : undefined;
+  return i => { let v = 0, w = 0; kinds.forEach((k, j) => { const m = d.counts[k][i]; if (m) { v += snapVal(arrs[j], c * n + i) * m; w += m; } }); return w ? v / w : NaN; };
+}
+// boundaries between components on a grid of nx x ny cells (k(ix, iy): component, 255 none), as lines on cell edges
+// between two cells of different components; X(i), Y(j): canvas position of cell edge i, j. Only the cells in
+// ix0 .. ix1 are looked at (the part in view).
+function matLines(ctx, nx, ny, k, X, Y, ix0 = 0, ix1 = nx) {
+  ctx.beginPath();
+  for (let j = 0; j < ny; j++) for (let i = Math.max(0, ix0); i < Math.min(nx, ix1); i++) {
+    const a = k(i, j); if (a === 255) continue;
+    if (i + 1 < nx) { const b = k(i + 1, j); if (b !== 255 && b !== a) { ctx.moveTo(X(i + 1), Y(j)); ctx.lineTo(X(i + 1), Y(j + 1)); } }
+    if (j + 1 < ny) { const b = k(i, j + 1); if (b !== 255 && b !== a) { ctx.moveTo(X(i), Y(j + 1)); ctx.lineTo(X(i + 1), Y(j + 1)); } }
+  }
+  ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.5; ctx.stroke();
+}
+const compName = (e, kind) => { const k = colKinds(e).indexOf(kind); return k >= 0 && comps(e)[k] ? comps(e)[k].name : ""; };
 
 // ------------------------------------------------------------------------------------------------ canvas helpers
 const dpr = () => window.devicePixelRatio || 1;
@@ -528,19 +624,34 @@ function followHead(d) {
   const V = filmScale(w, lane);
   if (V.scrolled && (h.y < V.y0 + .15 * (V.y1 - V.y0) || h.y > V.y1 - .15 * (V.y1 - V.y0))) setY(h.y - .5 * (V.y1 - V.y0));
 }
-// the whole film at a glance with the part in view boxed, while not all of it is in view; drag it to move the view
-const miniH = () => Math.max(16, Math.min(60, Math.round(($("minimap").clientWidth || 1000) * Ly() / Lx())));
+// the whole film at a glance, at its true shape, with the head and the part in view boxed, while not all of it is in
+// view: a thumbnail in the Film lane's gutter, and over the film while it is hovered or focused a larger copy to click
+// or drag on. Size: wmax wide at most and hmax tall at most, whichever binds first (true shape either way)
+function miniSize(wmax, hmax) {
+  const h = wmax * Ly() / Lx();
+  return h <= hmax ? [wmax, Math.max(6, Math.round(h))] : [Math.max(12, Math.round(hmax * Lx() / Ly())), hmax];
+}
 function drawMinimap() {
-  const d = cur(), c = $("minimap"), V = filmScale(laneW(), filmH(laneW()));
-  const show = span() < Lx() - 1e-9 || V.scrolled;
+  const V = filmScale(laneW(), filmH(laneW())), show = !!$("lane-map") && (span() < Lx() - 1e-9 || V.scrolled);
   $("zoom-fit").hidden = maxSpan() <= S.dspan + 1e-9;               // the opening view already shows the whole film: ⌂ does it
-  $("mini-row").hidden = !show;
+  $("overview").hidden = !show;
   if (!show) return;
-  const { ctx, w, h } = fit(c, miniH()), L = Lx(), sy = h / Ly(), M = d.e.grain_map;
+  const head = $("overview").parentElement, gw = Math.max(40, head.clientWidth - 10);   // the gutter, less the head's padding
+  drawOverview($("mini-thumb"), ...miniSize(gw, 90), V);
+  if ($("overview").matches(":hover, :focus-within, .held")) drawOverview($("minimap"), ...miniSize(Math.min(640, Math.max(240, 0.6 * laneW())), 260), V);
+  $("follow").checked = S.follow;
+  $("follow").parentElement.hidden = !cur().model;
+}
+function drawOverview(c, w, h, V) {
+  const d = cur(), r = dpr();
+  c.style.width = w + "px"; c.style.height = h + "px";
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
+  const ctx = c.getContext("2d"); ctx.setTransform(r, 0, 0, r, 0, 0);
+  const L = Lx(), sy = h / Ly(), M = d.e.grain_map;
   ctx.clearRect(0, 0, w, h); ctx.fillStyle = css("--lane"); ctx.fillRect(0, 0, w, h);
   if (M && d.gmap) {                                               // the grains in the colours of the film lane
     const pal = Array.from({ length: d.nG }, (_, g) => grainColour(d, S.f, g)), r = dpr(), W = Math.round(w * r), H = Math.round(h * r);
-    const img = cached(drawMinimap, `${d.st}|${W}|${H}|${LUT.void}|${pal.join(";")}`, () => {
+    const img = cached(c, `${d.st}|${W}|${H}|${LUT.void}|${pal.join(";")}`, () => {
       const o = off(W, H), x = o.getContext("2d"), im = x.createImageData(W, H), gg = aGeo(d, M.pitch_nm);
       const ix = Array.from({ length: W }, (_, i) => Math.min(M.nx - 1, Math.max(0, pixOf(gg, (i + .5) / W * L))));
       for (let j = 0; j < H; j++) {
@@ -561,8 +672,6 @@ function drawMinimap() {
   const y0 = Math.max(0, V.y0), y1 = Math.min(Ly(), V.y1), x0 = Math.max(0, S.win.x0), x1 = Math.min(L, S.win.x1);
   ctx.beginPath(); ctx.rect(x0 / L * w + .75, h - y1 * sy + .75, Math.max(3, (x1 - x0) / L * w - 1.5), Math.max(3, (y1 - y0) * sy - 1.5));
   haloStroke(ctx, css("--ink"), 1.5);
-  $("follow").checked = S.follow;
-  $("follow").parentElement.hidden = !d.model;
 }
 
 // ------------------------------------------------------------------------------------------------ lanes
@@ -607,13 +716,13 @@ function drawFilm(ctx, w, h) {
     if (shownWrite(d)) note = [note, `${S.M.byId[e.ref].title}, ${e.state ? stateText(e) : "final state"}`].filter(Boolean).join("; ");
   } else {
     let img = pixelImage(d, view, V, w, h);
-    const key = `${d.st}|${view}|${S.colour}|${S.layer}|${S.smooth}`;
+    const key = `${d.st}|${view}|${S.colour}|${S.layer}|${S.smooth}|${d.comp}`;
     if (img) _lastPix = { img, key };
     else if (_lastPix && _lastPix.key === key) img = _lastPix.img;   // next snapshot still loading: no blank frame
     if (img) putFilm(ctx, img, w);
     const s = nearestSnap(d, d.steps[S.f]);
     if (s) note = snapLabel(d, s);
-    if (e.cap) note = [note, view === "cap" ? "cap atoms only" : view === "atoms" ? "grain atoms only (the cap has its own view)" : ""].filter(Boolean).join("; ");
+    if (comps(e).length > 1 && view === "atoms") note = [note, colKind(d) === "all" ? "atoms of every component" : `${compName(e, colKind(d))} atoms only`].filter(Boolean).join("; ");
   }
   // overlays below are in film coordinates: x * sx, h - y * sy
   world();
@@ -629,6 +738,12 @@ function drawFilm(ctx, w, h) {
     const o = g >= 0 && e.grains.outline[g]; if (!o) continue;
     ctx.beginPath(); o.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, h - y * sy) : ctx.moveTo(x * sx, h - y * sy)); ctx.closePath();
     haloStroke(ctx, css(col), lw);
+  }
+  if (view === "layer" && S.matLines && d.volMat) {   // boundaries between components in this layer
+    const G = d.grid, gg = aGeo(d, lp(G)), n = G.vx * G.vy, o = S.layer * n;
+    if (gg.p * sx >= 2) matLines(ctx, G.vx, G.vy, (i, j) => d.volMat[o + j * G.vx + i], i => (gg.o + i * gg.p) * sx, j => h - (gg.o + j * gg.p) * sy,
+      pixOf(gg, S.win.x0) - 1, pixOf(gg, S.win.x1) + 2);
+    else note = [note, "material outlines: zoom in to see them"].filter(Boolean).join("; ");
   }
   ctx.setLineDash([5, 4]); ctx.lineWidth = 1; ctx.strokeStyle = css("--ink"); ctx.globalAlpha = .5;
   const yl = h - S.ysec * sy; ctx.beginPath(); ctx.moveTo(0, yl); ctx.lineTo(fw, yl); ctx.stroke();
@@ -773,13 +888,17 @@ function smoothed(key, val, nx, ny, k) {
 // pixel images (atom columns or one layer) at data resolution
 function pixelImage(d, view, V, w, h) {
   const G = d.grid, vc = LUT.void;
-  const count = view === "cap" ? d.capCount : d.topCount;
+  const count = colCount(d);
   if (S.colour === "peak" && d.model) {
     const p = d.model.p;
     const gg = aGeo(d, G.pitch_nm), cx = pixC(d, G.pitch_nm);
     return filmImage(V, G.nx, G.ny, i => count[i] ? rgbOf(LUT.s, idxSeq((d.model.peakT(cx(i % G.nx), cx(Math.floor(i / G.nx))) - p.Tmin) / (p.Tmax - p.Tmin))) : vc, w, h, false, gg);
   }
   if (S.colour === "minm") return filmImage(V, G.nx, G.ny, i => d.topCount[i] ? rgbOf(LUT.s, idxSeq(1 - d.minm[i] / 255)) : vc, w, h, false, aGeo(d, G.pitch_nm));
+  if (S.colour === "material" && view === "layer" && d.volMat) {   // the component of each layer cell
+    const n = G.vx * G.vy, o = S.layer * n;
+    return filmImage(V, G.vx, G.vy, i => d.volMat[o + i] === 255 ? vc : matRgb(d.volMat[o + i]), w, h, false, aGeo(d, lp(G)));
+  }
   const s = nearestSnap(d, d.steps[S.f]);
   if (!s) return null;
   const agree = S.colour === "agree" && d.gmap;
@@ -789,9 +908,9 @@ function pixelImage(d, view, V, w, h) {
     return rgbOf(LUT.m, idxDiv(v));
   };
   const k = S.smooth, sm = (key, val, nx, ny) => { if (k < 2) return val; const o = smoothed(`${d.st}|${key}|${k}`, val, nx, ny, k); return i => o[i]; };
-  if (view === "atoms" || view === "cap") {
-    const kind = view === "cap" ? "cap" : "top", a = snapArray(d, kind, s.index); if (!a) return null;
-    const val = sm(`${kind}|${s.index}`, i => snapVal(a, 2 * G.nx * G.ny + i), G.nx, G.ny);
+  if (view === "atoms") {
+    const kind = colKind(d), v = colValue(d, s.index, kind); if (!v) return null;
+    const val = sm(`${kind}|${s.index}`, v, G.nx, G.ny);
     return filmImage(V, G.nx, G.ny, i => col(val(i), i), w, h, false, aGeo(d, G.pitch_nm));
   }
   const a = snapArray(d, "vol", s.index); if (!a) return null;
@@ -812,14 +931,17 @@ function filmTip(x, y) {
   if (d.snaps && S.view !== "grains") {
     const G = d.grid, gg = aGeo(d, G.pitch_nm), ix = pixOf(gg, x), iy = pixOf(gg, y);
     const s = nearestSnap(d, d.steps[S.f]);
-    const capView = S.view === "cap", kind = capView ? "cap" : "top", tipKey = capView ? "tipCap" : "tipTop";
-    let a = s && snapArray(d, kind, s.index);
+    const kind = S.view === "atoms" ? colKind(d) : "top", tipKey = `tip|${kind}`, many = comps(e).length > 1;
+    let a = s && colValue(d, s.index, kind);
     if (a) d[tipKey] = a; else a = d[tipKey];   // while the next snapshot loads (playback), keep the one shown, as the film does
     if (a && ix >= 0 && ix < G.nx && iy >= 0 && iy < G.ny) {
-      const v = snapVal(a, 2 * G.nx * G.ny + iy * G.nx + ix), i = iy * G.nx + ix;
-      if (capView) rows.push([mk("cap column m<sub>z</sub>", "r"), v !== v ? "–" : fmt(v, 2)], [mk("cap atoms in column", "r"), d.capCount[i]]);
-      else rows.push([mk("column m<sub>z</sub>", "r"), v !== v ? "–" : fmt(v, 2)], [mk(d.capCount ? "grain atoms in column" : "atoms in column", "r"), d.topCount[i]],
-                     [mk("lowest column |m|", "r"), fmt(d.minm[i] / 255, 2)]);
+      const v = a(iy * G.nx + ix), i = iy * G.nx + ix, who = !many ? "" : kind === "all" ? "" : `${compName(e, kind)} `;
+      rows.push([mk(`${who}column m<sub>z</sub>`, "r"), v !== v ? "–" : fmt(v, 2)], [mk(many ? `${kind === "all" ? "magnetic" : who.trim()} atoms in column` : "atoms in column", "r"), colCount(d, kind)[i]]);
+      if (kind === "top") rows.push([mk("lowest column |m|", "r"), fmt(d.minm[i] / 255, 2)]);
+    }
+    if (S.view === "layer" && d.volMat) {
+      const ix2 = pixOf(aGeo(d, lp(G)), x), iy2 = pixOf(aGeo(d, lp(G)), y), k = ix2 >= 0 && ix2 < G.vx && iy2 >= 0 && iy2 < G.vy ? d.volMat[(S.layer * G.vy + iy2) * G.vx + ix2] : 255;
+      if (k !== 255) rows.push(["component", comps(e)[k].name]);
     }
   }
   if (d.model) rows.push([mk("laser T now", "c"), U.temp(d.model.T(x, y, d.steps[S.f]))], [mk("peak laser T", "c"), U.temp(d.model.peakT(x, y))]);
@@ -830,13 +952,13 @@ function filmTip(x, y) {
   }
   if (g >= 0) {
     rows.push(["grain", e.grains.id[g]]);
-    if (e.grains.cap_atoms) rows.push(["cap atoms over it", e.grains.cap_atoms[g]]);
+    if (e.grains.component_atoms) comps(e).forEach((c, k) => { if (k) rows.push([`${c.name} atoms`, e.grains.component_atoms[k][g]]); });
     if (d.g) rows.push([mk("m<sub>z</sub>", "r"), fmt(gmz(d, S.f, g), 3)], [mk("|m|", "r"), fmt(gml(d, S.f, g), 3)]);
     if (d.an) rows.push([mk("outcome", "i"), outcome(d.an[g])]);
   }
   return kv(rows);
 }
-const CAT = { "full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not erased", "undecided": "undecided", "empty": "no magnetic atoms" };
+const CAT = { "decided": "decided", "full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not erased", "undecided": "undecided", "empty": "no magnetic atoms" };
 const outcome = a => !isErased(a) || a.category === "undecided" || !a.intended ? CAT[a.category]
   : `${a.correct ? "✓" : "✗"} ${CAT[a.category]}`;
 
@@ -857,25 +979,40 @@ function xzLane() {
         else setNote("xz", [s ? "loading" : "no snapshot"]);
         return;
       }
-      const n = G.vx * G.vy, iy = Math.max(0, Math.min(G.vy - 1, pixOf(aGeo(d, lp(G)), S.ysec)));
-      const img = gridImage(G.vx, G.nz, i => { const v = snapVal(a, 2 * G.nz * n + Math.floor(i / G.vx) * n + iy * G.vx + (i % G.vx));
+      const n = G.vx * G.vy, iy = Math.max(0, Math.min(G.vy - 1, pixOf(aGeo(d, lp(G)), S.ysec))), M = d.volMat;
+      const mat = S.colour === "material" && M, lines = S.matLines && M;
+      const img = gridImage(G.vx, G.nz, i => { const ix = i % G.vx, iz = Math.floor(i / G.vx), j = iz * n + iy * G.vx + ix;
+        if (mat) return M[j] === 255 ? LUT.void : matRgb(M[j]);
+        const v = snapVal(a, 2 * G.nz * n + j);
         return v !== v ? LUT.void : rgbOf(LUT.m, idxDiv(v)); }, aGeo(d, lp(G)), { p: 1, o: 0 }, 0, G.nz, w, h);
       putImage(ctx, img, w, 0, h);
       this._last = { img, s, st: d.st };
-      const cap = d.e.cap && d.e.cap.layers;
-      if (cap) {   // the cap layers above the dashed line, layer 0 at the bottom
-        const yc = h * (1 - cap[0] / G.nz);
+      if (lines) { const gg = aGeo(d, lp(G)), xp = i => X(gg.o + i * gg.p, w);
+        matLines(ctx, G.vx, G.nz, (i, z) => M[z * n + iy * G.vx + i], xp, z => h * (1 - z / G.nz), pixOf(gg, S.win.x0) - 1, pixOf(gg, S.win.x1) + 2); }
+      const layered = comps(d.e).filter(c => c.layers);
+      if (layered.length > 1) {   // each component's layers: a dashed line at the bottom of each above the lowest, its name in its layers
         ctx.setLineDash([5, 4]); ctx.strokeStyle = css("--ink"); ctx.globalAlpha = .8; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(0, yc); ctx.lineTo(w, yc); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+        const lows = [...new Set(layered.map(c => c.layers[0]))].filter(z => z > Math.min(...layered.map(c => c.layers[0])));
+        for (const z of lows) { const yc = h * (1 - z / G.nz); ctx.beginPath(); ctx.moveTo(0, yc); ctx.lineTo(w, yc); ctx.stroke(); }
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
         ctx.font = `600 11px ${css("--font")}`; ctx.textAlign = "right"; ctx.lineJoin = "round";
-        for (const [txt, y] of [["cap", Math.max(11, yc - 4)], ["grains", Math.min(h - 3, yc + 12)]]) {
-          ctx.strokeStyle = css("--lane"); ctx.lineWidth = 3; ctx.strokeText(txt, w - 6, y); ctx.fillStyle = css("--ink"); ctx.fillText(txt, w - 6, y);
+        const used = [];
+        for (const c of layered) {
+          const y = Math.max(11, Math.min(h - 3, h * (1 - (c.layers[0] + c.layers[1] + 1) / 2 / G.nz) + 4));
+          if (used.some(u => Math.abs(u - y) < 11)) continue;   // core and shell in the same layers: one name
+          used.push(y);
+          ctx.strokeStyle = css("--lane"); ctx.lineWidth = 3; ctx.strokeText(c.name, w - 6, y); ctx.fillStyle = css("--ink"); ctx.fillText(c.name, w - 6, y);
         }
         ctx.lineJoin = "miter";
       }
-      setNote("xz", [`y ${fmt(S.ysec)} nm`, cap && "cap above the dashed line", `atom layers z ${fmt(G.z0_nm || 0, 2)}–${fmt((G.z0_nm || 0) + (G.nz - 1) * G.pitch_z_nm, 2)} nm, ×${+(h / (G.nz * G.pitch_z_nm) / (w / span())).toFixed(1)}`, snapLabel(d, s)]);
+      setNote("xz", [`y ${fmt(S.ysec)} nm`, layered.length > 1 && "dashed: where each component's layers start", mat && "coloured by component", lines && "solid: boundaries between components", `atom layers z ${fmt(G.z0_nm || 0, 2)}–${fmt((G.z0_nm || 0) + (G.nz - 1) * G.pitch_z_nm, 2)} nm, ×${+(h / (G.nz * G.pitch_z_nm) / (w / span())).toFixed(1)}`, snapLabel(d, s)]);
     },
-    hover(x, y, ev, h) { const G = cur().grid; return kv([["x", `${fmt(x)} nm`], ["z", `${fmt((G.z0_nm || 0) + ((1 - y / h) * G.nz - .5) * G.pitch_z_nm)} nm`]]); },
+    hover(x, y, ev, h) {
+      const d = cur(), G = d.grid, iz = Math.max(0, Math.min(G.nz - 1, Math.floor((1 - y / h) * G.nz)));
+      const ix = pixOf(aGeo(d, lp(G)), x), iy = Math.max(0, Math.min(G.vy - 1, pixOf(aGeo(d, lp(G)), S.ysec)));
+      const k = d.volMat && ix >= 0 && ix < G.vx ? d.volMat[(iz * G.vy + iy) * G.vx + ix] : 255;
+      return kv([["x", `${fmt(x)} nm`], ["z", `${fmt((G.z0_nm || 0) + ((1 - y / h) * G.nz - .5) * G.pitch_z_nm)} nm`], k !== 255 && ["component", comps(d.e)[k].name]]);
+    },
     yMode: "px",
   };
 }
@@ -1133,6 +1270,7 @@ function waveform(d, y = S.ysec) {
 function setNote(id, parts) { const n = $("note-" + id); if (n) n.innerHTML = parts.filter(Boolean).map(p => `<span>${p}</span>`).join(""); }
 function buildLanes() {
   const d = cur();
+  $("ov-park").appendChild($("overview"));                         // keep the overview (and its listeners) while the lanes go
   for (const id of ["lanes-top", "lanes-bottom"]) $(id).querySelectorAll(".lane").forEach(n => n.remove());
   LANES = []; S.tip = null;
   if (d.e.hamr && d.an) LANES.push(bitsLane());
@@ -1145,7 +1283,8 @@ function buildLanes() {
     el.innerHTML = `<div class="lane-head">${L.title}${L.head ? L.head() : ""}</div><canvas aria-label="${L.title.replace(/<[^>]+>/g, "")}"></canvas><div class="note" id="note-${L.id}"></div>`;
     $("lanes-" + L.group).appendChild(el);
     if (L.bind) L.bind(el);
-    L.canvas = el.querySelector("canvas");
+    L.canvas = el.querySelector(":scope > canvas");
+    if (L.id === "map") el.querySelector(".lane-head").appendChild($("overview"));   // the whole film, under the Film title
     const pos = ev => { const c = L.canvas, r = c.getBoundingClientRect(); return [ev.clientX - r.left - c.clientLeft, ev.clientY - r.top, c.clientWidth, r.height]; };   // inside the canvas's side margins
     const xy = ev => { const [px, py, w, h] = pos(ev), V = filmScale(w, h); return [XI(px, w), L.yMode ? py : (h - py) / V.sy + V.y0, h]; };
     // film lanes (L.scroll) zoom and pan in x and y; the others in x. Drag: pan, or move the section line when the
@@ -1315,10 +1454,11 @@ function drawScrub() {
     const series = [];
     if (il >= 0) series.push({ key: "M_l", v: r => d.out[r * nc + il], col: css("--muted"), lo: 0, hi: 1 });
     if (iz >= 0) series.push({ key: "M_z", v: r => d.out[r * nc + iz] * (il >= 0 ? d.out[r * nc + il] : 1), col: css("--ink"), lo: -1, hi: 1 });
+    series.push(...componentCurves(d, nc));
     REC.scrub = { w, t1, mode: rows <= SCRUB_ALL_ROWS ? "rows" : "minmax", series: [] };
     for (const s of series) {
       const rec = [];
-      ctx.strokeStyle = s.col; ctx.lineWidth = 1.5; ctx.beginPath();
+      ctx.strokeStyle = s.col; ctx.lineWidth = s.thin ? 1 : 1.5; ctx.beginPath();
       const yOf = v => h - 3 - (v - s.lo) / (s.hi - s.lo) * (h - 6), tOf = r => tcol >= 0 ? d.out[r * nc + tcol] : r / rows * t1;
       if (rows <= SCRUB_ALL_ROWS) {
         const stepR = Math.max(1, Math.floor(rows / (w * 2)));
@@ -1339,12 +1479,28 @@ function drawScrub() {
   }
   const has = n => d.out && d.cols.some(c => c.endsWith(n));
   setNote("scrub", [has("M_norm_l") && "grey: |M| of the film, 0 at the bottom to 1 at the top",
+    componentCurves(d, 1).length && "coloured: M<sub>z</sub> of each component (output:material-magnetisation)",
     has("M_norm_z") && "dark: M<sub>z</sub>, −1 at the bottom to +1 at the top", d.model && "bands: bits as written in time (red ↑, blue ↓)", "marker: now"]);
   const x = tx(S.f);
   ctx.fillStyle = css("--ink"); ctx.fillRect(x - 1, 0, 2, h);
   ctx.beginPath(); ctx.moveTo(x - 6, 0); ctx.lineTo(x + 6, 0); ctx.lineTo(x, 8); ctx.fill();
   c.setAttribute("aria-valuemin", 0); c.setAttribute("aria-valuemax", d.nF - 1); c.setAttribute("aria-valuenow", S.f);
   c.setAttribute("aria-valuetext", timeText(d, d.time[S.f]));
+}
+
+// M_z of each component against time, from output:material-magnetisation (VAMPIRE's m<k>M_norm_* columns, one per
+// material, each normalised by its own moment): the mean over the component's materials weighted by atoms x moment
+function componentCurves(d, nc) {
+  const C = comps(d.e);
+  if (C.length < 2 || !d.out || !C.every(c => c.material_atoms && c.moments)) return [];
+  const col = n => d.cols.indexOf(n), out = [];
+  C.forEach((c, k) => {
+    const parts = c.types.map((t, j) => ({ z: col(`m${t}M_norm_z`), l: col(`m${t}M_norm_l`), w: c.material_atoms[j] * c.moments[j] })).filter(p => p.z >= 0 && p.l >= 0 && p.w > 0);
+    if (!parts.length) return;
+    const W = parts.reduce((s, p) => s + p.w, 0);
+    out.push({ key: `M_z ${c.name}`, v: r => parts.reduce((s, p) => s + p.w * d.out[r * nc + p.z] * d.out[r * nc + p.l], 0) / W, col: MAT_COLOURS[k % MAT_COLOURS.length], lo: -1, hi: 1, thin: true });
+  });
+  return out;
 }
 
 // ------------------------------------------------------------------------------------------------ space-time
@@ -1397,7 +1553,7 @@ function drawSt() {
   const c = $("st"), rows = stRows(d), left = 44, top = 16, bot = 20;
   const rowH = Math.min(8, 520 / rows.length), H = top + bot + rowH * rows.length;
   const { ctx, w, h } = fit(c, H), pw = w - left - 4;
-  const key = `${S.stage}|${S.stAll}|${S.colour}|${rows.length}|${document.documentElement.dataset.theme || ""}`;
+  const key = `${S.stage}|${cur().comp}|${S.stAll}|${S.colour}|${rows.length}|${document.documentElement.dataset.theme || ""}`;
   if ((!_st || _st.key !== key) && !(_st = _stCache.get(key))) {
     const A = d.g, agree = S.colour === "agree";   // whole series here (no overview): read it directly, as gmz does
     const img = d.ov || d.nF > ST_MAX_FRAMES || d.nF * rows.length > ST_MAX_PIXELS ? stResampled(d, rows, pw, rowH * rows.length) : pixImage(d.nF, rows.length, i => { const f = i % d.nF, r = rows.length - 1 - Math.floor(i / d.nF), g = rows[r];
@@ -1460,7 +1616,7 @@ function stPick(ev) {
 // ------------------------------------------------------------------------------------------------ inspector
 function drawInspector() {
   const d = cur(), e = d.e, el = $("inspector"), g = S.hov >= 0 ? S.hov : S.sel;
-  if (g < 0) { el.innerHTML = `<h2>${stageTitle(S.stage)}</h2>` + kv(stageFacts(S.stage)) + fieldSummary(d) + (d.model ? legendHtml() : ""); return; }
+  if (g < 0) { el.innerHTML = `<h2>${stageTitle(S.stage)}</h2>` + kv(stageFacts(S.stage)) + fieldSummary(d) + materialKey(d) + (d.model ? legendHtml() : ""); return; }
   const a = d.an && d.an[g];
   let chip = "";
   if (a) chip = !isErased(a) ? `<span class="chip none">${CAT[a.category]}</span>` : a.category === "undecided" ? `<span class="chip none">undecided</span>`
@@ -1477,10 +1633,30 @@ function drawInspector() {
       [mk("behind laser", "c"), `${fmt(a.lag_dec)} nm`], [mk("off track centre", "c"), `${fmt(a.dy)} nm`]);
     rows.push([mk("peak T", "c"), U.temp(a.peakT)], [mk("lowest |m|", "r"), fmt(a.minM, 3)]);
   }
-  el.innerHTML = `<h2>Grain ${e.grains.id[g]} ${chip}</h2>` + kv(rows) +
+  el.innerHTML = `<h2>Grain ${e.grains.id[g]} ${chip}</h2>` + kv(rows) + grainComponents(d, g) +
     (d.g && d.nF > 1 ? `<svg id="story" role="img" aria-label="Grain history"></svg>` + (d.model ? `<label class="toggle"><input type="checkbox" id="story-all" ${S.storyAll ? "checked" : ""}> whole run</label>` : "") : "");
   if (d.g && d.nF > 1) drawStory(d, g, a);
   const cb = $("story-all"); if (cb) cb.onchange = () => { S.storyAll = cb.checked; redraw(); };
+}
+// one row per component of grain g: its atoms, m_z now, lowest |m|, laser T at its decision, outcome (its own analysis)
+function grainComponents(d, g) {
+  const W = shownWrite(d) || d, e = W.e, C = comps(e), CA = e.grains.component_atoms;
+  if (C.length < 2 || !CA) return "";
+  const f = W === d ? S.f : writtenFrame(d);
+  const rows = C.map((c, k) => {
+    const P = W.parts.find(p => p.key === k), ser = P && P.series, V = ser && Object.assign(Object.create(W), { ov: null, ovB: 0 }, ser);
+    const a = P && P.own ? partRows(W, P)[g] : null, here = CA[k][g];
+    return `<tr${W.comp === k ? ' class="on"' : ""}><td>${c.name}</td><td class="num">${here.toLocaleString()}</td>
+      <td class="num">${here && V ? fmt(gmz(V, f, g), 3) : "–"}</td><td class="num">${a ? fmt(a.minM, 3) : "–"}</td>
+      <td class="num">${a && a.T_dec != null ? U.temp(a.T_dec) : "–"}</td><td>${a && here ? outcome(a) : "–"}</td></tr>`;
+  }).join("");
+  return `<table class="mini comps"><tr><th>component</th><th>atoms</th><th>${mk("m<sub>z</sub>", "r")}</th><th>${mk("lowest |m|", "r")}</th><th>${mk("T decided", "c")}</th><th>${mk("outcome", "i")}</th></tr>${rows}</table>`;
+}
+// the analysis rows of part P scored at the lag in use (the recording layer's: the bits are the same for every component)
+function partRows(d, P) {
+  const lag = lagOf(d.e).lag;
+  if (!P._sc || P._sc.lag !== lag) P._sc = { lag, rows: scoreGrains(P.an0, d.e, lag) };
+  return P._sc.rows;
 }
 const stageTitle = st => S.M.byId[st].title;
 const freezingKind = e => freezingOf(e).given ? "given on the command line" : "inferred";
@@ -1535,6 +1711,14 @@ function fieldSummary(d) {
   }
   return rows.length ? `<h3>Bits read</h3><table class="mini"><tr><th>track</th><th>separation / noise</th><th>written ≠ intended</th><th>field ≠ written</th><th>bits</th></tr>${rows.join("")}</table>` : "";
 }
+// the components and their colours (Colour by Material, the timeline's component curves), the lowest first
+// shown while something on screen uses them: Colour by Material, or the timeline's component curves
+function materialKey(d) {
+  const C = comps(d.e), curves = componentCurves(d, d.cols ? d.cols.length : 1).length > 0, mat = S.colour === "material" && d.volMat;
+  if (C.length < 2 || !(curves || mat)) return "";
+  const where = [mat && "One layer and the x–z section", curves && "the M<sub>z</sub> curves of the time bar"].filter(Boolean).join("; ");
+  return `<div class="legend-mini"><b>components</b> (${where})${C.map((c, k) => `<span><i style="background:${MAT_COLOURS[k % MAT_COLOURS.length]}"></i>${c.name}${k === 0 ? " (recording layer)" : ""}${c.materials && c.materials.join("") !== c.name ? ` · ${c.materials.join(", ")}` : ""}</span>`).join("")}</div>`;
+}
 function legendHtml() {
   const d = cur(), iso = isotherms(d).sort((a, b) => b.T - a.T).map(({ T, w, dash }) =>
     `<span><svg width="30" height="10" aria-hidden="true"><line x1="1" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${dash.join(" ")}"/></svg>${U.temp(T)}${T === freezingOf(d.e).T ? " (freezing T)" : ""}</span>`).join("");
@@ -1544,7 +1728,7 @@ function legendHtml() {
 // values of one grain at frames f0, f0 + step, ... up to f1, one short byte range per frame
 const _samples = new Map();
 function grainSamples(d, g, f0, f1, step) {
-  const key = `${d.st}|${g}|${f0}|${f1}|${step}`;
+  const key = `${d.st}|${d.comp}|${g}|${f0}|${f1}|${step}`;
   if (_samples.has(key)) return _samples.get(key);
   if (_samples.size > 64) _samples.delete(_samples.keys().next().value);
   const G = d.g, sz = G.T.BYTES_PER_ELEMENT, res = { ready: false, mz: new Map(), ml: new Map() }, jobs = [];
@@ -1605,21 +1789,22 @@ function drawAnalysis() {
   sec.hidden = false;
   const an = d.an, sc = scoreOf(an), L = lagOf(e), p = e.hamr;
   const cats = {}; an.forEach(a => { const k = a.category; cats[k] = cats[k] || { n: 0, ok: 0 }; cats[k].n++; if (a.correct) cats[k].ok++; });
-  const th = e.analysis.thresholds, F = freezingOf(e), given = F.given;
+  const th = e.analysis.thresholds, F = compFreezing(e), given = F.given;
   const opt = (m, label, extra = "") => `<label><input type="radio" name="lag" value="${m}" ${S.lag.mode === m ? "checked" : ""}> ${label}</label>${extra}`;
   const sub = x => `<sub>${x}</sub>`;
-  sec.innerHTML = `<h2>Write analysis</h2>
+  const P = d.part, many = comps(e).length > 1;
+  sec.innerHTML = `<h2>Write analysis${many && P ? `: ${P.own ? P.label : `${comps(e)[0].name} (the recording layer; ${P.label} has no analysis of its own)`}` : ""}</h2>
     ${older(S.M.hamrvis_version) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "older than 0.9"}, before the current analysis model (${ANALYSIS_MODEL}):
       its grain outcomes and freezing temperature may differ from what this version computes. Reduce the run again for current numbers.</p>` : ""}
     <div class="stats">
       <div class="stat"><b>${sc.ok} / ${sc.n} (${fmt(100 * sc.ok / sc.n, 0)} %)</b><span>${mk("erased grains written as intended", "i")}${sc.out ? ` · ${sc.out} outside the bits not counted` : ""}</span></div>
-      <div class="stat"><b>${U.temp(F.T)}</b><span>${mk(given ? "freezing T (given)" : "freezing T", "i")}</span></div>
-      <div class="stat"><b>${fmt(e.freeze_lag_nm, 2)} nm</b><span>${mk("freeze lag", "i")}</span></div>
+      <div class="stat"><b>${U.temp(F.T)}</b><span>${mk(given ? "freezing T (given)" : F.name ? `freezing T of ${F.name}` : "freezing T", "i")}</span></div>
+      <div class="stat"><b>${fmt(inferredLag(e), 2)} nm</b><span>${mk(F.name ? `freeze lag (${comps(e)[0].name}'s: it sets the bits)` : "freeze lag", "i")}</span></div>
       <div class="stat"><b>${U.head(p.Hpeak)}</b><span>${mk("head field", "c")}</span></div>
     </div>
     <div class="lagctl" role="radiogroup" aria-label="Freeze lag">
       <b>Freeze lag</b>
-      ${opt("inferred", `${given ? "from the given freezing T" : "inferred"} (${fmt(e.freeze_lag_nm, 2)} nm)`)}
+      ${opt("inferred", `${given ? "from the given freezing T" : "inferred"} (${fmt(inferredLag(e), 2)} nm)`)}
       ${opt("none", "none (0 nm)")}
       ${opt("custom", "custom", ` <input type="number" id="lag-custom" step="0.1" value="${S.lag.custom}" aria-label="custom lag (nm)"> nm`)}
       ${opt("centres", "from bit centres", ` <input type="text" id="lag-centres" value="${S.lag.centres}" placeholder="x of bit 1, 2, … (nm)" aria-label="bit centre positions (nm)">`)}
@@ -1635,6 +1820,7 @@ function drawAnalysis() {
         ${Object.entries(cats).map(([k, v]) => `<tr><td>${CAT[k]}</td><td class="num">${v.n}</td><td class="num">${k === "unheated" || k === "undecided" || k === "empty" ? "–" : v.ok}</td></tr>`).join("")}
         </tbody></table></div></div>
     </div>
+    ${componentTable(e)}
     <details class="how"><summary>How these are worked out</summary><ul>
       <li><b>Bit cells</b>: bit b of a track covers ${p.lead ? `${fmt(p.lead)} nm + ` : ""}b·BL − lag ≤ x &lt; ${p.lead ? `${fmt(p.lead)} nm + ` : ""}(b + 1)·BL − lag${p.lead ? " (hamr:lead-in-length before the first bit)" : ""}.</li>
       <li><b>Freeze lag</b>: the distance behind the laser centre at which the track centre cools to the freezing temperature,
@@ -1644,6 +1830,10 @@ function drawAnalysis() {
       <li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Erased</b>: |m| fell below ${th.heated} and the grain lost its direction, so the laser erased its previous state.
         <b>Undecided</b>: |final m${sub("z")}| &lt; ${th.settled}. <b>Reversal</b>: |B| &lt; ${th.full_field} B${sub("peak")}.</li>
       <li><b>Head field</b> is the field at the head at the decision moment, so a grain decided outside the field box counts by it too.</li>
+      ${many ? `<li><b>Components</b>: the magnetic materials of the same heights (and core–shell size) form one component; each has its own grain series
+        (grain:material-magnetisation) and is analysed as above with its own freezing T and lag. VAMPIRE's laser has no z dependence, so every component of a grain
+        sees the same temperature: their differences come from the materials. <b>Order lost</b>: the laser temperature at the grain centre on the first frame with |m| below ${th.heated}.
+        <b>Parallel</b>: a component's final m${sub("z")} has the sign of its grain's recording layer (both settled). <b>Delay</b>: how long after the recording layer it was decided.</li>` : ""}
     </ul></details>
 `;
   sec.querySelectorAll('input[name="lag"]').forEach(r => r.onchange = () => { S.lag.mode = r.value; applyLag(); });
@@ -1652,13 +1842,33 @@ function drawAnalysis() {
   drawLagScan(d, L.lag);
   drawScatter(d, an);
 }
+// each component's numbers (scored at the recording layer's lag; its own lag for information), and how the others follow the recording layer
+function componentTable(e) {
+  const C = comps(e).filter(c => c.summary);
+  if (C.length < 2) return "";
+  const n = c => Object.entries(c.summary.categories).reduce((s, [k, v]) => s + (k === "unheated" || k === "empty" ? 0 : v), 0);
+  const rows = C.map(c => { const s = c.summary;
+    return `<tr><td>${c.name}</td><td class="num">${n(c)}</td><td class="num">${U.temp(s.freezing.T)}</td><td class="num">${fmt(s.freeze_lag_nm, 2)} nm</td>
+      <td class="num">${U.temp(s.T_lost_median)}</td><td class="num">${fmt(s.minM_median, 3)}</td>
+      <td class="num">${s.parallel ? `${s.parallel.n} / ${s.parallel.of}` : "–"}</td><td class="num">${s.delay_ps_median != null ? `${fmt(s.delay_ps_median, 2)} ps (${fmt(s.delay_nm_median, 2)} nm)` : "–"}</td>
+      <td class="num">${s.written ? `${s.correct} / ${s.written}` : "–"}</td></tr>`; }).join("");
+  const follow = C.slice(1).filter(c => c.summary.parallel && c.summary.parallel.of).map(c => { const s = c.summary;
+    return `${c.name} ends parallel to the recording layer in ${s.parallel.n} of ${s.parallel.of} grains` +
+      (s.delay_ps_median != null ? ` and is decided a median ${fmt(Math.abs(s.delay_ps_median), 2)} ps ${s.delay_ps_median < 0 ? "before" : "after"} it` +
+        (s.delay_n != null ? ` (${s.delay_n} grain${s.delay_n === 1 ? "" : "s"} where both are decided)` : "") : ""); });
+  return `<div class="fig"><h3>Components</h3><div class="tablewrap"><table>
+    <thead><tr><th>Component</th><th class="num">${mk("Erased grains", "i")}</th><th class="num">${mk("Freezing T", "i")}</th><th class="num"><span title="the lag this component's own freezing T would give; every component is scored at the recording layer's">${mk("Own lag", "i")}</span></th>
+      <th class="num">${mk("Order lost at", "i")}</th><th class="num">${mk("Lowest |m|", "r")}</th><th class="num">${mk("Parallel", "i")}</th><th class="num">${mk("Delay", "i")}</th><th class="num">${mk("✓", "i")}</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>
+    <p class="note">Medians over the component's grains; ✓: erased grains written as intended, at the recording layer's lag (the bits are the same for every component). ${follow.join("; ")}${follow.length ? "." : ""}</p></div>`;
+}
 // share of erased grains matching their bit at each lag from 0 to 3 bits (or twice the inferred lag)
 function drawLagScan(d, now) {
   const svg = $("lagscan"), w = svg.clientWidth || 480, h = 280, NS = "http://www.w3.org/2000/svg", e = d.e, inf = e.freeze_lag_nm || 0;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
   const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
   const xmax = Math.max(3 * e.hamr.BL, 2 * inf, now * 1.2, 1), N = 150;
-  const pts = Array.from({ length: N + 1 }, (_, i) => { const l = i / N * xmax, s = scoreOf(scoreGrains(e, l)); return [l, s.n ? s.ok / s.n : 0, s]; });
+  const pts = Array.from({ length: N + 1 }, (_, i) => { const l = i / N * xmax, s = scoreOf(scoreGrains(d.part.an0, e, l)); return [l, s.n ? s.ok / s.n : 0, s]; });
   REC.lagscan = pts.map(([l, , s]) => [l, s.ok, s.n, s.out]);
   const L = 44, R = 12, T = 10, B = 32, sx = v => L + v / xmax * (w - L - R), sy = v => T + (1 - v) * (h - T - B);
   const dx = [1, 2, 5, 10, 20, 50, 100].find(v => xmax / v <= 8) || 100;
@@ -1680,7 +1890,7 @@ function drawScatter(d, an) {
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
   const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
   const pts = an.filter(a => a.lag_dec != null && a.intended);
-  const Tf = freezingOf(e).T, k = Tf > p.Tmin && Tf < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (Tf - p.Tmin)) : -1;   // no isotherm without a freezing T
+  const Tf = compFreezing(e).T, k = Tf > p.Tmin && Tf < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (Tf - p.Tmin)) : -1;   // no isotherm without a freezing T
   const xmax = Math.max(5, ...pts.map(a => a.lag_dec)) * 1.1, ymax = Math.max(5, k > 0 ? p.sigma_y * Math.sqrt(k) : 0, ...pts.map(a => Math.abs(a.dy))) * 1.15;   // fit the points and the isotherm
   const L = 44, R = 12, T = 10, B = 32, sx = v => L + v / xmax * (w - L - R), sy = v => T + (1 - (v + ymax) / (2 * ymax)) * (h - T - B);
   for (let v = 0; v <= xmax; v += xmax > 30 ? 10 : 5) { el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") }); el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, v); }
@@ -1715,12 +1925,16 @@ function drawDetails() {
   if (e.analysis) { const x0 = bitX(e.hamr, 0, lagOf(e).lag);          // where the first bit is recorded, at the lag in use
     run.push(["first bit", `recorded from x = ${fmt(x0, 2)} nm${e.hamr.lead ? ` (hamr:lead-in-length ${fmt(e.hamr.lead)} nm, lag ${fmt(lagOf(e).lag, 2)} nm)` : ""}${x0 < 0 ? ": partly off the film" : ""}`]); }
   if (e.hamr && e.hamr.track_order) run.push(["track order", `written in the order ${e.hamr.track_order.map(t => t + 1).join(", ")} (hamr:track-order; tracks numbered from y = 0)`]);
-  if (e.cap) {
-    const gs = e.grain_series && e.grain_series.cap, only = (e.grains.cap_atoms || []).map((n, g) => n && !e.grains.magnetic_atoms?.[g] ? e.grains.id[g] : null).filter(g => g != null);
-    run.push(["cap", [`${e.cap.materials.join(", ")}`, e.cap.z_nm && `z ${fmt(e.cap.z_nm[0], 2)}–${fmt(e.cap.z_nm[1], 2)} nm`, e.cap.atoms != null && `${e.cap.atoms.toLocaleString()} magnetic atoms`,
-      "shown in the Cap view, the cap layers of One layer and above the dashed line of the x–z section; left out of Grains and Atom columns"].filter(Boolean).join(" · ")]);
-    if (gs) run.push(["grain magnetisation", gs === "left out" ? "the grains alone, without the cap atoms over them (from grain:material-magnetisation)" : "VAMPIRE's grain:magnetisation, which includes the cap atoms over each grain"]);
-    if (only.length) run.push(["cap-only grain IDs", `${only.join(", ")}: cap atoms only (a continuous cap over the gaps, which VAMPIRE numbers as a grain); left out of the analysis`]);
+  if (comps(e).length > 1) {
+    const gs = e.grain_series || {}, apart = gs.components === "apart" || gs.cap === "left out", CA = e.grains.component_atoms || [];
+    comps(e).forEach((c, k) => run.push([k ? c.name : `${c.name} (recording layer)`, [c.materials && `materials ${c.materials.join(", ")}`,
+      c.z_nm && `z ${fmt(c.z_nm[0], 2)}–${fmt(c.z_nm[1], 2)} nm`, c.atoms != null && `${c.atoms.toLocaleString()} magnetic atoms`,
+      k === 0 ? "scored against the bits as the grains" : c.series ? "own grain series and analysis" : "atom columns only (no grain series of its own)"].filter(Boolean).join(" · ")]));
+    if (e.grain_series) run.push(["grain magnetisation", apart ? "each component alone (from grain:material-magnetisation); Whole grain: their moment-weighted mean"
+      : "VAMPIRE's grain:magnetisation, which holds every component of each grain (add grain:material-magnetisation for each alone)"]);
+    if (e.components_from) run.push(["components", `given with ${e.components_from}`]);
+    const only = CA.length ? e.grains.id.filter((_, g) => !CA[0][g] && CA.some(a => a[g])) : [];
+    if (only.length) run.push(["grain IDs without a recording layer", `${only.join(", ")}: other components only (a continuous layer over the gaps, which VAMPIRE numbers as a grain); left out of the recording layer's analysis`]);
   }
   if (e.state) run.push(["film read", `${S.M.byId[e.ref].title} ${stateText(e)}: its snapshot ${e.state.snapshot} has this run's starting magnetisation`]);
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
@@ -1787,22 +2001,35 @@ function goTrack(t) {
 function syncControls() {
   const d = cur();
   syncTracks();
-  for (const [id, v] of [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"], ["v-cap", "cap"]]) {
+  for (const [id, v] of [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"]]) {
     $(id).setAttribute("aria-pressed", S.view === v);
-    $(id).disabled = v === "grains" ? !d.nG && !!d.snaps : !(d.snaps && (v === "atoms" || v === "cap" || d.e.snapshots.volume));
+    $(id).disabled = v === "grains" ? !d.nG && !!d.snaps : !(d.snaps && (v === "atoms" || d.e.snapshots.volume));
   }
-  $("v-cap").hidden = !(d.snaps && d.e.snapshots.cap);
-  const hasAn = !!(d.an || (refD(d) && refD(d).an));
-  for (const [id, v] of [["c-mz", "mz"], ["c-agree", "agree"], ["c-peak", "peak"], ["c-minm", "minm"]]) {
+  // the component selector: one button per part (a read-back follows the write it shows)
+  const P = (shownWrite(d) || d).parts || [];
+  $("comp-ctl").hidden = P.length < 2;
+  const btns = $("comp-btns"), sig = P.map(p => p.key).join();
+  if (btns.dataset.sig !== sig) {
+    btns.dataset.sig = sig;
+    btns.innerHTML = P.map(p => `<button data-k="${p.key}" title="${p.series ? "" : "no grain series of its own (grain views show none); "}${p.own ? "its own write analysis" : "scored with the recording layer's write analysis"}${p.kind === "all" ? "; atom columns of every component" : ""}">${p.label}</button>`).join("");
+  }
+  const sel = ((shownWrite(d) || d).part || {}).key;
+  for (const b of btns.children) b.setAttribute("aria-pressed", String(b.dataset.k) === String(sel));
+  const hasAn = !!(d.an || (refD(d) && refD(d).an)), mats = !!d.volMat;
+  if (S.colour === "material" && !(mats && S.view === "layer")) S.colour = "mz";   // leaving One layer ends Colour by Material
+  for (const [id, v] of [["c-mz", "mz"], ["c-agree", "agree"], ["c-peak", "peak"], ["c-minm", "minm"], ["c-mat", "material"]]) {
     $(id).setAttribute("aria-pressed", S.colour === v);
-    $(id).hidden = v === "agree" && !cellGeom(d);   // nothing written yet
-    $(id).disabled = (v === "peak" && !d.model) || (v === "minm" && (!(d.g || d.snaps) || S.view === "cap")) || (v === "agree" && !hasAn);
+    $(id).hidden = (v === "agree" && !cellGeom(d)) || (v === "material" && !mats);   // nothing written yet; one component
+    $(id).disabled = (v === "peak" && !d.model) || (v === "minm" && (!(d.g || d.snaps) || (S.view === "atoms" && colKind(d) !== "top"))) ||
+      (v === "agree" && !hasAn) || (v === "material" && !(d.snaps && d.e.snapshots.volume));
   }
+  $("matlines-ctl").hidden = !mats || (S.view !== "layer" && !LANES.some(L => L.id === "xz"));
+  $("matlines").checked = S.matLines;
   $("layer-ctl").hidden = S.view !== "layer" || !d.snaps;
   $("smooth-ctl").hidden = S.view === "grains" || !d.snaps || (S.colour !== "mz" && S.colour !== "agree");
   $("smooth").value = S.smooth;
-  if (d.grid) { const cap = d.e.cap && d.e.cap.layers, inCap = cap && S.layer >= cap[0] && S.layer <= cap[1];
-    $("layer").max = d.grid.nz - 1; $("layer-out").textContent = `z ${fmt((S.layer + .5) * d.grid.pitch_z_nm, 2)} nm${inCap ? " · cap" : cap ? " · grains" : ""}`; }
+  if (d.grid) { const here = comps(d.e).filter(c => c.layers && S.layer >= c.layers[0] && S.layer <= c.layers[1]).map(c => c.name);
+    $("layer").max = d.grid.nz - 1; $("layer-out").textContent = `z ${fmt((S.layer + .5) * d.grid.pitch_z_nm, 2)} nm${comps(d.e).length > 1 && here.length ? " · " + here.join(", ") : ""}`; }
   $("z-ctl").hidden = $("w-ctl").hidden = !d.e.dipole;
   if (d.e.dipole) { $("zsel").max = d.e.dipole.nz - 2; $("zsel").value = S.z; $("z-out").textContent = zText(S.z); $("w-out").textContent = `${S.rw} nm`; }
   $("st-all").checked = S.stAll;
@@ -1815,9 +2042,20 @@ function bindControls() {
     goTrack(+b.dataset.t);
     b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 250);
   };
-  [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"], ["v-cap", "cap"]].forEach(([id, v]) => $(id).onclick = () => {
-    S.view = v; if (v === "cap" && S.colour === "minm") S.colour = "mz"; syncControls(); redraw(); });
-  [["c-mz", "mz"], ["c-agree", "agree"], ["c-peak", "peak"], ["c-minm", "minm"]].forEach(([id, v]) => $(id).onclick = () => { S.colour = v; syncControls(); redraw(); });
+  [["v-grains", "grains"], ["v-atoms", "atoms"], ["v-layer", "layer"]].forEach(([id, v]) => $(id).onclick = () => {
+    S.view = v; if (v === "atoms" && S.colour === "minm" && colKind(cur()) !== "top") S.colour = "mz"; syncControls(); redraw(); });
+  [["c-mz", "mz"], ["c-agree", "agree"], ["c-peak", "peak"], ["c-minm", "minm"], ["c-mat", "material"]].forEach(([id, v]) => $(id).onclick = () => {
+    S.colour = v; if (v === "material" && S.view !== "layer") S.view = "layer";   // materials are drawn layer by layer
+    syncControls(); redraw(); });
+  $("comp-btns").onclick = ev => {
+    const b = ev.target.closest("button"); if (!b) return;
+    S.comp = /^\d+$/.test(b.dataset.k) ? +b.dataset.k : b.dataset.k;
+    for (const d of Object.values(D)) if (d.parts) useComp(d);
+    if (S.view === "atoms" && S.colour === "minm" && colKind(cur()) !== "top") S.colour = "mz";
+    _st = null; _stCache.clear();
+    buildLanes(); syncControls(); drawAnalysis(); drawDetails(); redraw();
+  };
+  $("matlines").onchange = ev => { S.matLines = ev.target.checked; redraw(); };
   $("layer").oninput = ev => { S.layer = +ev.target.value; syncControls(); redraw(); };
   $("smooth").onchange = ev => { S.smooth = +ev.target.value; redraw(); };
   $("zsel").oninput = ev => { S.z = +ev.target.value; syncControls(); redraw(); };
@@ -1871,20 +2109,17 @@ function bindControls() {
     const y = (1 - (ev.clientY - r.top) / r.height) * Ly(), V = filmScale(laneW(), filmH(laneW()));
     S.follow = false; setWindow(x - n / 2, x + n / 2); setY(y - (V.y1 - V.y0) / 2); redraw();
   };
-  mini.addEventListener("pointerdown", ev => { mini.setPointerCapture(ev.pointerId); miniTo(ev); });
+  // a drag that leaves the overview keeps it open until the button is released
+  mini.addEventListener("pointerdown", ev => { mini.setPointerCapture(ev.pointerId); $("overview").classList.add("held"); miniTo(ev); });
   mini.addEventListener("pointermove", ev => { if (ev.buttons) miniTo(ev); });
+  mini.addEventListener("pointerup", () => { $("overview").classList.remove("held"); redraw(); });
+  for (const ev of ["mouseenter", "focusin"]) $("overview").addEventListener(ev, redraw);   // draw the large copy when it opens
   new ResizeObserver(() => document.documentElement.style.setProperty("--controls-h", $("controls").offsetHeight + "px")).observe($("controls"));   // the inspector sticks below the sticky controls
-  // units of the readouts, remembered by the browser
-  const UNITS = "hamrvis-units";
-  try { if (localStorage.getItem(UNITS) === "industry") S.units = "industry"; } catch (err) { /* storage blocked: SI */ }
-  const showUnits = () => {                                       // the button names the units shown
-    const b = $("units"); b.textContent = IND() ? "Industry units" : "SI units"; b.classList.toggle("on", IND());
-    b.setAttribute("aria-label", `Units: ${IND() ? "industry" : "SI"}; switch to ${IND() ? "SI" : "industry"} units`);
-  };
+  // units of the readouts: SI until the button is pressed; the choice is remembered for each bundle (unitsKey)
   showUnits();
   $("units").onclick = () => {
     S.units = IND() ? "si" : "industry"; showUnits();
-    try { localStorage.setItem(UNITS, S.units); } catch (err) { /* storage blocked: for this visit only */ }
+    try { localStorage.setItem(unitsKey(), S.units); } catch (err) { /* storage blocked: for this visit only */ }
     drawAnalysis(); drawDetails(); redraw();
   };
   $("save-png").hidden = !!EMB;
@@ -1912,7 +2147,7 @@ function tick(ts) {
 function prefetch(d) {
   if (!d.snaps) return;
   const kinds = [];
-  if (S.view !== "grains") kinds.push(S.view === "cap" ? "cap" : "top");   // the layer view's tooltip reads the columns too
+  if (S.view !== "grains") kinds.push(...(S.view === "atoms" && colKind(d) === "all" ? colKinds(d.e) : [S.view === "atoms" ? colKind(d) : "top"]));   // the layer view's tooltip reads the columns too
   if (S.view === "layer" || (d.e.snapshots.volume && LANES.some(L => L.id === "xz"))) kinds.push("vol");
   const step = d.steps[S.f];
   for (const s of d.snaps.filter(s => s.step > step).slice(0, 2)) for (const k of kinds) snapArray(d, k, s.index);
@@ -1954,7 +2189,7 @@ async function setStage0(st) {
   S.ysec = C ? C.p.TW * (e.state && e.state.track != null ? e.state.track + .5 : .5) + C.p.pad : e.size_nm[1] / 2;   // a read: the track just written
   if (e.dipole) S.z = sensorLayer(d);
   if (S.view !== "grains" && !d.snaps) S.view = "grains";
-  if (S.view === "cap" && !d.e.snapshots.cap) S.view = "atoms";
+  useComp(d); if (shownWrite(d)) useComp(shownWrite(d));          // the component selected, as far as this run has it
   if (S.view === "grains" && !d.nG && d.snaps) S.view = "atoms";      // no grains (continuous film): atom views only
   if ((S.colour === "peak" && !d.model) || (S.colour === "agree" && !C)) S.colour = "mz";
   document.querySelectorAll("#chain button").forEach(b => b.setAttribute("aria-pressed", b.dataset.stage === st));
@@ -1999,10 +2234,23 @@ function normalise(M) {
       type: s === "write" ? "hamr" : s === "read" ? "dipole-read" : /monte-carlo/.test(M.stages[s].input["sim:integrator"] || "") ? "monte-carlo" : "generic",
       ref: s === "read" && M.stages.write ? "write" : undefined }));
   }
+  for (const e of M.runs) if (e.cap && !e.components) {          // hamrvis 1.1: the grains and a cap, the cap without a series
+    const G = e.grains;
+    e.components = [{ name: "grains", dir: "top", types: (e.magnetic_types || []).filter(t => !e.cap_types.includes(t)) },
+      { name: "cap", dir: "cap", materials: e.cap.materials, types: e.cap_types, atoms: e.cap.atoms, layers: e.cap.layers, z_nm: e.cap.z_nm }];
+    if (G.cap_atoms && G.magnetic_atoms) G.component_atoms = [G.magnetic_atoms, G.cap_atoms];
+    if (e.snapshots && e.snapshots.cap) e.snapshots.components = ["top", "cap"];
+  }
   M.byId = Object.fromEntries(M.runs.map(e => [e.id, e]));
   return M;
 }
 
+function showUnits() {                                            // the units button names the units shown
+  const b = $("units"); b.textContent = IND() ? "Industry units" : "SI units"; b.classList.toggle("on", IND());
+  b.setAttribute("aria-label", `Units: ${IND() ? "industry" : "SI"}; switch to ${IND() ? "SI" : "industry"} units`);
+}
+// the browser's memory of the units chosen for this bundle: its name and when it was reduced
+const unitsKey = () => `hamrvis-units|${S.M ? `${S.M.name}|${S.M.created || ""}` : ""}`;
 async function main() {
   try { const t = localStorage.getItem("hamrvis-theme"); if (t && !EMB) document.documentElement.dataset.theme = t; } catch (e) { /* storage unavailable */ }
   buildLuts(); bindControls();
@@ -2013,6 +2261,7 @@ async function main() {
     document.querySelector(".work").innerHTML = `<div class="error"><h2>No bundle</h2>${kv([["error", err.message], ["start with", "python3 -m hamrvis view &lt;bundle&gt;"]])}</div>`;
     return;
   }
+  try { if (localStorage.getItem(unitsKey()) === "industry") { S.units = "industry"; showUnits(); } } catch (err) { /* storage blocked: SI */ }
   const runs = S.M.runs, any = runs.find(e => e.hamr) || runs[0];
   $("run-name").textContent = S.M.name;
   const nat = (runs.find(e => e.hamr && e.n_atoms) || runs.find(e => e.n_atoms) || {}).n_atoms;
@@ -2024,6 +2273,6 @@ async function main() {
   await setStage(S.M.byId[want] ? want : any.id);
   window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (S.M.byId[h] && h !== S.stage) setStage(h); });
 }
-window.HV_TEST = { scoreGrains, scoreOf, lagOf, applyLag, S, D, REC, LUT, grainAt, cellParts, stageFacts, drawInspector, timeText,
+window.HV_TEST = { MAT_COLOURS, scoreGrains, scoreOf, lagOf, applyLag, S, D, REC, LUT, grainAt, cellParts, stageFacts, drawInspector, timeText,
                    filmTip, drawAll, seek, nearestSnap, smoothed, filmScale, filmH, laneW, lanes: () => LANES };   // read back by the tests
 main();

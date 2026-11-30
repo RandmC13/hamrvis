@@ -125,8 +125,19 @@ button, select, input { font: inherit; color: inherit; }
 .axis .zoom { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2px; }
 .axis .zoom button { margin-left: 1px; width: 15px; height: 17px; padding: 0; line-height: 1; font-size: 12px; color: var(--ink); background: transparent; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
 .axis .zoom button:first-of-type { margin-left: 4px; }
-#mini-row[hidden] { display: none; }
-#minimap { height: 16px; cursor: grab; touch-action: none; border-radius: 3px; }
+/* the whole film at its true shape, while not all of it is in view: a thumbnail under the Film lane's title (in the
+   empty gutter, so it covers nothing), shown larger over the film while hovered or focused */
+.ovw { position: relative; margin-top: 8px; font-weight: 400; width: max-content; }
+.ovw[hidden] { display: none; }
+#mini-thumb { display: block; cursor: zoom-in; outline: 1px solid var(--rule); border-radius: 2px; }
+#mini-thumb:focus-visible { outline: 2px solid var(--ink); }
+.ovw-pop { display: none; position: absolute; left: 100%; top: 0; z-index: 6;   /* beside the thumbnail, over the film's edge */ padding: 8px 10px 8px; flex-direction: column; gap: 6px;
+  background: var(--lane); border: 1px solid var(--rule); border-radius: 4px; box-shadow: 0 2px 10px rgb(0 0 0 / .18); }
+.ovw:hover .ovw-pop, .ovw:focus-within .ovw-pop, .ovw.held .ovw-pop { display: flex; }
+.ov-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13px; color: var(--ink); }
+.ov-head .toggle { font-size: 12px; color: var(--muted); display: inline-flex; gap: 5px; align-items: center; }
+.ov-note { font-size: 11.5px; color: var(--muted); }
+#minimap { display: block; cursor: grab; touch-action: none; outline: 1px solid var(--rule); }
 .data-error { margin-bottom: 8px; padding: 6px 10px; border: 1px solid var(--bad); border-radius: 4px; color: var(--bad); font-size: 13px; }
 .data-error[hidden] { display: none; }
 .xhair { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid var(--ink); opacity: .55; pointer-events: none; }
@@ -218,7 +229,7 @@ button, select, input { font: inherit; color: inherit; }
 table { border-collapse: collapse; font-size: 13px; width: 100%; }
 th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px 12px 4px 0; border-bottom: 1px solid var(--rule); }
 td { padding: 3px 12px 3px 0; border-bottom: 1px solid var(--rule); }
-td.num { text-align: right; }
+th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }   /* headers over their numbers */
 .params { columns: 3 260px; column-gap: 36px; font-size: 13px; }
 .params div { display: flex; justify-content: space-between; gap: 12px; break-inside: avoid; padding: 2px 0; border-bottom: 1px solid var(--rule); }
 .params span:first-child { color: var(--muted); }
@@ -255,3 +266,5 @@ details.how b { color: var(--ink); font-weight: 600; }
 .formula sub { font-size: 70%; }
 .figkey i.line.solid { border-top-style: solid; }
 #inspector .facts dd { white-space: nowrap; }   /* values on one line; the labels wrap instead */
+/* the grain inspector's components: the one selected stands out */
+table.mini.comps tr.on td { font-weight: 600; }

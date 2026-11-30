@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-VIEWER = ("test_viewer_smoke", "test_viewer_readouts", "test_viewer_pixels", "test_viewer_nav", "test_viewer_units")   # browser tests, the slowest
+VIEWER = ("test_viewer_smoke", "test_viewer_readouts", "test_viewer_pixels", "test_viewer_nav", "test_viewer_units", "test_viewer_components")   # browser tests, the slowest
 
 
 def units():

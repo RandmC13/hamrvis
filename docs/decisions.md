@@ -83,6 +83,16 @@ snapshots and a film cut by a geometry file (1.6M atoms).
 - Truncated snapshots (copies caught mid-transfer) are skipped with a warning and listed in the manifest.
 - Space-time rows shrink below 1 px for large runs (canvas height capped), track separators for several tracks;
   time ticks spaced by the run length.
+- Magnetic components: VAMPIRE's materials are grouped by what assigns atoms to them (minimum and maximum height,
+  core-shell size), not by name or element: sublattice copies merge, layers stay apart, and no naming convention is
+  assumed (the name only labels a component). `--components` covers groupings the heights cannot tell (two alloys
+  mixed in one layer). The recording layer is the lowest, so the bits are scored on the layer the head writes. A cap of
+  hamrvis 1.1 is the second component with the same file names, so bundles of one or two components keep their files.
+- Each component's write analysis is the recording layer's, applied to its own series: no new rules, so the numbers
+  of different components compare directly. All are scored against the recording layer's bit cells (its lag): the bit
+  cells stay put when the component changes, and a component erased in few grains does not set them from a freezing
+  temperature resting on one or two grains; its own freezing temperature and lag are shown as information. Whole grain has no analysis of its own (it would
+  mix materials that freeze at different temperatures).
 
 ## Viewer behaviour
 

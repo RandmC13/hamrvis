@@ -1,0 +1,124 @@
+29-11-2026 [23:18:13] Logfile opened
+29-11-2026 [23:18:13] Executable : vampire-serial
+29-11-2026 [23:18:13] Host name  : localhost:
+29-11-2026 [23:18:13] Directory  : /path/to/hamrvis/tests/runs/three-layers/write
+29-11-2026 [23:18:13] Process ID : 308544
+29-11-2026 [23:18:13] Version    : 7.0.0
+29-11-2026 [23:18:13] Githash    : f29a5353e463b512ccd982976e255545c4d10a15
+29-11-2026 [23:18:13] Opening main input file "input".
+29-11-2026 [23:18:13]    Loading text file input on root process
+29-11-2026 [23:18:13]    File successfully loaded on root process with 1480 characters and size 0.00148 [ 10.4785 ] MB/s
+29-11-2026 [23:18:13] Parsing system parameters from main input file.
+29-11-2026 [23:18:13] Opening material file "m.mat".
+29-11-2026 [23:18:13]    Loading text file m.mat on root process
+29-11-2026 [23:18:13]    File successfully loaded on root process with 1198 characters and size 0.001198 [ 10.3513 ] MB/s
+29-11-2026 [23:18:13] Parsing material file for parameters.
+29-11-2026 [23:18:13] Warning: material 1 overlaps material 3.
+29-11-2026 [23:18:13] If you have defined geometry then this may be OK, or possibly you meant to specify alloy keyword instead.
+29-11-2026 [23:18:13] ----------------------------------------------------
+29-11-2026 [23:18:13]   Material 1:minimum-height = 0
+29-11-2026 [23:18:13]   Material 1:maximum-height = 0.34
+29-11-2026 [23:18:13]   Material 3:minimum-height = 0
+29-11-2026 [23:18:13]   Material 3:maximum-height = 0.6
+29-11-2026 [23:18:13] Warning: material 2 overlaps material 3.
+29-11-2026 [23:18:13] If you have defined geometry then this may be OK, or possibly you meant to specify alloy keyword instead.
+29-11-2026 [23:18:13] ----------------------------------------------------
+29-11-2026 [23:18:13]   Material 2:minimum-height = 0.34
+29-11-2026 [23:18:13]   Material 2:maximum-height = 0.6
+29-11-2026 [23:18:13]   Material 3:minimum-height = 0
+29-11-2026 [23:18:13]   Material 3:maximum-height = 0.6
+29-11-2026 [23:18:13] Setting periodic boundary conditions in x,y directions
+29-11-2026 [23:18:13] Generating neighbour interactions for a lattice of 5 x 5 x 5 unit cells for neighbour calculation
+29-11-2026 [23:18:13] Granular film: requested mean diameter = 3 nm
+  Placed 16 grains, 0 vanished during weight fitting.
+  Measured mean equivalent diameter: primary = 2.97759 nm (sd 0.93502 nm)
+  Warning: grain seed packing did not fully relax (jammed with max overlap fraction 0.240626 after 800 iterations).
+  Warning: grain weight fitting did not fully converge (achieved tolerance 0.641794 after 500 iterations).
+29-11-2026 [23:18:13] Generating Voronoi Grains................done!
+29-11-2026 [23:18:13] Calculating alloy properties of system
+29-11-2026 [23:18:13] Removed 0 non-magnetic atoms from system
+29-11-2026 [23:18:13] Determining atomic composition:
+29-11-2026 [23:18:13] Material 1 FePt makes up 46.4765 % of all atoms ( 3324 atoms )
+29-11-2026 [23:18:13] Material 2 soft makes up 15.4922 % of all atoms ( 1108 atoms )
+29-11-2026 [23:18:13] Material 3 fill makes up 0 % of all atoms ( 0 atoms )
+29-11-2026 [23:18:13] Material 4 cap makes up 38.0313 % of all atoms ( 2720 atoms )
+29-11-2026 [23:18:13] Memory required for neighbourlist calculation:0.06528 MB
+29-11-2026 [23:18:13] Allocating memory for supercell array in neighbourlist calculation
+29-11-2026 [23:18:13] 	Allocating memory done
+29-11-2026 [23:18:13] Populating supercell array for neighbourlist calculation...
+29-11-2026 [23:18:13] 	Populating supercell array completed
+29-11-2026 [23:18:13] Memory required for neighbour list:0.39168 MB
+29-11-2026 [23:18:13] Generating neighbour list...
+29-11-2026 [23:18:13] 	Neighbour list calculation complete
+29-11-2026 [23:18:13] Deallocating supercell array for neighbour list calculation
+29-11-2026 [23:18:13] 	Supercell array deallocated
+29-11-2026 [23:18:13] Copying system data to optimised data structures.
+29-11-2026 [23:18:13] Number of atoms generated on rank 0: 7152
+29-11-2026 [23:18:13] Memory required for copying to performance array on rank 0: 1.0871 MB RAM
+29-11-2026 [23:18:13] Identifying surface atoms using global threshold value of 6
+29-11-2026 [23:18:13] 3881 surface atoms found.
+29-11-2026 [23:18:13] Memory required for creation of 1D neighbour list on rank 0: 0.114432 MB RAM
+29-11-2026 [23:18:13] Initialising data structures for exchange calculation.
+29-11-2026 [23:18:13] Unrolled exchange template requires 0.302464MB RAM
+29-11-2026 [23:18:13] Generated 17 grains
+29-11-2026 [23:18:13] Number of atoms generated: 7152
+29-11-2026 [23:18:13] Host memory after system creation: current 10.4492 MB (largest rank), 10.4492 MB (all ranks); peak 10.875 MB (largest rank), 10.875 MB (all ranks)
+29-11-2026 [23:18:13] Initializing vampire modules
+29-11-2026 [23:18:13] Macrocell size = 10,10,10 Angstroms
+29-11-2026 [23:18:13] Macrocells in x,y,z: 13	11	2
+29-11-2026 [23:18:13] Total number of macrocells: 286
+29-11-2026 [23:18:13] Memory required for macrocell arrays: 0.02288 MB
+29-11-2026 [23:18:13] Calculated (magnetic) atomic volume: 27 cubic Angstroms
+29-11-2026 [23:18:13] Number of local macrocells on rank 0: 240
+29-11-2026 [23:18:13] Initialising data structures for hamr calculation.
+29-11-2026 [23:18:13] Bit sequence provided by user
+29-11-2026 [23:18:13] Checking length of bit sequence ...
+29-11-2026 [23:18:13] Tracks written in the order: 2 1
+29-11-2026 [23:18:13] Initialising data structures for anisotropy calculation for 4 materials
+29-11-2026 [23:18:13] Initialising statistics module
+29-11-2026 [23:18:13] Starting Simulation with Program HAMR-Simulation...
+29-11-2026 [23:18:13] Initialising configuration output... done!
+29-11-2026 [23:18:13] Total coordinate data filesize: 0.257472 MB
+29-11-2026 [23:18:13] Total spin data filesize (per snapshot): 0.171648 MB
+29-11-2026 [23:18:13] Outputting atomic coordinate file to disk 0.437895 GB/s in 0.000587977 s
+29-11-2026 [23:18:13] Outputting configuration file 00000000 to disk 0.896774 GB/s in 0.000191406 s [ 0.000985588 s]
+29-11-2026 [23:18:13] Equilibration terminated, enabling laser ...
+29-11-2026 [23:18:13] Bits to be written: 6, in x,y: 3, 2
+29-11-2026 [23:18:13] Head position at beginning of track 2 : -2.4985 nm, 6.75 nm
+29-11-2026 [23:18:15] Head position at beginning of first bit in track 2 : 0.0035 nm, 6.75 nm
+29-11-2026 [23:18:16] Outputting configuration file 00000001 to disk 0.979391 GB/s in 0.00017526 s [ 0.00120201 s]
+29-11-2026 [23:18:17] Written bit 1 : bit 1 on track 2
+29-11-2026 [23:18:17] Head moving to position: 3.0035 nm, 6.75 nm
+29-11-2026 [23:18:19] Written bit 2 : bit 2 on track 2
+29-11-2026 [23:18:19] Head moving to position: 6.0035 nm, 6.75 nm
+29-11-2026 [23:18:19] Outputting configuration file 00000002 to disk 0.701162 GB/s in 0.000244805 s [ 0.00139262 s]
+29-11-2026 [23:18:21] Written bit 3 : bit 3 on track 2
+29-11-2026 [23:18:21] Head moving to position: 9.0035 nm, 6.75 nm
+29-11-2026 [23:18:22] Outputting configuration file 00000003 to disk 0.378291 GB/s in 0.000453746 s [ 0.00168454 s]
+29-11-2026 [23:18:23] Head position at end of track 2 : 11.504, 6.75 nm
+29-11-2026 [23:18:23] Outputting configuration file 00000004 to disk 0.867137 GB/s in 0.000197948 s [ 0.0012657 s]
+29-11-2026 [23:18:23] Checkpoint file written to disk.
+29-11-2026 [23:18:23] State after track 2 saved (spin snapshot and vampire<rank>-track2.chk)
+29-11-2026 [23:18:23] Head position at beginning of track 1 : -2.4985 nm, 2.25 nm
+29-11-2026 [23:18:25] Head position at beginning of first bit in track 1 : 0.0035 nm, 2.25 nm
+29-11-2026 [23:18:25] Outputting configuration file 00000005 to disk 0.428221 GB/s in 0.00040084 s [ 0.00145792 s]
+29-11-2026 [23:18:27] Written bit 4 : bit 1 on track 1
+29-11-2026 [23:18:27] Head moving to position: 3.0035 nm, 2.25 nm
+29-11-2026 [23:18:28] Outputting configuration file 00000006 to disk 0.411508 GB/s in 0.000417119 s [ 0.00164559 s]
+29-11-2026 [23:18:29] Written bit 5 : bit 2 on track 1
+29-11-2026 [23:18:29] Head moving to position: 6.0035 nm, 2.25 nm
+29-11-2026 [23:18:31] Written bit 6 : bit 3 on track 1
+29-11-2026 [23:18:31] Head moving to position: 9.0035 nm, 2.25 nm
+29-11-2026 [23:18:31] Outputting configuration file 00000007 to disk 0.369824 GB/s in 0.000464134 s [ 0.00174757 s]
+29-11-2026 [23:18:32] Head position at end of track 1 : 11.504, 2.25 nm
+29-11-2026 [23:18:32] Outputting configuration file 00000008 to disk 0.319773 GB/s in 0.00053678 s [ 0.00150699 s]
+29-11-2026 [23:18:32] Checkpoint file written to disk.
+29-11-2026 [23:18:32] State after track 1 saved (spin snapshot and vampire<rank>-track1.chk)
+29-11-2026 [23:18:32] Disabling laser and external field and integrating system for extra 10 ps
+29-11-2026 [23:18:34] Outputting configuration file 00000009 to disk 0.409698 GB/s in 0.000418962 s [ 0.00146452 s]
+29-11-2026 [23:18:37] Outputting configuration file 00000010 to disk 0.382103 GB/s in 0.000449219 s [ 0.00143953 s]
+29-11-2026 [23:18:39] Outputting configuration file 00000011 to disk 0.409098 GB/s in 0.000419577 s [ 0.00159868 s]
+29-11-2026 [23:18:41] Outputting configuration file 00000012 to disk 0.390492 GB/s in 0.000439568 s [ 0.00174785 s]
+29-11-2026 [23:18:41] Simulation run time [s]: 27.7389
+29-11-2026 [23:18:41] Host memory after simulation: current 11.8164 MB (largest rank), 11.8164 MB (all ranks); peak 11.8164 MB (largest rank), 11.8164 MB (all ranks)
+29-11-2026 [23:18:41] Simulation ended gracefully.
