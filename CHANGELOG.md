@@ -1,31 +1,32 @@
 # Changelog
 
-## 1.2.0 (unreleased)
+## 1.2.0 (2026-11-30)
 
 Added:
 
 - `hamr:lead-in-length` (VAMPIRE): the head model, the viewer and `hamrvis verify` follow a lead-in before the first
   bit of each track, the bit cells start after it, and Run details says where the first bit is recorded. The reduce
-  notes when a write recorded its first bit partly off the film and gives the lead-in that would hold it, and
-  `hamrvis inspect` gives the lead-in for a write before it is run (half the laser's FWHM along x holds the first bit
-  for any freezing temperature above the middle of the laser's range).
-- A units button (**SI units** / **Industry units**): in industry units, temperatures in °C, head fields in kOe, read-back fields in Oe, and for writes the
-  linear density (kBPI), track density (kTPI), areal density (Tb/in²) and data rate (Gb/s). SI by default;
-  the choice is remembered by the browser for each bundle. The bundle and the command line stay in SI.
-
+  notes when a write recorded its first bit partly off the film and gives the lead-in that would hold it, and `hamrvis
+  inspect` gives the lead-in for a write before it is run (half the laser's FWHM along x holds the first bit for any
+  freezing temperature above the middle of the laser's range).
+- A units button (**SI units** / **Industry units**): in industry units, temperatures in °C, head fields in kOe,
+  read-back fields in Oe, and for writes the linear density (kBPI), track density (kTPI), areal density (Tb/in²) and
+  data rate (Gb/s). SI by default; the choice is remembered by the browser for each bundle. The bundle and the command
+  line stay in SI.
 - Magnetic components: the magnetic materials of the same heights and core-shell size form one component (so
   sublattice copies such as FePt1, FePt2, FePt3 merge, and layers, cores and shells stay apart), named by their common
   stem; the lowest is the recording layer, scored against the bits. `--components NAME=1,2,3 ...` gives the grouping.
-  With `grain:material-magnetisation` each component has its own grain series and write analysis, scored against
-  the recording layer's bit cells: its freezing temperature, the temperature at which it lost its order, its lowest |m|, whether it ends parallel to the
-  recording layer and how long after it it is decided, and its score. Each component has its own atom columns, and
-  the component of every layer cell is stored. In the viewer a **Component** selector (Whole grain and each
-  component) drives the grain colours, the inspector, the space–time panel, the bits lane, the write analysis and
-  the atom columns; *Colour by* **Material** and **Material outlines** tell the components apart in One layer and the
-  x–z section; the grain inspector lists every component of the grain; the write analysis has a component table; the
-  timeline draws each component's M_z from `output:material-magnetisation`. `hamrvis verify` checks every component's
-  series, columns and material map, and `hamrvis inspect` lists the components and the size of `grain.txt` with
-  `grain:material-magnetisation`. A test film with three components (hard layer, soft layer, cap).
+  With `grain:material-magnetisation` each component has its own grain series and write analysis, scored against the
+  recording layer's bit cells: its freezing temperature, the temperature at which it lost its order, its lowest |m|,
+  whether it ends parallel to the recording layer and how long after it it is decided, and its score. Each component
+  has its own atom columns, and the component of every layer cell is stored. In the viewer a **Component** selector
+  (Whole grain and each component) drives the grain colours, the inspector, the space–time panel, the bits lane, the
+  write analysis and the atom columns; *Colour by* **Material** and **Material outlines** tell the components apart in
+  One layer and the x–z section; the grain inspector lists every component of the grain; the write analysis has a
+  component table; the timeline draws each component's M_z from `output:material-magnetisation`. `hamrvis verify`
+  checks every component's series, columns and material map, and `hamrvis inspect` lists the components and the size
+  of `grain.txt` with `grain:material-magnetisation`. A test film with three components (hard layer, soft layer, cap).
+
 
 Changed:
 
@@ -38,12 +39,12 @@ Changed:
   zooms to a box, double-click zooms in; the section line moves when dragged from it (or by a click, as before). The
   film lanes always keep the film's true aspect ratio: zooming out past the opening view, or showing the whole film,
   no longer stretches it in y; a film shorter than its lane is centred in it. New ⌂ button and 0 key: back to the
-  opening view; ↔ and the F key show the whole film (the button only when the opening view does not hold all of it).
-  A **?** beside the Film lane's title lists the controls while hovered. The overview of the whole film moves from a full-width strip under
-  the axis to a thumbnail under the Film lane's title, drawn at the film's true shape (it was stretched along x); hovered,
-  it shows larger beside it, with the grains, the head and the part in view in x and y (also when only y is cut off);
-  click or drag on it to move the view. A hint over the film says how to move about until the first
-  zoom or pan.
+  opening view; ↔ and the F key show the whole film (the button only when the opening view does not hold all of it). A
+  **?** beside the Film lane's title lists the controls while hovered. The overview of the whole film moves from a
+  full-width strip under the axis to a thumbnail under the Film lane's title, drawn at the film's true shape (it was
+  stretched along x); hovered, it shows larger beside it, with the grains, the head and the part in view in x and y
+  (also when only y is cut off); click or drag on it to move the view. A hint over the film says how to move about
+  until the first zoom or pan.
 - The freezing temperature is called T_f (freezing T) everywhere: Tc would mean the Curie temperature, which it is not
   (it is the temperature at which a grain's direction is set under this head). The command-line option `--tc` is
   replaced by `--freezing-temperature`. Bundles store it as `freezing` {T, kind, n, source}; bundles made by earlier
@@ -55,6 +56,10 @@ Changed:
   end.
 - `tests/run.py` runs the test suite in parallel processes (`--quick` leaves out the bundles of real runs), and the
   viewer pixel tests are about four times faster; they check the same pixels.
+
+Fixed:
+
+- The number columns of the write analysis tables: their headers were left-aligned over right-aligned numbers.
 
 ## 1.1.0 (2026-11-29)
 
