@@ -538,6 +538,34 @@ def log_start(run_dir):
     return f"{m.group(3)}-{m.group(2)}-{m.group(1)} {m.group(4)}" if m else None
 
 
+_STAMP = re.compile(r"(\d\d)-(\d\d)-(\d{4}) \[(\d\d):(\d\d):(\d\d)\]")
+
+
+def log_run_time(run_dir, tail=1 << 16):
+    """(seconds, how) the job of run_dir took, from its log: VAMPIRE's "Simulation run time [s]" (how "recorded"),
+    else, for a job stopped before its end (a wall-time limit), the time between its log's first and last time stamps
+    ("stamps": a lower bound, the job ran at least that long); (None, None) without a log. Reads the first line and
+    the last tail bytes only: a long write's log runs to megabytes."""
+    import datetime
+    path = os.path.join(run_dir, "log")
+    try:
+        with open(path, "rb") as f:
+            first = f.readline().decode(errors="replace")
+            f.seek(max(0, os.path.getsize(path) - tail))
+            end = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None, None
+    for line in reversed(end):
+        m = re.search(r"Simulation run time \[s\]:\s*([0-9.eE+-]+)", line)
+        if m:
+            return float(m.group(1)), "recorded"
+    when = lambda line: (lambda m: m and datetime.datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)),
+                                                           *map(int, m.group(4, 5, 6))))(_STAMP.match(line))
+    t0 = when(first)
+    t1 = next((when(l) for l in reversed(end) if when(l)), None)
+    return ((t1 - t0).total_seconds(), "stamps") if t0 and t1 else (None, None)
+
+
 def checkpoint_resume_step(run_dir):
     """Step at which a run continued from a checkpoint (sim:load-checkpoint = continue), from its log, or None."""
     if Input(run_dir).str("sim:load-checkpoint") != "continue":

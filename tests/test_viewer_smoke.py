@@ -49,6 +49,19 @@ class ViewerSmoke(unittest.TestCase):
                             time.sleep(0.1)
                     r = subprocess.run(["node", "viewer_smoke.js", url] + runs, cwd=HERE, capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    M = {e["id"]: e for e in json.load(open(os.path.join(out, "manifest.json")))["runs"]}
+                    for line in r.stdout.splitlines():   # the run time from the logs, in Run details and the header line
+                        rid, rt = line.split(":", 1)[0], line.split("run time: ", 1)[1]
+                        R = M[rid].get("run_time")
+                        if R:
+                            s = R["seconds"]
+                            want = (f"{round(s, 1):g} s" if s < 60 else f"{int(s // 60)} min {round(s % 60)} s")   # test runs: under an hour
+                            want = ("at least " if any(j["how"] != "recorded" for j in R["jobs"]) else "") + want
+                            details, facts = rt.split(" || ")
+                            self.assertTrue(details.startswith(want + (f" over {len(R['jobs'])} jobs" if len(R["jobs"]) > 1 else "")), (rid, details, want))
+                            self.assertTrue(facts.startswith(want), (rid, facts, want))
+                        else:
+                            self.assertEqual(rt, "- || -", rid)
                     if checked:
                         self.assertEqual(r.stdout.count("checks, 0 differ"), len(runs), r.stdout)
                     else:          # an unverified bundle has no such row

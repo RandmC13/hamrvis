@@ -59,6 +59,7 @@ button, select, input { font: inherit; color: inherit; }
 .run { min-width: 0; }
 .run h1 { display: flex; align-items: center; gap: 10px; margin: 0; font-weight: 700; font-stretch: 78%; font-size: 30px; line-height: 1; letter-spacing: -.01em; }
 .run p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.run p .sep { margin: 0 3px; }   /* sets the run time apart from the bundle facts */
 .icon { border: 1px solid var(--rule); background: transparent; border-radius: 50%; width: 28px; height: 28px; padding: 0;
   font-size: 15px; line-height: 1; cursor: pointer; color: var(--muted); font-stretch: 100%; }
 .chain { display: flex; align-items: stretch; gap: 0; margin-left: auto; }

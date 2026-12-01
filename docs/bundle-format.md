@@ -75,6 +75,9 @@ runs: [ {                 in run order (the order the runs started), one per tab
    checks               {column_rounding_max, grain_txt_same_step {n, max_diff},
                          grain_txt_one_step_earlier {n, max_diff, median_diff}}
    source_files         {name: [bytes, mtime]} of input, output, grain.txt, dipole-field.txt
+   run_time             {seconds, jobs: [{seconds, how}]}: wall-clock time VAMPIRE ran, from each job's log: how "recorded"
+                        (its "Simulation run time [s]") or "stamps" (stopped before writing it: its log's first to last time
+                        stamp, a lower bound); absent without logs and in bundles of hamrvis 1.2.0 and earlier
    grain_series         {frames, lead: ["time", "temperature"], dtype: "f32" (if not int16), every: N (if thinned),
                          overview: {bins} (if grains_overview.i16 exists; frames f of bin b: b*frames//bins <= f < (b+1)*frames//bins),
                          components: "apart" (each component alone, from grain:material-magnetisation) | "together"

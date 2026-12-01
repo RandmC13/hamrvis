@@ -30,7 +30,12 @@ const { chromium } = require("playwright");
     if (error) problems.push(`${run}: ${error}`);
     const verify = await page.evaluate(() => { const t = [...document.querySelectorAll("#details dt")].find(t => t.textContent === "raw files (verify)");
       return t ? t.nextElementSibling.textContent : "(no row)"; });
-    console.log(`${run}: ${lanes.length} lanes; checked against raw files: ${verify}`);
+    // the run time, in Run details and at the end of the header line
+    const rt = await page.evaluate(() => { const row = (sel, k) => { const t = [...document.querySelectorAll(sel + " dt")].find(t => t.textContent.trim() === k);
+      return t ? t.nextElementSibling.textContent.trim() : "-"; };
+      const h = document.getElementById("run-time");
+      return `${row("#details", "run time")} || ${h ? h.textContent.replace(/^run time /, "") : "-"}`; });
+    console.log(`${run}: ${lanes.length} lanes; checked against raw files: ${verify}; run time: ${rt}`);
     await page.close();
   }
   await browser.close();

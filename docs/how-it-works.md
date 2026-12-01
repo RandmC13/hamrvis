@@ -748,6 +748,7 @@ the states after tracks 2, 1 and 3, and no other snapshot.
 | Where | Readout | Kind | Comes from | Shown to | Tested |
 |---|---|---|---|---|---|
 | Header | atoms, grains, size | recorded | atom count from `atoms-coords.meta`; grain count; system size | exact | |
+| | run time (after ·) | recorded | the run in view: each job's log, "Simulation run time [s]", or its first to last time stamp when stopped early ("at least") | 0.1 s, minutes, hours | `test_run_time_from_the_logs`, ViewerSmoke |
 | Tab | bits and speed / integrator and temperature | recorded / reconstructed | bits written × tracks, v; input keys | exact | |
 | Film tooltip | x, y | | pointer position | 0.1 nm | ViewerReadouts |
 | | column m_z, atoms in column, lowest column \|m\| | recorded | top[z] at the nearest snapshot; top_count; min_m / 255 | 0.01 | ViewerReadouts |

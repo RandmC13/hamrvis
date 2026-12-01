@@ -238,7 +238,8 @@ the page loads its font from Google Fonts and falls back to a system font offlin
 
 ### Layout
 
-From the top: the run name and size (atoms, grains, film size), the tabs (one per run), the controls bar (stays at
+From the top: the run name and size (atoms, grains, film size) and, after a ·, how long VAMPIRE ran the run in
+view (wall clock), the tabs (one per run), the controls bar (stays at
 the top while scrolling), the film axis with the zoom buttons, the lanes, the transport bar, then the inspector beside
 the space-time diagram, the write analysis and the Run details. The ◐ button switches between light and dark
 (remembered; the default follows the system).
@@ -420,6 +421,9 @@ table says how each component follows the recording layer.
 ### Run details
 
 The source folders, when and with which hamrvis it was reduced, the viewer version, the jobs a run was continued in,
+the run time (wall clock against the simulated time, and each job's when it was continued over several; VAMPIRE's
+"Simulation run time" from each log, or, for a job stopped before it wrote that line, the time from its log's first to
+last time stamp, so the total reads "at least"),
 bits written and reported, the track order (`hamr:track-order`), the components (each one's materials, height and
 atoms, whether the grain magnetisation holds them apart or together, and any grain ID that holds no recording layer),
 snapshots (and any

@@ -373,6 +373,18 @@ class RunDiscovery(unittest.TestCase):
         order = [r.id for r in runs.find([os.path.join(SCEN, "chain")], order=["read", "write"])]
         self.assertEqual(order, ["read", "write", "relax"])
 
+    def test_run_time_from_the_logs(self):
+        # VAMPIRE's recorded run time; a job killed before its end: the span of its log's time stamps (a lower bound)
+        self.assertEqual(vp.log_run_time(os.path.join(SCEN, "chain", "write")), (6.15853, "recorded"))
+        self.assertEqual(vp.log_run_time(os.path.join(SCEN, "split-write", "job1")), (3.0, "stamps"))
+        self.assertEqual(vp.log_run_time(os.path.join(SCEN, "split-write", "no-such-job")), (None, None))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "b")
+            with contextlib.redirect_stdout(io.StringIO()):
+                reduce.reduce([os.path.join(SCEN, "split-write")], out, workers=1, opts=dict(snapshots=False))
+            e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
+        self.assertEqual(e["run_time"], dict(seconds=3.0 + 3.26008, jobs=[dict(seconds=3.0, how="stamps"), dict(seconds=3.26008, how="recorded")]))
+
     def test_resumed_log_counts_bits_once(self):
         # the second job replays its loop and logs bits 1-3 again
         d = [os.path.join(SCEN, "split-write", j) for j in ("job1", "job2")]

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Added:
+
+- The run time: how long VAMPIRE ran (wall clock), at the end of the header line (for the run in view) and under Run
+  details, against the simulated time and per job for a run continued over several jobs. From each job's log ("Simulation run time"; a job stopped
+  before writing it counts from its log's first to last time stamp, and the total reads "at least"). Reduce a run
+  again to see it.
+
 ## 1.2.0 (2026-11-30)
 
 Added:

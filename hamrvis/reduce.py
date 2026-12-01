@@ -1465,6 +1465,9 @@ def reduce(paths, out, volume=True, every=1, freezing_T=None, workers=None, name
             e["notes"] = e.get("notes", []) + [msg]
         if r.type != "hamr" and last_hamr:
             e["ref"] = last_hamr                       # the write whose bits this run is compared with
+        jobs = [dict(zip(("seconds", "how"), vp.log_run_time(d))) for d in r.dirs]
+        if any(j["seconds"] is not None for j in jobs):   # wall-clock time VAMPIRE ran, per job (a lower bound where "stamps")
+            e["run_time"] = dict(seconds=sum(j["seconds"] or 0 for j in jobs), jobs=jobs)
         for f in ("log", "stdout", "time.txt"):
             if os.path.exists(os.path.join(run, f)):
                 e.setdefault("files", []).append(f)

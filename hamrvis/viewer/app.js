@@ -1414,6 +1414,20 @@ function drawAxis(id) {
   ctx.textAlign = "center";
   for (let i = Math.ceil(S.win.x0 / step); i * step <= S.win.x1 + 1e-9; i++) { const x = +(i * step).toFixed(3), px = X(x, w); ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, 4); ctx.stroke(); ctx.fillText(x, Math.min(Math.max(px, 8), w - 12), 14); }
 }
+// a wall-clock duration: 27.7 s, 12 min 5 s, 3 h 14 min, 2 d 3 h
+function durText(s) {
+  if (s < 60) return `${+s.toFixed(1)} s`;
+  const m = Math.round(s / 60), h = Math.floor(m / 60), dd = Math.floor(h / 24);
+  return s < 3600 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : h < 24 ? `${h} h ${m % 60} min` : `${dd} d ${h % 24} h`;
+}
+// how long VAMPIRE ran (wall clock, from the jobs' logs; "at least" when a job stopped before recording it)
+const runTimeText = e => { const R = e.run_time; if (!R) return null;
+  return `${R.jobs.some(j => j.how !== "recorded") ? "at least " : ""}${durText(R.seconds)}${R.jobs.length > 1 ? ` over ${R.jobs.length} jobs` : ""}`; };
+// the header line: the bundle's atoms, grains and size, then (set apart) how long the run in view took
+function showRunSub() {
+  const e = S.stage && S.M.byId[S.stage], rt = e && runTimeText(e);
+  $("run-sub").innerHTML = S.subBase + (rt ? ` <span class="sep" aria-hidden="true">·</span> <span id="run-time" title="how long VAMPIRE ran this run (wall clock, from its log${e.run_time.jobs.length > 1 ? "s" : ""}); Run details gives each job">run time ${rt}</span>` : "");
+}
 function timeText(d, t) {
   if (d.e.monte_carlo) return `MC step ${Math.round(t / d.e.dt).toLocaleString()}`;
   return t < 1e-9 ? `${+(t * 1e12).toFixed(2)} ps` : `${fmt(t * 1e9, 3)} ns`;
@@ -1937,6 +1951,12 @@ function drawDetails() {
     if (only.length) run.push(["grain IDs without a recording layer", `${only.join(", ")}: other components only (a continuous layer over the gaps, which VAMPIRE numbers as a grain); left out of the recording layer's analysis`]);
   }
   if (e.state) run.push(["film read", `${S.M.byId[e.ref].title} ${stateText(e)}: its snapshot ${e.state.snapshot} has this run's starting magnetisation`]);
+  if (e.run_time) {   // wall clock against simulated time, and each job's share
+    const R = e.run_time, d = D[e.id], sim = d && d.nF > 1 ? timeText(d, d.time[d.nF - 1]) : null;
+    run.push(["run time", `${runTimeText(e)} of wall-clock time${sim ? ` for ${sim} simulated` : ""}` +
+      (R.jobs.length > 1 ? `: ${R.jobs.map((j, k) => `job ${k + 1} ${j.seconds == null ? "unknown" : (j.how === "recorded" ? "" : "at least ") + durText(j.seconds)}`).join(", ")}` : "") +
+      (R.jobs.some(j => j.how === "stamps") ? " (a job stopped before VAMPIRE recorded its run time counts from its log's first to last time stamp)" : "")]);
+  }
   if (e.snapshots) run.push(["snapshots", `${e.snapshots.frames.length}${e.snapshots.skipped && e.snapshots.skipped.length ? ` (${e.snapshots.skipped.join(", ")} unreadable and left out: the reduce log says why)` : ""}`]);
   if (e.analysis) run.push(["freezing T", `${U.temp(freezingOf(e).T)} (${freezingKind(e)}${!freezingOf(e).given && freezingOf(e).n != null ? `, from ${freezingOf(e).n} grains` : ""})`], ["freeze lag", lagText(e).slice(4)]);
   for (const n of e.notes || []) run.push(["note", n]);
@@ -2193,6 +2213,7 @@ async function setStage0(st) {
   if (S.view === "grains" && !d.nG && d.snaps) S.view = "atoms";      // no grains (continuous film): atom views only
   if ((S.colour === "peak" && !d.model) || (S.colour === "agree" && !C)) S.colour = "mz";
   document.querySelectorAll("#chain button").forEach(b => b.setAttribute("aria-pressed", b.dataset.stage === st));
+  showRunSub();
   try { history.replaceState(null, "", "#" + st); } catch (err) { /* sandboxed */ }
   buildLanes(); syncControls(); drawAnalysis(); drawDetails(); redraw();
 }
@@ -2265,8 +2286,9 @@ async function main() {
   const runs = S.M.runs, any = runs.find(e => e.hamr) || runs[0];
   $("run-name").textContent = S.M.name;
   const nat = (runs.find(e => e.hamr && e.n_atoms) || runs.find(e => e.n_atoms) || {}).n_atoms;
-  $("run-sub").textContent = [nat ? `${nat.toLocaleString()} atoms` : null, any.grains.id.length ? `${any.grains.id.length} grains` : "no grains",
+  S.subBase = [nat ? `${nat.toLocaleString()} atoms` : null, any.grains.id.length ? `${any.grains.id.length} grains` : "no grains",
     `${any.size_nm.map(v => fmt(v, 0)).join(" × ")} nm`].filter(Boolean).join(", ");
+  showRunSub();
   document.title = `${S.M.name} HAMR run`;
   buildChain();
   const want = location.hash.slice(1);
