@@ -1,0 +1,83 @@
+29-11-2026 [22:34:37] Logfile opened
+29-11-2026 [22:34:37] Executable : vampire-serial
+29-11-2026 [22:34:37] Host name  : localhost:
+29-11-2026 [22:34:37] Directory  : /path/to/hamrvis/tests/runs/lead-in-split/job1
+29-11-2026 [22:34:37] Process ID : 269437
+29-11-2026 [22:34:37] Version    : 7.0.0
+29-11-2026 [22:34:37] Githash    : 946be5589d56f5ccd3d3473b4bc756a8d7583803
+29-11-2026 [22:34:37] Opening main input file "input".
+29-11-2026 [22:34:37]    Loading text file input on root process
+29-11-2026 [22:34:37]    File successfully loaded on root process with 1440 characters and size 0.00144 [ 3.38663 ] MB/s
+29-11-2026 [22:34:37] Parsing system parameters from main input file.
+29-11-2026 [22:34:37] Opening material file "m.mat".
+29-11-2026 [22:34:37]    Loading text file m.mat on root process
+29-11-2026 [22:34:37]    File successfully loaded on root process with 366 characters and size 0.000366 [ 0.200513 ] MB/s
+29-11-2026 [22:34:37] Parsing material file for parameters.
+29-11-2026 [22:34:37] Setting periodic boundary conditions in x,y directions
+29-11-2026 [22:34:37] Generating neighbour interactions for a lattice of 5 x 5 x 5 unit cells for neighbour calculation
+29-11-2026 [22:34:37] Granular film: requested mean diameter = 3 nm
+  Placed 9 grains, 0 vanished during weight fitting.
+  Measured mean equivalent diameter: primary = 3.00999 nm (sd 1.06106 nm)
+  Warning: grain seed packing did not fully relax (jammed with max overlap fraction 0.198445 after 800 iterations).
+  Warning: grain weight fitting did not fully converge (achieved tolerance 0.307464 after 500 iterations).
+29-11-2026 [22:34:37] Generating Voronoi Grains.........done!
+29-11-2026 [22:34:37] Calculating alloy properties of system
+29-11-2026 [22:34:37] Removed 0 non-magnetic atoms from system
+29-11-2026 [22:34:37] Determining atomic composition:
+29-11-2026 [22:34:37] Material 1 FePt makes up 100 % of all atoms ( 2624 atoms )
+29-11-2026 [22:34:37] Material 2 fill makes up 0 % of all atoms ( 0 atoms )
+29-11-2026 [22:34:37] Memory required for neighbourlist calculation:0.0256 MB
+29-11-2026 [22:34:37] Allocating memory for supercell array in neighbourlist calculation
+29-11-2026 [22:34:37] 	Allocating memory done
+29-11-2026 [22:34:37] Populating supercell array for neighbourlist calculation...
+29-11-2026 [22:34:37] 	Populating supercell array completed
+29-11-2026 [22:34:37] Memory required for neighbour list:0.1536 MB
+29-11-2026 [22:34:37] Generating neighbour list...
+29-11-2026 [22:34:37] 	Neighbour list calculation complete
+29-11-2026 [22:34:37] Deallocating supercell array for neighbour list calculation
+29-11-2026 [22:34:37] 	Supercell array deallocated
+29-11-2026 [22:34:37] Copying system data to optimised data structures.
+29-11-2026 [22:34:37] Number of atoms generated on rank 0: 2624
+29-11-2026 [22:34:37] Memory required for copying to performance array on rank 0: 0.398848 MB RAM
+29-11-2026 [22:34:37] Identifying surface atoms using global threshold value of 6
+29-11-2026 [22:34:37] 1752 surface atoms found.
+29-11-2026 [22:34:37] Memory required for creation of 1D neighbour list on rank 0: 0.041984 MB RAM
+29-11-2026 [22:34:37] Initialising data structures for exchange calculation.
+29-11-2026 [22:34:37] Unrolled exchange template requires 0.104576MB RAM
+29-11-2026 [22:34:37] Generated 9 grains
+29-11-2026 [22:34:37] Number of atoms generated: 2624
+29-11-2026 [22:34:37] Host memory after system creation: current 8.77734 MB (largest rank), 8.77734 MB (all ranks); peak 8.80469 MB (largest rank), 8.80469 MB (all ranks)
+29-11-2026 [22:34:37] Initializing vampire modules
+29-11-2026 [22:34:37] Macrocell size = 10,10,10 Angstroms
+29-11-2026 [22:34:37] Macrocells in x,y,z: 13	7	2
+29-11-2026 [22:34:37] Total number of macrocells: 182
+29-11-2026 [22:34:37] Memory required for macrocell arrays: 0.01456 MB
+29-11-2026 [22:34:37] Calculated (magnetic) atomic volume: 27 cubic Angstroms
+29-11-2026 [22:34:37] Number of local macrocells on rank 0: 72
+29-11-2026 [22:34:37] Initialising data structures for hamr calculation.
+29-11-2026 [22:34:37] Creating singletone bit sequence ...
+29-11-2026 [22:34:37] Checking length of bit sequence ...
+29-11-2026 [22:34:37] Warning: number of bits 3 too big for system size. Reducing to 2
+29-11-2026 [22:34:37] Tracks written in the order: 1
+29-11-2026 [22:34:37] Initialising data structures for anisotropy calculation for 2 materials
+29-11-2026 [22:34:37] Initialising statistics module
+29-11-2026 [22:34:37] Continuously writing checkpoints to disk throughout simulation.
+29-11-2026 [22:34:37] Starting Simulation with Program HAMR-Simulation...
+29-11-2026 [22:34:37] Initialising configuration output... done!
+29-11-2026 [22:34:37] Total coordinate data filesize: 0.094464 MB
+29-11-2026 [22:34:37] Total spin data filesize (per snapshot): 0.062976 MB
+29-11-2026 [22:34:37] Outputting atomic coordinate file to disk 0.0592506 GB/s in 0.00159431 s
+29-11-2026 [22:34:37] Outputting configuration file 00000000 to disk 0.117397 GB/s in 0.000536434 s [ 0.00305206 s]
+29-11-2026 [22:34:37] Equilibration terminated, enabling laser ...
+29-11-2026 [22:34:37] Bits to be written: 2, in x,y: 2, 1
+29-11-2026 [22:34:37] Lead-in before the first bit of each track: 3 nm
+29-11-2026 [22:34:37] Head position at beginning of track 1 : -2.4985 nm, 2.5 nm
+29-11-2026 [22:34:39] Outputting configuration file 00000001 to disk 0.176843 GB/s in 0.000356112 s [ 0.00656713 s]
+29-11-2026 [22:34:40] Head position at beginning of first bit in track 1 : 3.0035 nm, 2.5 nm
+29-11-2026 [22:34:40] Outputting configuration file 00000002 to disk 0.0623885 GB/s in 0.00100942 s [ 0.0053702 s]
+29-11-2026 [22:34:41] Written bit 1 : bit 1 on track 1
+29-11-2026 [22:34:41] Head moving to position: 6.0035 nm, 2.5 nm
+29-11-2026 [22:34:41] Outputting configuration file 00000003 to disk 0.127679 GB/s in 0.000493237 s [ 0.00478573 s]
+29-11-2026 [22:34:42] Written bit 2 : bit 2 on track 1
+29-11-2026 [22:34:42] Head moving to position: 9.0035 nm, 2.5 nm
+29-11-2026 [22:34:43] Outputting configuration file 00000004 to disk 0.146092 GB/s in 0.00043107 s [ 0.00424747 s]

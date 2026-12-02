@@ -46,7 +46,7 @@ from . import llb_head
 from . import reduce as red
 from . import vampire as vp
 
-# write-analysis categories of grains that melted and settled into a final direction (have a decision moment)
+# write-analysis categories of grains the laser erased that settled into a final direction (have a decision moment)
 DECIDED = ("full-field", "zero-field", "reversal")
 # a transition whose half-step (the difference of the levels either side, halved) is below this is "not written"
 MIN_AMPLITUDE = 0.1
@@ -62,7 +62,7 @@ SHIFT_SEARCH_STEPS_PER_BIT = 8
 # the measured-lag search: the step of the trial lags (nm)
 MEASURED_LAG_STEP = 0.005
 # field following: a grain has a direction when |m_z |m|| is at least the write analysis's decision level (the window's
-# thresholds["decision"], auto from the write: about 0.04 for a film that melts through, more with a high-Tc layer),
+# thresholds["decision"], auto from the write: about 0.04 for a film erased right through, more with a high-Curie-temperature layer),
 # never less than FOLLOW_MIN_MZ (a disordered grain's m_z fluctuates to about 0.03 - 0.05); the share is binned in
 # this many K; the tail is the share that still follows this many sigma below T_fw
 FOLLOW_MIN_MZ = 0.02
@@ -122,10 +122,13 @@ def _lag_arg(value):
 
 
 def head_model(params):
-    """A vampire.Hamr filled from the parameters a bundle stores (Hamr.params()): enough for head(), track_y(),
+    """A vampire.Hamr filled from the parameters a bundle stores (Hamr.params()): enough for head(), track_centre(),
     track_of(), temperature() and freeze_lag() without the run's input file."""
     model = object.__new__(vp.Hamr)
+    model.__dict__.update(lead=0.0, nl=0)                 # bundles before hamrvis 1.2.0 have no lead-in
     model.__dict__.update(params)
+    # the order the tracks are written in: stored (as track_order) only when it is not the tracks in turn
+    model.order = list(params.get("track_order") or range(int(params["n_tracks"])))
     return model
 
 
@@ -188,36 +191,60 @@ def thermal_model(model, run, lag, measured=None):
 
 def update_tf(model, run):
     """Bring a run reduced before T_f was taken on-track up to date: the on-track T_f, its freeze lag, and every
-    grain rescored. Left alone when T_f was given with --tf or is already on-track. Returns (old T_f, new T_f) when it
-    changed the run, else None."""
-    source = str(run.get("Tc_source", ""))
-    if run.get("Tc_kind") == "given" or source == "given on the command line" or source.startswith(red.TF_SOURCE):
+    grain rescored. Left alone when T_f was given with --freezing-temperature or is already on-track. The freezing
+    temperature is stored as the "freezing" record (the "Tc" keys of bundles before hamrvis 1.2.0 are replaced).
+    Returns (old T_f, new T_f) when it changed the run, else None."""
+    old = red.freezing_of(run)
+    source = str(old.get("source") or "")
+    if old.get("kind") == "given" or source.startswith("given on the command line") \
+            or source.startswith(red.TF_SOURCES_ON_TRACK):
         return None
-    old_tf = run.get("Tc")
     new_tf, n_grains = on_track_tf(model, run)
     lag = model.freeze_lag(new_tf) if new_tf and model.Tmin < new_tf < model.Tmax else 0.0
-    run.update(Tc=new_tf, Tc_source=red.TF_SOURCE + " (updated by hamrvis jitter)", Tc_kind="inferred",
-               Tc_n=n_grains, freeze_lag_nm=lag)
+    for key in ("Tc", "Tc_source", "Tc_kind", "Tc_n"):
+        run.pop(key, None)
+    run.update(freezing=dict(T=new_tf, kind="inferred", n=n_grains, source=red.TF_SOURCE + " (updated by hamrvis jitter)"),
+               freeze_lag_nm=lag)
     rescore(model, run, lag)
-    return old_tf, new_tf
+    return old.get("T"), new_tf
+
+
+def _outcome_correct(grain, intended):
+    return bool(grain["category"] not in ("unheated", "undecided", "empty") and intended is not None and intended != 0
+                and np.sign(grain["final"]) == intended)
 
 
 def rescore(model, run, lag):
     """Give every grain its track, bit, intended direction and outcome again at a freeze lag, against the curved bit
     cells (as the reducer scores). run with a "track" is one write window's analysis: a grain of another track is
-    not addressed by that window and keeps intended None. Returns how many grains changed outcome."""
+    not addressed by that window and keeps intended None. The other magnetic components (scored against the
+    recording layer's bits) are rescored with it, and the scores of the components' summaries follow. Returns how
+    many grains changed outcome."""
     window_track = run["track"] if isinstance(run.get("analysis"), dict) and "track" in run else None
+    rows = run["analysis"]["grains"]
     n_changed = 0
-    for grain, x, y in zip(run["analysis"]["grains"], run["grains"]["x"], run["grains"]["y"]):
+    for grain, x, y in zip(rows, run["grains"]["x"], run["grains"]["y"]):
         if window_track is not None and grain.get("track") != window_track:
             correct = False
         else:
             track, bit, intended = red.intended_bit(model, x, y, lag)
-            correct = bool(grain["category"] not in ("unheated", "undecided", "empty") and intended != 0
-                           and np.sign(grain["final"]) == intended)
+            correct = _outcome_correct(grain, intended)
             grain["track"], grain["bit"], grain["intended"] = track, bit, intended
         n_changed += correct != grain.get("correct")
         grain["correct"] = correct
+    comps = run.get("components") or []
+    if comps and comps[0].get("summary"):
+        comps[0]["summary"].update(correct=sum(g["correct"] for g in rows), freeze_lag_nm=lag,
+                                   freezing=red.freezing_of(run))
+    for comp in comps[1:]:
+        part = (comp.get("analysis") or {}).get("grains")
+        if not part:
+            continue
+        for grain, rec in zip(part, rows):
+            grain["bit"], grain["intended"] = rec["bit"], rec["intended"]
+            grain["correct"] = _outcome_correct(grain, rec["intended"])
+        if comp.get("summary"):
+            comp["summary"]["correct"] = sum(g["correct"] for g in part)
     return n_changed
 
 
@@ -252,7 +279,7 @@ def track_profile(model, map_info, grain_map, grain_mz, track, dy_lo=None, dy_hi
     the track's centre, or with dy_lo <= dy < dy_hi when given; each pixel takes its grain's m_z; columns without a
     grain pixel are NaN."""
     centre_of = pixel_centres(map_info)
-    row_dy = centre_of(np.arange(map_info["ny"])) - model.track_y(track)
+    row_dy = centre_of(np.arange(map_info["ny"])) - model.track_centre(track)
     rows = np.abs(row_dy) <= model.TW / 2 if dy_lo is None else (row_dy >= dy_lo) & (row_dy < dy_hi)
     grain_of_pixel = grain_map[rows]
     has_grain = grain_of_pixel >= 0
@@ -271,7 +298,7 @@ def grain_track_profile(model, grain_x, grain_y, grain_mz, track, dy_lo=None, dy
     column holds no grain. Same output as track_profile: (x of every column, the column means)."""
     grain_x = np.asarray(grain_x, float)
     grain_y = np.asarray(grain_y, float)
-    dy = grain_y - model.track_y(track)
+    dy = grain_y - model.track_centre(track)
     rows = (np.abs(dy) <= model.TW / 2) if dy_lo is None else (dy >= dy_lo) & (dy < dy_hi)
     x = grain_x[rows]
     m = grain_mz[rows]
@@ -696,7 +723,7 @@ def erasure(model, run, series, scale, lead_columns, lag, settled, bin_nm=None, 
         t_w, f0, f1 = window
         on_track_mask = model.laser_tracks(steps) == t_w
         progress = np.where(on_track_mask, progress, -np.inf)
-        centre = model.track_y(t_w)
+        centre = model.track_centre(t_w)
         dy = grain_y - centre
         final_frame = f1
         reached_at = t_w * track_spacing + grain_x - clear_distance(model)
@@ -704,7 +731,7 @@ def erasure(model, run, series, scale, lead_columns, lag, settled, bin_nm=None, 
         before_frame = np.searchsorted(progress, reached_at, side="right") - 1
         before_ok = (before_frame >= f0) & (before_frame <= f1)
     else:
-        dy = grain_y - np.array([model.track_y(int(track)) for track in model.track_of(grain_y)])
+        dy = grain_y - np.array([model.track_centre(int(track)) for track in model.track_of(grain_y)])
         final_frame = n_frames - 1
         before_frame = before_frames(model, steps, grain_x, grain_y)
         passed = progress[-1] >= model.track_of(grain_y) * track_spacing + grain_x + clear_distance(model)
@@ -787,10 +814,10 @@ def field_runs(signs):
 def field_follow(model, run, series, scale, lead_columns, window=None):
     """Down to what temperature does a cooling grain still follow the head field?
 
-    Every reversal of the head field is a test of the grains it finds cooling: on the track, melted in this write
+    Every reversal of the head field is a test of the grains it finds cooling: on the track, erased in this write
     (category not unheated or empty), inside the field box at the reversal, past their own peak temperature, and with
     a direction against the new field on the frame before it: m_z |m| against it by the level or more. The level is
-    the write analysis's decision level (the window's thresholds["decision"], so a high-Tc layer's floor is allowed
+    the write analysis's decision level (the window's thresholds["decision"], so a high-Curie-temperature layer's floor is allowed
     for, as in the decision), at least FOLLOW_MIN_MZ. The outcome is read on the last frame before the field next
     changes sign or turns off: followed when m_z |m| is along the new field by the level or more, did not follow
     when it is still against it by the level or more, and still disordered in between (left out of the share and
@@ -815,14 +842,14 @@ def field_follow(model, run, series, scale, lead_columns, window=None):
     steps = np.rint(lead_columns[:, 0] / model.dt).astype(np.int64)
     if window:
         t_w, f0, f1 = window
-        on_track = np.abs(grain_y - model.track_y(t_w)) <= model.TW / 2
+        on_track = np.abs(grain_y - model.track_centre(t_w)) <= model.TW / 2
     else:
         f0, f1 = 0, len(steps) - 1
         on_track = red.on_track_mask(model, grain_y)
-    melted = np.array([g["category"] not in ("unheated", "empty") for g in run["analysis"]["grains"]])
+    erased = np.array([g["category"] not in ("unheated", "empty") for g in run["analysis"]["grains"]])
     decision = (run["analysis"].get("thresholds") or {}).get("decision")
     level = max(FOLLOW_MIN_MZ, decision if decision is not None else red.DECISION)
-    candidates = melted & on_track
+    candidates = erased & on_track
     reversals = field_runs(np.sign(np.asarray(model.field(steps[f0:f1 + 1]), float) * model.field_uz))
     if not reversals or not candidates.any():
         return None
@@ -937,12 +964,12 @@ def _reanalyses_windows(model, map_info, grain_map, series, scale, n_grains, win
     if not window or not windows or map_info is None:
         return None
     t_w = window[0]
-    centre = model.track_y(t_w)
+    centre = model.track_centre(t_w)
     own = windows.index(window)
     blocks = []
     for window2 in windows[own + 1:]:
         t2, f12 = window2[0], window2[2]
-        if t2 == t_w or abs(model.track_y(t2) - centre) > 1.02 * model.TW:
+        if t2 == t_w or abs(model.track_centre(t2) - centre) > 1.02 * model.TW:
             continue
         mz_later = mz_at(series, scale, np.full(n_grains, f12), np.arange(n_grains))
         x, col = track_profile(model, map_info, grain_map, mz_later, t_w)
@@ -1029,7 +1056,7 @@ def _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns,
         if offset is not None:
             t_write, _ = write_temperature(model, lag)
             measured = dict(lag_nm=round(lag, 4), err_nm=None, T_write_K=round(t_write, 1), T_write_err_K=None,
-                            T_f_lag_nm=round(tf_lag, 4), T_f=run.get("Tc"))
+                            T_f_lag_nm=round(tf_lag, 4), T_f=red.freezing_of(run).get("T"))
             lag, lag_source = lag, "transition"
         else:
             lag, lag_source = tf_lag, "T_f"
@@ -1041,14 +1068,14 @@ def _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns,
         if first_summary.get("curvature") and first_summary.get("offset_nm") is not None and tf_lag > 0:
             measured = fit_measured_lag(model, tf_lag, first_summary["offset_nm"], first_summary["curvature"])
         if measured:
-            measured.update(T_f_lag_nm=round(tf_lag, 4), T_f=run.get("Tc"))
+            measured.update(T_f_lag_nm=round(tf_lag, 4), T_f=red.freezing_of(run).get("T"))
             lag, lag_source = measured["lag_nm"], "measured"
         else:
             lag, lag_source = tf_lag, "T_f"
             note = "--lag measured: too few transitions found across the track to fit a lag; the T_f lag is used"
     else:
         lag_source = "--lag"
-    result = dict(hamrvis_version=__version__, date=time.strftime("%Y-%m-%d %H:%M:%S"), T_f=run.get("Tc"),
+    result = dict(hamrvis_version=__version__, date=time.strftime("%Y-%m-%d %H:%M:%S"), T_f=red.freezing_of(run).get("T"),
                   lag_nm=round(lag, 4), lag_source=lag_source, skip_first=skip_first)
     if window:
         result["track"], result["window"] = t_w, [round(s0 * model.dt * 1e9, 6), round((s1 + 1) * model.dt * 1e9, 6)]

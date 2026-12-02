@@ -121,11 +121,11 @@ class LlbTwoTrackBundle(unittest.TestCase):
         self.assertEqual([w["track"] for w in a], [0, 1])
         for w in a:
             self.assertEqual(len(w["analysis"]["grains"]), 3)
-            self.assertIn("Tc_kind", w)
+            self.assertIn("freezing", w)
             self.assertIn("freeze_lag_nm", w)
             self.assertEqual(len(w["window"]), 2)                          # the window's ns range
         # run-level pooled keys are gone: T_f and lag live per window
-        self.assertNotIn("Tc", self.e)
+        self.assertNotIn("freezing", self.e)
         self.assertNotIn("freeze_lag_nm", self.e)
 
     def test_boundary_grain_keeps_a_decision_per_window(self):

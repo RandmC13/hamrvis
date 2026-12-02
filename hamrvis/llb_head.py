@@ -8,7 +8,7 @@ recorded laser centre (a pooled fit of the run's own grain temperatures reproduc
 kelvin: same FWHM, same peak, no lag, no cooling trail).
 
 MarsHead therefore serves every method the shared write analysis and jitter code call on a Hamr (head,
-field, temperature, in_field_box, track_of, track_y, freeze_lag, laser_tracks) so that pipeline runs on a
+field, temperature, in_field_box, track_of, track_centre, freeze_lag, laser_tracks) so that pipeline runs on a
 MARS bundle unchanged. The parameters come from the run's hamr dict (the cfg values: temperatures, FWHM,
 track geometry, sequence); the trajectory columns are the recorded arrays.
 """
@@ -82,11 +82,11 @@ class MarsHead:
     def track_of(self, y):
         return vp.Hamr.track_of(self, y)
 
-    def track_y(self, track):
-        return vp.Hamr.track_y(self, track)
+    def track_centre(self, track):
+        return vp.Hamr.track_centre(self, track)
 
-    def freeze_lag(self, Tc):
-        return vp.Hamr.freeze_lag(self, Tc)
+    def freeze_lag(self, T_f):
+        return vp.Hamr.freeze_lag(self, T_f)
 
     def laser_tracks(self, steps):
         """The track each step's laser was sweeping: the recorded track column (VAMPIRE's reconstruction

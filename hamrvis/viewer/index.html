@@ -11,7 +11,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="run"><h1><span id="run-name">HAMR run</span><button class="icon" id="theme" aria-label="Switch light or dark theme" title="Light / dark">◐</button><button class="tool" id="save-png">Save PNG</button></h1><p id="run-sub">Loading bundle…</p></div>
+  <div class="run"><h1><span id="run-name">HAMR run</span><button class="icon" id="theme" aria-label="Switch light or dark theme" title="Light / dark">◐</button><button class="tool" id="units" title="Units of the readouts: click to switch between SI and industry units (°C, kOe, Oe, and the linear, track and areal density and the data rate of writes)">SI units</button><button class="tool" id="save-png">Save PNG</button><span class="busy" id="busy" role="status" hidden>Loading…</span></h1><p id="run-sub">Loading bundle…</p></div>
   <nav class="chain" id="chain" aria-label="Simulation stage"></nav>
 </header>
 
@@ -21,6 +21,7 @@
     <button id="v-atoms" aria-pressed="false">Atom columns</button>
     <button id="v-layer" aria-pressed="false">One layer</button>
   </div>
+  <div class="ctl" id="comp-ctl" hidden title="The magnetic component shown: its grain series (Grains, space–time, inspector), its write analysis and its atom columns. Whole grain: every component of the grain together, as VAMPIRE's grain:magnetisation">Component <div class="seg" role="group" aria-label="Component" id="comp-btns"></div></div>
   <label class="ctl" id="layer-ctl" hidden>Layer <input id="layer" type="range" min="0" max="0" value="0"><output id="layer-out"></output></label>
   <label class="ctl" id="smooth-ctl" hidden title="Average neighbouring pixels on screen (the data and the tooltip are not changed)">Smooth <select id="smooth"><option value="1">off</option><option value="2">2 × 2</option><option value="4">4 × 4</option><option value="8">8 × 8</option></select></label>
   <div class="seg" role="group" aria-label="Colour by">
@@ -28,7 +29,10 @@
     <button id="c-agree" aria-pressed="false">m<sub>z</sub> vs intended</button>
     <button id="c-peak" aria-pressed="false">Peak T</button>
     <button id="c-minm" aria-pressed="false">Lowest |m|</button>
+    <button id="c-mat" aria-pressed="false" hidden title="The component of each layer cell, in One layer (chosen for you) and the x–z section; the inspector gives the colours">Material</button>
   </div>
+  <label class="ctl" id="matlines-ctl" hidden title="Boundaries between the components, drawn over any colouring (One layer and the x–z section)"><input type="checkbox" id="matlines"> Material outlines</label>
+  <div class="ctl" id="track-ctl" hidden>Go to track <div class="seg" role="group" aria-label="Go to track" id="track-btns"></div></div>
   <label class="ctl" id="z-ctl" hidden>Sensor z <input id="zsel" type="range" min="0" max="0" value="0"><output id="z-out"></output></label>
   <label class="ctl" id="w-ctl" hidden>Reader width <input id="rw" type="range" min="1" max="40" value="10"><output id="w-out"></output></label>
   <label class="ctl" id="cells-ctl"><input type="checkbox" id="cells"> Bit cells</label>
@@ -39,9 +43,18 @@
 <main class="work">
   <div class="main-col">
     <div class="data-error" id="data-error" role="alert" hidden></div>
+    <div hidden id="ov-park">   <!-- the whole-film overview waits here; buildLanes puts it under the Film lane's title -->
+      <div class="ovw" id="overview" hidden>
+        <canvas id="mini-thumb" tabindex="0" aria-label="Whole film: hover or focus to show it larger"></canvas>
+        <div class="ovw-pop" role="group" aria-label="Whole film">
+          <div class="ov-head"><b>Whole film</b><label class="toggle"><input type="checkbox" id="follow"> follow head</label></div>
+          <canvas id="minimap" aria-label="Whole film at its true shape: the box is the part in view; click or drag to move it"></canvas>
+          <div class="ov-note">box: the part in view · click or drag to move it</div>
+        </div>
+      </div>
+    </div>
     <div class="lanes" id="lanes-top"><div class="xhair" hidden><span></span></div></div>
-    <div class="axis"><span class="zoom">x (nm)<button id="zoom-out" aria-label="Zoom out" title="Zoom out (−); pinch or ctrl + wheel on a lane">−</button><button id="zoom-in" aria-label="Zoom in" title="Zoom in (+); pinch or ctrl + wheel on a lane">+</button><button id="zoom-fit" aria-label="Show the whole film" title="Whole film (0)">↔</button></span><canvas id="axis-top" aria-hidden="true"></canvas><span class="xrange" title="Set the window exactly: enter the edges in nm and press Enter, for putting two runs' film views on the same range. x: the film window; y: the part of the film shown when it is taller than its lane."><span class="rg"><small>x</small><input id="win-x0" type="number" step="any" aria-label="window x0 (nm)"><span>–</span><input id="win-x1" type="number" step="any" aria-label="window x1 (nm)"></span><span class="rg"><small>y</small><input id="win-y0" type="number" step="any" aria-label="window y0 (nm)"><span>–</span><input id="win-y1" type="number" step="any" aria-label="window y1 (nm)"></span></span></div>
-    <div class="axis" id="mini-row" hidden><span><label class="toggle"><input type="checkbox" id="follow"> follow head</label></span><canvas id="minimap" aria-label="Whole film: drag to move the window; shift + drag on a lane also pans"></canvas></div>
+    <div class="axis"><span class="zoom">x (nm)<button id="zoom-out" aria-label="Zoom out" title="Zoom out (−); or scroll on a lane">−</button><button id="zoom-in" aria-label="Zoom in" title="Zoom in (+); or scroll on a lane">+</button><button id="zoom-fit" aria-label="Show the whole film" title="The whole film, smaller than in the opening view (F); shown when the opening view does not hold all of it">↔</button><button id="zoom-reset" aria-label="Reset the view" title="Back to the opening view (0)">⌂</button></span><canvas id="axis-top" aria-hidden="true"></canvas><span class="xrange" title="Set the window exactly: enter the edges in nm and press Enter, for putting two runs' film views on the same range. x: the film window; y: the part of the film shown when it is taller than its lane."><span class="rg"><small>x</small><input id="win-x0" type="number" step="any" aria-label="window x0 (nm)"><span>–</span><input id="win-x1" type="number" step="any" aria-label="window x1 (nm)"></span><span class="rg"><small>y</small><input id="win-y0" type="number" step="any" aria-label="window y0 (nm)"><span>–</span><input id="win-y1" type="number" step="any" aria-label="window y1 (nm)"></span></span></div>
     <div class="transport" id="transport">
       <div class="play">
         <button class="step" id="to-start" aria-label="Go to start" title="Start">⏮</button>
@@ -53,6 +66,7 @@
         </select>
       </div>
       <canvas id="scrub" tabindex="0" role="slider" aria-label="Time"></canvas>
+      <div class="note" id="note-scrub"></div>
       <div class="clock" id="clock"></div>
     </div>
     <div class="lanes" id="lanes-bottom"><div class="xhair" hidden><span></span></div></div>

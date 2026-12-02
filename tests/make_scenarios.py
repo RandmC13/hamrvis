@@ -48,6 +48,8 @@ hamr:field-fall-time = 0.1e-12 !s
 config:atoms-output-rate = 2000
 """
 
+LEAD_IN = "hamr:lead-in-length = 3 !nm\n"
+
 MC_RELAX = """sim:temperature = 300
 sim:equilibration-temperature = 300
 sim:time-step = 1.0 !fs
@@ -75,12 +77,15 @@ config:atoms-output-rate = 1
 
 
 def run(vampire, d, text, load=None, save=True, kill_after_snapshot=None, film=None, input_name="input", args=(),
-        ranks=1):
-    """Write d/<input_name> (film + text), copy the material file and a checkpoint, run VAMPIRE in d (with args, on
-    ranks MPI processes if more than 1: vampire is then the parallel build). kill_after_snapshot=k stops VAMPIRE
-    once spins-k exists, as a job hitting its wall time would."""
+        ranks=1, mat=None):
+    """Write d/<input_name> (film + text), copy the material file (or write mat to m.mat) and a checkpoint, run
+    VAMPIRE in d (with args, on ranks MPI processes if more than 1: vampire is then the parallel build).
+    kill_after_snapshot=k stops VAMPIRE once spins-k exists, as a job hitting its wall time would."""
     os.makedirs(d)
     shutil.copy(os.path.join(BASE, "m.mat"), d)
+    if mat is not None:
+        with open(os.path.join(d, "m.mat"), "w") as f:
+            f.write(mat)
     extra = ""
     if load:
         shutil.copy(os.path.join(load, "vampire0.chk"), d)
@@ -108,6 +113,72 @@ WIDE = [l.replace("system-size-y = 6 !nm", "system-size-y = 10 !nm") for l in FI
 TWO_TRACKS = HAMR.replace("hamr:track-size = 5 !nm", "hamr:track-size = 4.5 !nm").replace(
     "hamr:number-of-bits = 3\nhamr:bit-sequence-type = single-tone-predefined\n",
     "hamr:number-of-bits = 6\nhamr:bit-sequence-type = user-defined\nhamr:bit-sequence = 1,0,-1,0,1,-1\n")
+
+# the wide film with a cap: grains in the lower 1.2 nm, a continuous layer (material:continuous) of two atomic layers
+# over them and the gaps, exchange coupled to the grains (cap atoms over a grain carry its ID, those over the gaps
+# one more grain of their own); the tracks written in the order 2, 1 with the state saved after each, and the
+# grain magnetisation per material, from which hamrvis shows the grains without the cap
+CAPPED_FILM = [l.replace("system-size-z = 1.2 !nm", "system-size-z = 1.8 !nm").replace("grain-height = 1.2 !nm", "grain-height = 1.8 !nm")
+               for l in WIDE]
+CAPPED = TWO_TRACKS.replace("config:atoms-output-rate = 2000", "config:atoms-output-rate = 3000") + "hamr:track-order = 2,1\nhamr:save-track-states\ngrain:material-magnetisation\n"
+CAPPED_MAT = open(os.path.join(BASE, "m.mat")).read().replace("material:num-materials=2", "material:num-materials=3") + """material[1]:maximum-height=0.6
+material[2]:maximum-height=0.6
+material[1]:exchange-matrix[3]=1.5e-21
+material[3]:material-name=cap
+material[3]:damping-constant=0.1
+material[3]:exchange-matrix[1]=1.5e-21
+material[3]:exchange-matrix[3]=8.0e-21
+material[3]:atomic-spin-moment=1.6 !muB
+material[3]:uniaxial-anisotropy-constant=2.0e-23
+material[3]:initial-spin-direction=0,0,1
+material[3]:minimum-height=0.6
+material[3]:maximum-height=1.0
+material[3]:continuous
+"""
+
+# the same film with the cap made per grain, as in the production model: the cap material without
+# material:continuous lies in each grain's column above the grain (its atoms carry the grain's ID), the gaps hold none
+CAPPED_GRAINS_MAT = CAPPED_MAT.replace("material[3]:continuous\n", "")
+
+# three magnetic components on the capped film: a hard recording layer (three atomic layers), a soft layer (one)
+# exchange coupled to it, and a continuous cap (two) over both, with VAMPIRE's per-material grain and system
+# magnetisation (VAMPIRE gives an atom the first material whose heights hold it, so the fill comes after the layers)
+THREE_LAYERS = CAPPED + "output:material-magnetisation\n"
+THREE_LAYERS_MAT = """material:num-materials=4
+material[1]:material-name=FePt
+material[1]:damping-constant=0.1
+material[1]:exchange-matrix[1]=6.0e-21
+material[1]:exchange-matrix[2]=3.0e-21
+material[1]:atomic-spin-moment=2.0 !muB
+material[1]:uniaxial-anisotropy-constant=2.0e-22
+material[1]:initial-spin-direction=0,0,1
+material[1]:maximum-height=0.34
+material[2]:material-name=soft
+material[2]:damping-constant=0.1
+material[2]:exchange-matrix[1]=3.0e-21
+material[2]:exchange-matrix[2]=4.0e-21
+material[2]:exchange-matrix[4]=1.5e-21
+material[2]:atomic-spin-moment=1.8 !muB
+material[2]:uniaxial-anisotropy-constant=1.0e-23
+material[2]:initial-spin-direction=0,0,1
+material[2]:minimum-height=0.34
+material[2]:maximum-height=0.6
+material[3]:material-name=fill
+material[3]:non-magnetic=keep
+material[3]:fill-space
+material[3]:density=0.0
+material[3]:maximum-height=0.6
+material[4]:material-name=cap
+material[4]:damping-constant=0.1
+material[4]:exchange-matrix[2]=1.5e-21
+material[4]:exchange-matrix[4]=8.0e-21
+material[4]:atomic-spin-moment=1.6 !muB
+material[4]:uniaxial-anisotropy-constant=2.0e-23
+material[4]:initial-spin-direction=0,0,1
+material[4]:minimum-height=0.6
+material[4]:maximum-height=1.0
+material[4]:continuous
+"""
 
 # the same film without grains: a continuous layer (VAMPIRE writes no grain-coordinates.txt for it)
 CONTINUOUS = [l for l in FILM if not re.match(r"create:(granular-film|grain-)", l)]
@@ -169,6 +240,12 @@ def scenario(name, vampire):
         run(vampire, j("4-read"), READ, load=j("3-rewrite"), save=False)
     elif name == "two-tracks":                # two tracks, a user-defined sequence with field-free bits
         run(vampire, j("write"), TWO_TRACKS, save=False, film=WIDE)
+    elif name == "capped":                    # a cap over the grains, tracks in another order, a state per track
+        run(vampire, j("write"), CAPPED, save=False, film=CAPPED_FILM, mat=CAPPED_MAT)
+    elif name == "capped-grains":             # a cap on each grain, none over the gaps
+        run(vampire, j("write"), CAPPED, save=False, film=CAPPED_FILM, mat=CAPPED_GRAINS_MAT)
+    elif name == "three-layers":              # three magnetic components: hard layer, soft layer, cap
+        run(vampire, j("write"), THREE_LAYERS, save=False, film=CAPPED_FILM, mat=THREE_LAYERS_MAT)
     elif name == "continuous":                # a write on a film without grains
         run(vampire, j("write"), HAMR, save=False, film=CONTINUOUS)
     elif name == "text-snapshots":            # snapshots in VAMPIRE's text format
@@ -183,6 +260,11 @@ def scenario(name, vampire):
     elif name == "custom-names":              # --input-file / --output-file and other units, same write
         run(vampire, j("write"), "", save=False, film=[in_units(FILM + [HAMR])], input_name="write.in",
             args=["--input-file", "write.in", "--output-file", "results.txt"])
+    elif name == "lead-in":                   # the first bit 3 nm into the film (hamr:lead-in-length), so that it
+        run(vampire, j("write"), HAMR + LEAD_IN, save=False)   # is recorded on the film after the freeze lag
+    elif name == "lead-in-split":             # the same write over two jobs, the first killed mid-write
+        run(vampire, j("job1"), HAMR + LEAD_IN, kill_after_snapshot=4)
+        continue_from(vampire, j("job1"), j("job2"), HAMR + LEAD_IN)
     elif name == "llg-relax":                 # an equilibration hamrvis has no specific views for, then a write
         run(vampire, j("anneal"), LLG_RELAX)
         run(vampire, j("write"), HAMR, load=j("anneal"), save=False)
@@ -192,12 +274,22 @@ def scenario(name, vampire):
         for f in fs:
             if f.endswith(".chk"):
                 os.remove(os.path.join(dp, f))
+            elif f in ("log", "stdout", "output", "results.txt"):
+                anonymise(os.path.join(dp, f))
+
+
+def anonymise(path):
+    """The machine VAMPIRE ran on and its folders replaced by neutral names in a text file the tests keep."""
+    text = open(path, encoding="utf-8", errors="surrogateescape").read()
+    text = text.replace(OUT, "/path/to/hamrvis/tests/runs")
+    text = re.sub(r"(Host name  : |hostname   : )\S+?(:?)$", lambda m: m.group(1) + "localhost" + m.group(2), text, flags=re.M)
+    open(path, "w", encoding="utf-8", errors="surrogateescape").write(text)
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     names = sys.argv[2:] or ["chain", "write-only", "split-write", "rewrite", "llg-relax", "two-tracks", "continuous",
-                             "text-snapshots", "custom-names"]   # file-per-process: run with the parallel build
+                             "text-snapshots", "custom-names", "capped", "capped-grains", "three-layers", "lead-in", "lead-in-split"]   # file-per-process: run with the parallel build
     for n in names:
         scenario(n, os.path.abspath(sys.argv[1]))

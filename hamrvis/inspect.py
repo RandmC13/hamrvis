@@ -3,6 +3,7 @@
 Reads only small files (inputs, logs, meta files, file sizes, the first rows of tables and the first atoms of the
 coordinate file), so it is quick on any size of run.
 """
+import math
 import os
 
 import numpy as np
@@ -51,6 +52,19 @@ def _mb(b):
     return f"{b / 1e6:.1f} MB" if b < 1e9 else f"{b / 1e9:.2f} GB"
 
 
+def lead_in_advice(h):
+    """What the write's lead-in (hamr:lead-in-length) holds: a grain freezes the freeze lag behind the laser, which on
+    the track centre is sigma_x sqrt(2 ln((Tmax - Tmin) / (T_f - Tmin))); a lead-in of FWHM_x / 2 equals it when T_f is
+    halfway between Tmin and Tmax, so it holds the whole first bit for any freezing temperature above that."""
+    half = h.fwhm_x / 2
+    mid = (h.Tmin + h.Tmax) / 2
+    if h.lead >= half - 1e-9:
+        return f"{h.lead:g} nm: the first bit lies whole on the film for a freezing temperature above {mid:.0f} K"
+    need = "for a freezing temperature T_f the first bit needs at least sigma_x sqrt(2 ln((Tmax - Tmin)/(T_f - Tmin))) nm"
+    return (f"{h.lead:g} nm: the first bit may be recorded partly off the film ({need}); hamr:lead-in-length = "
+            f"{math.ceil(half):g} !nm holds it for any T_f above {mid:.0f} K, the middle of the laser's range")
+
+
 def run_report(r, opts):
     d, out = r.dir, []
     say = out.append
@@ -85,27 +99,45 @@ def run_report(r, opts):
         say("  grain views   no: no grain-coordinates.txt (VAMPIRE writes it for granular systems only)")
     else:
         nG = len(vp.read_grain_coordinates(d))
-        if not os.path.exists(os.path.join(d, "grain.txt")):
+        if not os.path.exists(vp.grain_path(d)):
             say(f"  grain views   no: {nG} grains but no grain.txt (add grain:magnetisation and grain:real-time)")
-        else:
+        gbytes = 0
+        if os.path.exists(vp.grain_path(d)):
             try:
                 vp.grain_columns(d, nG)
-                frames = sum(_table_rows(os.path.join(x, "grain.txt")) for x in r.dirs)
+                frames = sum(_table_rows(vp.grain_path(x)) for x in r.dirs)
                 fr = -(-frames // opts.get("grain_every", 1))
                 gbytes = fr * nG * 4 * (4 if opts.get("grain_precision", 16) == 32 else 2) + fr * 16
                 if gbytes > red.GRAIN_WHOLE_MAX:
                     gbytes += min(red.OVERVIEW_BINS, fr) * nG * 8
                 size += gbytes
-                sec += sum(os.path.getsize(os.path.join(x, "grain.txt")) for x in r.dirs) / (GRAIN_MB_PER_S * 1e6)
-                est = any(os.path.getsize(os.path.join(x, "grain.txt")) > 1 << 28 for x in r.dirs)   # _table_rows estimates these
+                sec += sum(os.path.getsize(vp.grain_path(x)) for x in r.dirs) / (GRAIN_MB_PER_S * 1e6)
+                est = any(os.path.getsize(vp.grain_path(x)) > 1 << 28 for x in r.dirs)   # _table_rows estimates these
                 say(f"  grain views   yes: {nG} grains x {'~' if est else ''}{frames} frames in grain.txt"
                     f"{' (estimated from the file size)' if est else ''} ({_mb(gbytes)} in the bundle)")
             except ValueError as err:
                 say(f"  grain views   no: grain.txt not usable: {err}")
+        comps = red.components(d, opts.get("components"))
+        if len(comps) > 1:
+            n_mat = len(red.material_moments(d))
+            apart = all(vp.material_block(x, nG, n_mat) is not None for x in r.dirs)
+            for k, c in enumerate(comps):
+                say(f"  {'components' if k == 0 else '':14s}{c['name']}: materials {', '.join(str(t + 1) for t in c['types'])}, "
+                    f"heights {c['height'][0]:g}-{c['height'][1]:g}" + (" (recording layer)" if k == 0 else ""))
+            if apart:
+                size += gbytes * (len(comps) - 1)
+                say(f"                each component's grain series and analysis from grain:material-magnetisation "
+                    f"(+{len(comps) - 1} grain series in the bundle)")
+            elif os.path.exists(vp.grain_path(d)):
+                gm = os.path.getsize(vp.grain_path(d))
+                say(f"                grain.txt has no grain:material-magnetisation: the grain series holds every component "
+                    f"together; with it each is shown alone (grain.txt about {1 + n_mat}x larger, ~{_mb(gm * (1 + n_mat))})")
     # atoms
     cfiles = vp.coord_files(d)
     snaps = red.run_snapshots(r.dirs, inp.num("sim:time-step", 1e-15, "time")) if cfiles else []
-    if not cfiles:
+    if not cfiles and vp.atom_data_missing(d):
+        say("  atom views    no: atoms-coords.meta is here but not its data files (snapshots left on the cluster?)")
+    elif not cfiles:
         say("  atom views    no: no atom coordinates (add config:atoms and config:atoms-output-rate)")
     elif not snaps:
         say("  atom views    no: coordinates but no spin snapshots (add config:atoms-output-rate)")
@@ -121,7 +153,8 @@ def run_report(r, opts):
         g.nz = max(1, int(round(Lz * 10 / g.pz)))   # first atoms may miss layers
         bits = opts.get("precision", 8)
         kept = len(snaps[::opts.get("every", 1)])
-        top, vol = 3 * g.nx * g.ny * bits // 8, 3 * g.nz * g.vy * g.vx * bits // 8
+        n_comp = max(1, len(red.components(d, opts.get("components"))))     # columns of each component
+        top, vol = 3 * g.nx * g.ny * bits // 8 * n_comp, 3 * g.nz * g.vy * g.vx * bits // 8
         gz = (GZ_TOP, GZ_VOL) if bits == 8 else (1.0, 1.0)
         snap_bytes = kept * (top * gz[0] + (vol * gz[1] if opts.get("volume", True) else 0))
         if opts.get("snapshots", True):
@@ -145,6 +178,7 @@ def run_report(r, opts):
             h = vp.Hamr(d, r.dirs)
             say(f"  head          {h.n_tracks} track(s) x {h.bits_per_track} bits, {h.written} written per track,"
                 f" bit {h.BL:g} nm, track {h.TW:g} nm, speed {h.v:g} m/s")
+            say("  lead-in       " + lead_in_advice(h))
         except (ValueError, ZeroDivisionError) as err:
             say(f"  head          NOT USABLE: {err}")
     last = r.dirs[-1]

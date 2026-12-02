@@ -12,10 +12,16 @@ manifest.json
 <run>/grains_overview.i16   int16   [bins, grains, 4]     series over 512 MB only: per time bin lowest and highest m_z (mz x |m|), lowest and highest |m|, x 32767
 <run>/top/NNNNNNNN.i8.gz    int8    [3, ny, nx]           snapshot NNNNNNNN: mean spin of the magnetic atoms in each column, x 127
 <run>/vol/NNNNNNNN.i8.gz    int8    [3, nz, vy, vx]       snapshot NNNNNNNN: mean spin per layer on 2x2-site pixels, x 127
-<run>/top_count.u8          uint8   [ny, nx]              magnetic atoms per column (capped at 255)
+<run>/cap/NNNNNNNN.i8.gz    int8    [3, ny, nx]           runs of several components: mean spin of the second component's atoms in each column, x 127
+                                                          (then cap2/, cap3/, ... for the third, fourth, ...: each component's `dir`)
+<run>/top_count.u8          uint8   [ny, nx]              magnetic atoms per column (capped at 255); with several components, the recording layer's
+<run>/cap_count.u8          uint8   [ny, nx]              the second component's atoms per column (cap2_count.u8, ... likewise)
+<run>/grains_cap.i16        int16   [frames, grains, 4]   the second component's own grain series (cap2, ...), as grains.i16; with
+                                                          grain:material-magnetisation (grains_overview_cap.i16 likewise)
+<run>/vol_material.u8       uint8   [nz, vy, vx]          runs of several components: the component with most atoms in each volume pixel (255: none)
 <run>/vol_count.u8          uint8   [nz, vy, vx]          magnetic atoms per volume pixel
 <run>/min_m.u8              uint8   [ny, nx]              lowest column |mean spin| over all snapshots, x 255
-<run>/grain_map.i16         int16   [ny, nx]              grain index of the magnetic atoms in each column (-1: none)
+<run>/grain_map.i16         int16   [ny, nx]              grain index of the recording layer's atoms in each column (-1: none)
 <run>/dipole.f32              float32 [3, nz, ny, nx]       dipole-field.txt cell fields Bx, By, Bz (T)
 <run>/dipole_atoms.u16        uint16  [nz, ny, nx]          atoms per dipole cell (0: a field-probe cell in non-magnetic material)
 ```
@@ -43,28 +49,58 @@ verify               written by hamrvis verify: {hamrvis_version, date, checks, 
 runs: [ {                 in run order (the order the runs started), one per tab
    id, title            folder name (unique); tab title from the run type
    type                 hamr | monte-carlo | dipole-read | generic (hamrvis/runs.py TYPES)
-   ref                  id of the nearest hamr run before this one (whose bits it is compared with), if any
+   ref                  id of the nearest hamr run before this one (whose bits it is compared with), if any;
+                        read-backs of one write with a known state are listed in the order of their states
    monte_carlo          true for Monte Carlo integrators (time axis in MC steps)
    source, segments     run directory; all directories of a run continued over several jobs, in order
    output               {columns, rows, dtype: "f64"}
    input                {key: value} of the input file (flags: ""), input_units {key: unit}
    dt                   time step (s); size_nm [x, y, z]; magnetic_types (0-based material indices); n_atoms
-   grains               {id, x, y (nm), atoms, magnetic_atoms}; x, y, magnetic_atoms from the atoms when the run
-                        wrote coordinates, else from grain-coordinates.txt plus outline: [[x, y] ...] (Voronoi, approximate)
+   grains               {id, x, y (nm), atoms, magnetic_atoms, component_atoms, component_moments}; x, y, magnetic_atoms (the
+                        recording layer's) from the atoms when the run wrote coordinates, else from grain-coordinates.txt plus
+                        outline: [[x, y] ...] (Voronoi, approximate); component_atoms [component][grain]: atoms of each component
+                        with the grain's ID; component_moments [component][grain]: atoms x moment (muB), the weights of the whole
+                        grain (runs of several components; component_moments only with grain:material-magnetisation)
+   components           the magnetic components, the recording layer first (docs/how-it-works.md, section 3): [{name, types
+                        (0-based materials), materials (names), height [min, max], core_shell, dir (their columns: top, cap,
+                        cap2, ...), moments (muB per material), and with coordinates and several components: atoms, columns,
+                        layers [first, last], z_nm [lowest, highest], material_atoms; series (its grain series file, components
+                        after the first); with a write analysis and several components: summary {categories, freezing,
+                        freeze_lag_nm, T_lost_median, minM_median, correct, written, and after the first parallel {n, of},
+                        delay_ps_median, delay_nm_median, delay_n}; after the first, analysis {grains: [...]}, as the run's}]
+   components_from      "--components" when the grouping was given on the command line
+                        (hamrvis 1.1 bundles have cap_types and cap {materials, atoms, columns, layers, z_nm} instead, and
+                        grains.cap_atoms; the viewer reads them as a second component without a series of its own)
    grain_map            {nx, ny, pitch_nm, atom_pitch_nm, mixed_columns, from_run (if copied from another run)}
    checks               {column_rounding_max, grain_txt_same_step {n, max_diff},
                          grain_txt_one_step_earlier {n, max_diff, median_diff}}
    source_files         {name: [bytes, mtime]} of input, output, grain.txt, dipole-field.txt
    grain_series         {frames, lead: ["time", "temperature"], dtype: "f32" (if not int16), every: N (if thinned),
-                         overview: {bins} (if grains_overview.i16 exists; frames f of bin b: b*frames//bins <= f < (b+1)*frames//bins)}
+                         overview: {bins} (if grains_overview.i16 exists; frames f of bin b: b*frames//bins <= f < (b+1)*frames//bins),
+                         components: "apart" (each component alone, from grain:material-magnetisation) | "together"
+                         (grain:magnetisation, every component of the grain; runs of several components);
+                         hamrvis 1.1: cap: "left out" | "included"}
    snapshots            {grid: {pitch_nm, pitch_z_nm, z0_nm, nx, ny, nz, vx, vy}, volume, frames: [{index, time}],
-                         skipped: [indices], dtype: "i16" | "f32" (if not int8)}
+                         skipped: [indices], dtype: "i16" | "f32" (if not int8), components: ["top", "cap", ...] (each
+                         component's column grids written; hamrvis 1.1: cap: true)}
    notes                [text] what was left out and why (no grain-coordinates.txt, unreadable grain.txt)
-   hamr (hamr runs)         head model parameters (see docs/how-it-works.md), including Hpeak, field_uz, rise, fall
-   Tc, Tc_source, freeze_lag_nm, analysis {grains: [...], thresholds} (hamr runs); thresholds: {decision, heated,
-                        settled, full_field, hot, auto: {floor, cold, n} when decision and heated were set from
-                        the write (hot and auto after 1.2.0)}; Tc is the freezing temperature
-                        T_f (median decision temperature of the heated, settled on-track grains; the key keeps its old name)
+   hamr (hamr runs)         head model parameters (see docs/how-it-works.md), including Hpeak, field_uz, rise, fall,
+                        track_order (the track written in each time slot, 0-based; only when not in position order),
+                        lead (nm, hamr:lead-in-length) and nl (its steps), absent in bundles of hamrvis 1.1.0 and earlier
+   freezing             {T (K), kind: "inferred" | "given", n (grains it was inferred from), source} (hamr runs): the
+                        freezing temperature T_f, the median decision temperature of the erased, settled on-track
+                        grains; bundles of hamrvis 1.1.0 and earlier store it as "Tc", Tc_kind, Tc_source and Tc_n
+   freeze_lag_nm, analysis {grains: [...], thresholds, freeze_t} (hamr runs); thresholds: {decision, heated,
+                        settled, full_field, hot, auto: {floor, cold, n} when decision and heated were set from the
+                        write (hot and auto from format 3)}; grain category "unheated" is shown as "not erased";
+                        T_lost (K): laser temperature at the grain centre where the stretch of |m| below the erased
+                        level that holds the grain's lowest |m| in its hot window began (format 3; before it: the
+                        first frame with |m| below the erase threshold). A write of several tracks (format 3) has
+                        "analysis" a list of one block per write window: {track, window [t0, t1] (ns), freezing,
+                        freeze_lag_nm, analysis {grains, thresholds, freeze_t}, notes, components}; each window
+                        block's components (one per entry of the run's components, the recording layer first) hold
+                        {summary} and, for a component with its own grain series, {analysis {grains, thresholds},
+                        summary}. A single-window write keeps them on the run's components (analysis, summary)
    jitter               written by hamrvis reduce or hamrvis jitter (hamr runs): {hamrvis_version, computed_by,
                         date (hamrvis jitter only: a reduce stays reproducible), T_f, lag_nm, lag_source,
                         skip_first, transitions: [{track, bit, direction, run_before, run_after, x_intended,
@@ -88,6 +124,9 @@ runs: [ {                 in run order (the order the runs started), one per tab
                         (when a field reversal tested a cooling grain; after 1.2.0)}
    dipole               {nx, ny, nz, cell_nm, cell_nm_xyz [x, y, z] (if the cells are not cubes)}
                         (runs that wrote dipole-field.txt)
+   state                {time (s), snapshot, track (0-based by position, or null)}: the state of the ref write a
+                        read-back loaded, when exactly one of its snapshots has the read's starting magnetisation;
+                        track when that snapshot is the state after a track (hamr:save-track-states)
 } ]
 ```
 
@@ -98,7 +137,7 @@ runs: [ {                 in run order (the order the runs started), one per tab
 - The per-layer volume uses twice that pitch in-plane (one site per layer per pixel can be empty in non-cubic
   lattices; 2 x 2 sites never are inside a grain) and one layer per distinct atom z.
 - Dipole cells are gridded by cell ID: VAMPIRE numbers macrocells x-major with z fastest on
-  (L / cell size + 1) cells per axis, the cell size per axis from cells:macro-cell-size or
+  ceil((L + 0.01 A) / cell size) cells per axis (L: VAMPIRE's film size, rounded up to whole unit cells along a periodic axis), the cell size per axis from cells:macro-cell-size or
   cells:macro-cell-size-x/y/z (the last line wins, as in VAMPIRE; default 10 A). The x, y, z columns of dipole-field.txt are atom centroids, not
   cell centres, so they are not used for gridding.
 

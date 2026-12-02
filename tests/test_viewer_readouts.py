@@ -10,16 +10,15 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run as tests.<module>
-from test_viewer_smoke import HERE, ROOT, SCEN, Expected, curved_lag, have_playwright, reduce, serve, track_centre
+from test_viewer_smoke import HERE, Expected, curved_lag, have_playwright, real_bundles, scenario_tests, serve, track_centre
 from hamrvis.verify.reference import Head
 
-CAT = {"full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not melted",
+CAT = {"full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not erased",
        "undecided": "undecided", "empty": "no magnetic atoms"}
 NUM = re.compile(r"[-−+]?\d[\d,]*(?:\.(\d+))?")
 
@@ -81,6 +80,8 @@ class Run:
             self.snaps = [(s["index"], math.floor(s["time"] / self.dt + 0.5)) for s in sn["frames"]]
             self.count = np.fromfile(os.path.join(self.d, "top_count.u8"), np.uint8).reshape(G["ny"], G["nx"])
             self.minm = np.fromfile(os.path.join(self.d, "min_m.u8"), np.uint8).reshape(G["ny"], G["nx"])
+            self.kinds = sn.get("components") or ["top"]           # columns of each component
+            self.counts = {k: np.fromfile(os.path.join(self.d, f"{k}_count.u8"), np.uint8).reshape(G["ny"], G["nx"]) for k in self.kinds}
         if e.get("dipole"):
             P = e["dipole"]
             self.B = np.fromfile(os.path.join(self.d, "dipole.f32"), np.float32).reshape(3, P["nz"], P["ny"], P["nx"]).astype(np.float64)
@@ -89,6 +90,20 @@ class Run:
         self.out = np.fromfile(os.path.join(self.d, "output.f64" if f64 else "output.f32"), np.float64 if f64 else np.float32)
         self.out = self.out.astype(np.float64).reshape(-1, len(cols))
         self.cols = cols
+
+    def part_m(self, part, f, g):
+        """(m_z, |m|) of grain g at frame f in the grain series of a component (its own file), or of the whole grain
+        (part "whole": the moment-weighted mean of the components' series)."""
+        C, nG = self.e["components"], len(self.e["grains"]["id"])
+        if not hasattr(self, "_parts"):
+            self._parts = [self.g / self.gs] + [np.fromfile(os.path.join(self.d, c["series"]), np.int16).reshape(-1, nG, 4) / 32767 for c in C[1:]]
+        if part != "whole":
+            m = self._parts[int(part)][f, g]
+            return m[2] * m[3], m[3]
+        W = [w[g] for w in self.e["grains"]["component_moments"]]
+        v = sum(w * P[f, g, :3] * P[f, g, 3] for w, P in zip(W, self._parts)) / sum(W)
+        q = np.rint(np.clip(np.r_[v / (np.linalg.norm(v) or 1), np.linalg.norm(v)], -1, 1) * 32767) / 32767   # the viewer stores it as int16
+        return q[2] * q[3], q[3]
 
     def mz(self, f, g):
         return self.g[f, g, 2] / self.gs * self.g[f, g, 3] / self.gs
@@ -111,19 +126,24 @@ class Run:
         ix, iy = int(np.rint(x / a)) // f, int(np.rint(y / a)) // f
         return int(self.gmap[iy, ix]) if 0 <= ix < self.gm["nx"] and 0 <= iy < self.gm["ny"] else -1
 
-    def column(self, f, x, y):
-        """(stored column m_z or nan, atoms, lowest |m|) at the snapshot nearest frame f."""
+    def column(self, f, x, y, kind="top"):
+        """(stored column m_z or nan, atoms, lowest |m| or None) at the snapshot nearest frame f: the columns of one
+        component (kind top, cap, cap2, ...; lowest |m| only for top), or "all": every component's, atom-weighted."""
         G = self.grid
         idx = min(self.snaps, key=lambda s: abs(s[1] - self.steps[f]))[0]
         tag = self.e["snapshots"].get("dtype", "i8")
         dtype, sc, empty = {"i8": (np.int8, 127, -128), "i16": (np.int16, 32767, -32768), "f32": (np.float32, 1, None)}[tag]
-        a = np.frombuffer(gzip.open(os.path.join(self.d, "top", f"{idx:08d}.{tag}.gz")).read(), dtype).reshape(3, G["ny"], G["nx"])
         p = G["atom_pitch_nm"]
         k = round(G["pitch_nm"] / p)
         ix, iy = int(np.rint(x / p)) // k, int(np.rint(y / p)) // k
-        v = a[2, iy, ix]
-        v = math.nan if (empty is not None and v == empty) or v != v else v / sc
-        return v, int(self.count[iy, ix]), self.minm[iy, ix] / 255
+        vals = []
+        for kd in (self.kinds if kind == "all" else [kind]):
+            a = np.frombuffer(gzip.open(os.path.join(self.d, kd, f"{idx:08d}.{tag}.gz")).read(), dtype).reshape(3, G["ny"], G["nx"])
+            v = a[2, iy, ix]
+            vals.append((math.nan if (empty is not None and v == empty) or v != v else v / sc, int(self.counts[kd][iy, ix])))
+        n = sum(c for _, c in vals)
+        v = sum(v * c for v, c in vals if c) / n if n else math.nan
+        return v, n, self.minm[iy, ix] / 255 if kind == "top" else None
 
     def cells(self, lag):
         """Bit cells as tests/test_viewer_smoke.py Expected.cells works them out from the bundle, cached."""
@@ -144,7 +164,7 @@ class Run:
         return res
 
 
-def melted(a):
+def erased(a):
     return a["category"] not in ("unheated", "empty")
 
 
@@ -217,6 +237,23 @@ class ViewerReadouts(unittest.TestCase):
                 want = R.B[2, W["z"], rows_in, :P["nx"] - 1].sum(0) / max(len(rows_in), 1)
                 if len(W["v"]) != P["nx"] - 1 or np.abs(np.array(W["v"]) - want).max() > 1e-12:
                     bad.append(("read-back waveform", f))
+                fb = fr.get("fbits")
+                if fb and fb.get("bits"):   # bits read: the waveform at each bit centre, split midway between the two levels
+                    self.bits_read_checked = getattr(self, "bits_read_checked", 0) + 1
+                    wr = byid[e["ref"]] if e.get("ref") else e
+                    BL, wlag, cx = wr["hamr"]["BL"], wr["freeze_lag_nm"], (P.get("cell_nm_xyz") or [P["cell_nm"]] * 3)[0]
+                    xs = (np.arange(P["nx"] - 1) + .5) * cx
+                    for c in fb["bits"]:
+                        if abs(c["x"] - ((c["b"] + .5) * BL - wlag)) > 1e-9 or abs(c["v"] - np.interp(c["x"], xs, want)) > 1e-12:
+                            bad.append(("bit read: sample", f, c["b"]))
+                    vs = np.array([c["v"] for c in fb["bits"]])
+                    th = vs.mean()
+                    for _ in range(50):
+                        if not ((vs > th).any() and (vs <= th).any()):
+                            break
+                        th = (vs[vs > th].mean() + vs[vs <= th].mean()) / 2
+                    if abs(th - fb["th"]) > 1e-12 or any((1 if c["v"] > th else -1) != c["fd"] for c in fb["bits"]):
+                        bad.append(("bit read: threshold or direction", f, th, fb["th"]))
 
     def check_tip(self, R, sc, lag, f, view, x, y, rows, bad):
         e, h, got = R.e, R.head, dict(rows)
@@ -224,11 +261,16 @@ class ViewerReadouts(unittest.TestCase):
         xs = nums(got.get("x, y", ""))
         if len(xs) != 2 or abs(xs[0][0] - x) > xs[0][1] + 1e-9 or abs(xs[1][0] - y) > xs[1][1] + 1e-9:
             bad.append(("tip x, y", view, x, y, got.get("x, y")))
-        if view == "atoms":
-            mzc, n, low = R.column(f, x, y)
-            want["column mz"] = ("–" if mzc != mzc else mzc)
-            want["atoms in column"] = n
-            want["lowest column |m|"] = low
+        if view == "atoms" or view.startswith("atoms|"):
+            kind = view.split("|")[2] if "|" in view else "top"
+            C = e.get("components") or []
+            many, name = len(C) > 1, next((c["name"] for c in C if c.get("dir", "top") == kind), "")
+            mzc, n, low = R.column(f, x, y, kind)
+            who = "" if not many or kind == "all" else f"{name} "
+            want[f"{who}column mz"] = ("–" if mzc != mzc else mzc)
+            want[(("magnetic" if kind == "all" else name) + " atoms in column") if many else "atoms in column"] = n
+            if low is not None:
+                want["lowest column |m|"] = low
         if h:
             want["laser T now"] = h.T(x, y, R.steps[f])
             want["peak laser T"] = h.peak_T(x, y)
@@ -243,12 +285,23 @@ class ViewerReadouts(unittest.TestCase):
                 want[f"bit {b + 1} mean mz"] = (m, "" if not w else "✓" if np.sign(m) == w and parts else "✗")
         if g >= 0:
             want["grain"] = e["grains"]["id"][g]
-            if R.g is not None:
+            for k, c in enumerate(e.get("components") or []):
+                if k and e["grains"].get("component_atoms"):
+                    want[f"{c['name']} atoms"] = e["grains"]["component_atoms"][k][g]
+            part = view.split("|")[1] if view.startswith("atoms|") else None
+            apart = (e.get("grain_series") or {}).get("components") == "apart"
+            if R.g is not None and part not in (None, "0") and apart:
+                want["mz"], want["|m|"] = R.part_m(part, f, g)        # the grain series of the component selected
+            elif R.g is not None and part not in (None, "whole") and not apart and len(e.get("components") or []) > 1:
+                pass                                                  # a component without a series of its own
+            elif R.g is not None:
                 want["mz"], want["|m|"] = R.mz(f, g), R.ml(f, g)
-            if sc is not None:
+            if part not in (None, "0", "whole") and sc is not None:
+                want["outcome"] = None          # the component's own analysis: test_viewer_components checks it
+            elif sc is not None:
                 a, (_, w, ok) = e["analysis"]["grains"][g], sc[g]
                 lab = CAT[a["category"]]
-                want["outcome"] = lab if not melted(a) or a["category"] == "undecided" or not w else ("✓ " if ok else "✗ ") + lab
+                want["outcome"] = lab if not erased(a) or a["category"] == "undecided" or not w else ("✓ " if ok else "✗ ") + lab
             elif e.get("analysis"):
                 want["outcome"] = None          # analysis without a head model (not expected); compared loosely
         missing = set(want) ^ (set(got) - {"x, y"})
@@ -278,7 +331,7 @@ class ViewerReadouts(unittest.TestCase):
                 bad.append(("bits tip outside the bits", x, got))
             return
         an = e["analysis"]["grains"]
-        gs = [g for g, a in enumerate(an) if melted(a) and sc[g][1] and a["track"] == 0 and sc[g][0] == b]
+        gs = [g for g, a in enumerate(an) if erased(a) and sc[g][1] and a["track"] == 0 and sc[g][0] == b]
         w = int(np.sign(p["sequence"][b] * p["field_uz"]))
         written = f == R.nF - 1 or any(an[g].get("decision_step") is not None and an[g]["decision_step"] <= R.steps[f] for g in gs)
         now = sum(np.sign(R.mz(f, g)) == sc[g][1] for g in gs)
@@ -304,6 +357,10 @@ class ViewerReadouts(unittest.TestCase):
             rows, t1 = len(R.out), (R.time[-1] or 1)
             tOf = (lambda r: R.out[r, tc]) if tc >= 0 else (lambda r: r / rows * t1)
             val = {"M_l": lambda r: R.out[r, il], "M_z": lambda r: R.out[r, iz] * (R.out[r, il] if il >= 0 else 1)}
+            for c in (e.get("components") or []) if len(e.get("components") or []) > 1 else []:   # each component's M_z from output:material-magnetisation, weighted by atoms x moment
+                parts = [(cols.index(f"m{t}M_norm_z"), cols.index(f"m{t}M_norm_l"), n * mu) for t, n, mu in zip(c["types"], c["material_atoms"], c["moments"])
+                         if f"m{t}M_norm_z" in cols]
+                val[f"M_z {c['name']}"] = lambda r, P=parts: sum(w * R.out[r, a] * R.out[r, b] for a, b, w in P) / sum(w for *_, w in P)
             for s in S["series"]:
                 fn = val[s["key"]]
                 if S["mode"] == "rows":
@@ -348,7 +405,7 @@ class ViewerReadouts(unittest.TestCase):
                     bad.append(("life story", g, st["all"], P["key"]))
         if v["st"]:
             an = e["analysis"]["grains"] if e.get("analysis") else None
-            rows = [g for g in range(len(e["grains"]["id"])) if not an or melted(an[g])]
+            rows = [g for g in range(len(e["grains"]["id"])) if not an or erased(an[g])]
             rows.sort(key=lambda g: (an[g]["track"] if an else 0, e["grains"]["x"][g]))
             if v["st"]["rows"] != rows:
                 bad.append(("space-time rows", v["st"]["rows"][:8], rows[:8]))
@@ -363,7 +420,7 @@ class ViewerReadouts(unittest.TestCase):
             an = e["analysis"]["grains"]
             for i, (l, ok, n, out) in enumerate(v["lagscan"]):
                 sc = R.scores(i / 150 * xmax)
-                m = [g for g, a in enumerate(an) if melted(a)]
+                m = [g for g, a in enumerate(an) if erased(a)]
                 w = [g for g in m if sc[g][1]]
                 want = (sum(sc[g][2] for g in w), len(w), len(m) - len(w))
                 if abs(l - i / 150 * xmax) > 1e-12 or (ok, n, out) != want:
@@ -371,19 +428,18 @@ class ViewerReadouts(unittest.TestCase):
                     break
 
     # ---------------------------------------------------------------- bundles
-    def test_scenarios(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name in ("chain", "two-tracks", "rewrite", "continuous", "llg-relax"):
-                out = os.path.join(tmp, name)
-                reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
-                self.check_bundle(out)
-
     def test_real_bundles(self):
-        found = [os.path.join(ROOT, "bundles", b) for b in ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full") if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]
-        if not found:
-            self.skipTest("real-run bundles in bundles/ (git-ignored) not present")
+        found = real_bundles(self, ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full"))
         for b in found:
             self.check_bundle(b)
+
+
+def _bits_read(test, name):
+    if name in ("chain", "rewrite"):            # their read-backs have bits read
+        test.assertGreater(getattr(test, "bits_read_checked", 0), 0)
+
+
+scenario_tests(ViewerReadouts, ("chain", "two-tracks", "rewrite", "continuous", "llg-relax", "capped", "capped-grains", "three-layers"), _bits_read)
 
 
 if __name__ == "__main__":

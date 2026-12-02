@@ -206,10 +206,77 @@ magnetic, so it keeps its listed centre.
 A run that wrote no coordinate files (often a relax or a read) takes the grain map, centres and magnetic atom counts
 of the nearest run with the same system size and the same grain IDs, preferring earlier runs on a tie
 (`share_grain_map`); Run details then says the outlines are drawn from the atom positions of that run. Only if no
-such run exists does the viewer fall back to VAMPIRE's Voronoi polygons: each grain takes the polygon that contains its
-centre, or the polygon with the nearest centre (`vampire.grain_outlines`; `grain_shapes.txt` lists every cell made
-before a geometry cut, so its order is not the grain order). The film lane then says "approximate Voronoi outlines".
+such run exists does the viewer fall back to VAMPIRE's Voronoi polygons (`vampire.grain_outlines`). `grain_shapes.txt`
+lists every cell made before a geometry cut, in grain order: with as many cells as grains, or one fewer when a material
+is continuous (VAMPIRE's extra grain for that layer's atoms over the gaps, which gets no outline), grain g takes cell g.
+After a cut the order is lost, and each grain takes the cell that contains its listed centre, or the nearest one, one
+grain per cell. The film lane then says "approximate Voronoi outlines".
 *Large run*: relax and read share the write's map.
+
+### Magnetic components
+
+VAMPIRE's materials are not what people call a material: a model of FePt grains has one material per unit-cell
+sublattice (FePt1, FePt2, FePt3), a cap or a soft layer adds more, and non-magnetic fill or a sensor layer is a material
+too. The reducer groups the magnetic materials into *components*: materials with the same
+`material[n]:minimum-height`, `maximum-height` and `core-shell-size` (VAMPIRE's defaults 0, 1 and 1) form one, since
+VAMPIRE assigns materials to atoms by those numbers. Sublattices and alloy parts of one layer therefore merge, while
+layers, and the core and shell of a core–shell grain, stay apart. A component is named by its materials' common stem
+(FePt1, FePt2, FePt3: "FePt"), or their names joined with "+" when they share none; two components of one name (one
+alloy in two layers) get their heights added. The material element (`material-element`) is only for drawing and is not
+used. Components are ordered by height (then core-shell size): the first, the lowest, is the **recording layer**, whose
+grains are scored against the bits. `--components NAME=1,2,3 ...` replaces the grouping (material numbers as in the
+material file, the recording layer first); every magnetic material must be in exactly one. Non-magnetic materials are
+never in a component. A film whose magnetic materials share one height range has one component and nothing below
+applies.
+
+VAMPIRE gives an atom in a grain's column that grain's ID, so a layer made per grain carries the IDs of its grains and
+the gaps hold none of it. A layer made with `material[n]:continuous` spans the film: its atoms over a grain carry the
+grain's ID, those over the gaps one more grain ID of their own (`src/grains/granular_film.cpp`).
+
+The reducer keeps every component's atoms in the layer cells, so the One layer view and the x–z section show each
+where it is, and stores the component with most atoms in each layer cell (`vol_material.u8`, the first on a tie). It
+bins each component into columns of its own (`top/` for the recording layer, then `cap/`, `cap2/`, ...) and counts
+each component's atoms per grain (`component_atoms`). The grain map, centres, magnetic atom counts, lowest |m| and the
+grains of the write analysis are the recording layer's. A grain ID holding atoms of other components only (a
+continuous layer over the gaps) has no magnetic atoms and gets the category "no magnetic atoms".
+
+The grain series: `grain:magnetisation` holds every component of a grain. With `grain:material-magnetisation` (per
+grain and material: direction d and length l, each normalised by its own moment, `src/statistics`), the reducer forms
+each component alone as VAMPIRE forms `grain:magnetisation`, with the moment of each (grain, material) pair as weight:
+
+```
+m_g,c = Σ_mat∈c W_g,mat · l_g,mat · d_g,mat / Σ_mat∈c W_g,mat,    W = atoms of the material in the grain × its moment
+```
+
+The recording layer's series is `grains.i16` as before; each other component's is `grains_<dir>.i16`. The whole grain
+is their moment-weighted mean again, `Σ_c W_g,c m_g,c / Σ_c W_g,c` with `W_g,c` stored as `component_moments`, which
+gives `grain:magnetisation` back (within the int16 steps). Without that block (or without coordinate files to count the
+atoms) the series stays `grain:magnetisation`, which holds every component, and a note says so; the components are
+still found and drawn from the coordinates.
+
+Each component with its own series has its own write analysis, made as the recording layer's (decision, erased,
+undecided, and a freezing temperature from its own grains), scored against the bits at the recording layer's lag: the
+bits are what the recording layer records, and for a cap or soft layer the question is whether it follows its grain,
+not where it would record bits on its own (the lag its own freezing temperature would give is listed, but a component
+held ordered by exchange is erased in few grains, so its freezing temperature may rest on one or two). And a summary:
+the median laser temperature at the grain centre when the component lost its order (the first frame with |m| below
+the erase threshold), its median lowest |m|, the share of grains whose final m_z has the sign of the recording layer's
+(both settled), and the median delay of its decision after the recording layer's (steps, ps, and nm the head moved).
+VAMPIRE's laser has no z dependence, so every component of a grain sees the same temperature: their differences come
+from the materials alone. A component held ordered by exchange may never fall below |m| = 0.1 (never "erased"), so
+its lowest |m| and whether it ends parallel matter as much as its freezing temperature.
+
+`output:material-magnetisation` (cheap, one set of columns per material) gives each component's M_z against time in
+the timeline: the materials' `m<k>M_norm_z × m<k>M_norm_l`, weighted by atoms × moment.
+
+*scenarios/capped-grains*: FePt grains in 4 layers, each with its own 2-layer cap and no cap over the gaps.
+*scenarios/capped*: the same film with a continuous cap, 4,432 FePt atoms and 2,720 cap atoms, 504 of them over the gaps
+(grain 16). The grains alone reach |m| lower than with their cap: in the cap check film of VAMPIRE's validation suite two
+grains drop to 0.043 and 0.025 alone, but only to 0.139 and 0.129 with the cap, which would read as never erased.
+*scenarios/three-layers*: a hard FePt layer (3 atomic layers, 3,324 atoms), a soft layer on it (1 layer, 1,108 atoms)
+and a continuous cap (2 layers, 2,720 atoms). The soft layer is erased in 14 grains, freezes later than the FePt
+(530 K against 422 K) and ends parallel to it in all 14 grains where both settle; the cap's median lowest |m| is 0.37,
+so it is erased in one grain only. On a 17-grain film these numbers only show that the method works.
 
 ### How the viewer draws grains
 
@@ -274,7 +341,10 @@ which rebuilds every window snapshot from the complete one before it with its ow
 ### Checks against grain.txt, and why they are one step apart
 
 For every snapshot the reducer also forms the per-grain mean spin (Σ s / magnetic atoms) and compares it with
-`grain.txt`'s direction × |m| for the same grain. VAMPIRE writes the two on different counters: `grain.txt` when
+`grain.txt`'s direction × |m| for the same grain: with several components, each component's sums against its own
+series. When the grain series holds every component (no `grain:material-magnetisation`), it compares VAMPIRE's
+moment-weighted mean over the grain's components instead, Σ_c μ_c Σ_c s / Σ_c μ_c n_c, when the materials of each
+component share one moment (else this check is left out). VAMPIRE writes the two on different counters: `grain.txt` when
 `sim::time % grain:output-rate == 0` (`src/vio/grain.cpp`), snapshots when
 `sim::output_rate_counter % config:atoms-output-rate == 0` (`src/config/config.cpp`), which leads by one step. So a
 snapshot is usually written one step after the grain row of the same output. The reducer compares at the same step
@@ -342,20 +412,24 @@ record.
 ```
 step_nm        = v · dt                                   head travel per step
 nb             = round(BL / step_nm)                      steps per bit
-ne             = round(BL/2 / step_nm) + round(NPS / step_nm)    lead-in = run-out (field off)
-bits_per_track = floor((Lx − 0.1 nm) / BL)
+ne             = round(BL/2 / step_nm) + round(NPS / step_nm)    run-out after the last bit (field off)
+nl             = round(lead / step_nm)                    lead = hamr:lead-in-length (0 by default)
+lead-in        = ne + nl steps before the first bit (field off)
+bits_per_track = floor((Lx − 0.1 nm − lead) / BL)
 max_tracks     = floor((Ly − 0.1 nm − 2 pad) / TW);  tracks = round(n_bits / bits_per_track) if fewer, else max_tracks
-nt             = bits_per_track · nb + 2 ne              steps per track
+nt             = bits_per_track · nb + 2 ne + nl         steps per track
 laser on       for 1 ≤ k ≤ tracks · nt,  k = step − equilibration steps;  then 10 ps cool-down at Tmin
-track t        = (k − 1) // nt,   step in track j = (k − 1) % nt + 1
+slot s         = (k − 1) // nt,   step in track j = (k − 1) % nt + 1
+track t        = order[floor(s · w / bits_per_track)]      w = bits written per track; order = hamr:track-order − 1 (default 0, 1, ...)
 laser x        = −BL/2 − NPS + (j + 1) · step_nm
-laser y        = TW · (floor(t · w / bits_per_track) + 0.5) + pad        w = bits written per track
+laser y        = TW · (t + 0.5) + pad
+bit b of track t takes sequence[t · bits_per_track + b], whatever the slot it is written in
 sequence       single-tone: −1, +1, −1, ...;  user-defined: hamr:bit-sequence;  trimmed or padded with 0 (no field)
 ```
 
 BL = `hamr:bit-size`, TW = `hamr:track-size`, pad = `hamr:track-padding`, NPS = the laser-to-pole distance. The
-lead-in brings the laser from half a bit plus NPS before the film to x = 0; during bit b the laser centre crosses
-[b·BL, (b + 1)·BL).
+lead-in brings the laser from half a bit plus NPS before the film to x = lead; during bit b the laser centre crosses
+[lead + b·BL, lead + (b + 1)·BL). Bundles of hamrvis 1.1.0 and earlier have no lead (nl = 0).
 
 *Large run, from its input*: v = 50 m/s, dt = 1 fs, so step_nm = 5e-5 nm. nb = 6 / 5e-5 = 120,000.
 ne = round(3 / 5e-5) + round(5 / 5e-5) = 160,000. bits_per_track = floor(199.9 / 6) = 33.
@@ -467,12 +541,13 @@ last frame**, on the window's track), the freeze lag, the freezing-temperature d
 curve, and `hamrvis jitter` (transitions, erasure and curvature of the window's own track; a grain of another
 track is not scored against that window's lag at all).
 
-Manifest shape. A single-window write keeps the entry's single-write shape: run-level `Tc`/`Tc_n`/`Tc_kind`/
-`Tc_source`/`freeze_lag_nm` and one `analysis` block — so a single-track bundle is byte-identical to an older
-reduce. A multi-window write has `entry["analysis"]` as a **list** of one block per window and no run-level Tc
-keys; each block carries `track` (the window's track), `window` (its [t0, t1) in **nanoseconds**, so short
-windows do not round to 0), `Tc`/`Tc_n`/`Tc_kind`/`Tc_source`, `freeze_lag_nm`, `analysis` (grains, thresholds,
-`freeze_t`) and `notes` (e.g. no lag). `entry["jitter"]` is a list aligned with the windows, one
+Manifest shape. A single-window write keeps the entry's single-write shape: run-level `freezing` and
+`freeze_lag_nm` and one `analysis` block (and each component's `analysis` and `summary` on `entry["components"]`).
+A multi-window write has `entry["analysis"]` as a **list** of one block per window and no run-level `freezing`;
+each block carries `track` (the window's track), `window` (its [t0, t1) in **nanoseconds**, so short windows do
+not round to 0), `freezing`, `freeze_lag_nm`, `analysis` (grains, thresholds, `freeze_t`), `notes` (e.g. no lag)
+and, for a film of several components, `components` (one per component, the recording layer first: its
+`summary`, and a component with its own grain series also its `analysis`). `entry["jitter"]` is a list aligned with the windows, one
 `hamrvis jitter` result per window (each tagged `track` and `window`). The viewer builds one view per window —
 *Track k (t0–t1 ns)* — selectable in the Write-window control; the grain inspector and life story show every
 window's decision for a grain it heated.
@@ -482,38 +557,37 @@ one decision per, the other track's grains scored with no intended bit there, pe
 `Bundles.test_tf_is_the_on_track_median` / `test_jitter_*` (per-window recomputations on the two-tracks VAMPIRE
 scenario).
 
-### No magnetic atoms, melted, decided, undecided
+### No magnetic atoms, erased, decided, undecided
 
 | Quantity | Definition | Default |
 |---|---|---|
 | no magnetic atoms | a grain with 0 magnetic atoms (from the coordinates; without them, \|m\| = 0 in every frame), such as a non-magnetic layer VAMPIRE gives a grain ID, for which `grain.txt` holds 0. Category `empty`, left out of everything below | |
 | final direction | sign of m_z at the last frame | |
-| hot window | the frames in which the laser temperature at the grain centre is at least T_min + *hot* · (its peak − T_min), the peak taken over the window's frames. Everything before it is ignored: a run that starts from an unequilibrated, nearly disordered state no longer reads as melted and decided at the ambient temperature | *hot* 0.8 |
-| melted | the lowest \|m\| in the hot window is below *heated*, and the peak is above T_min + 5 % of the laser's rise | auto |
-| decision moment | the frame after the last frame, from the start of the hot window on, with (final sign) · m_z < *decision*: after it the grain never comes back. A melted grain whose m_z never falls below *decision* there (it kept its direction) decides at its lowest \|m\| in the hot window | auto |
-| undecided | melted, and \|final m_z\| < *settled*: still disordered at the end | 0.3 |
+| hot window | the frames in which the laser temperature at the grain centre is at least T_min + *hot* · (its peak − T_min), the peak taken over the window's frames. Everything before it is ignored: a run that starts from an unequilibrated, nearly disordered state no longer reads as erased and decided at the ambient temperature | *hot* 0.8 |
+| erased | the lowest \|m\| in the hot window is below *heated*, and the peak is above T_min + 5 % of the laser's rise | auto |
+| decision moment | the frame after the last frame, from the start of the hot window on, with (final sign) · m_z < *decision*: after it the grain never comes back. A erased grain whose m_z never falls below *decision* there (it kept its direction) decides at its lowest \|m\| in the hot window | auto |
+| undecided | erased, and \|final m_z\| < *settled*: still disordered at the end | 0.3 |
 
 **The |m| levels *heated* and *decision* are set from the write itself** (`reduce.auto_thresholds`), unless
-`--heated` / `--decision` give them. A grain that melts through has |m| near 0 at its peak, but a film with a high-T_c
-layer (a cap that stays ordered while the recording layer melts) keeps the grain's |m| well above it (0.15 to 0.2 in
-the CGC writes), so the fixed 0.1 / 0.05 would leave every grain "not melted", and a grain that only warmed to 320 K
-was hard to tell from one that melted. Per write window: the *floor* is the 25th percentile of the lowest hot-window
+`--heated` / `--decision` give them. A grain that is erased right through has |m| near 0 at its peak, but a film with a higher-Curie-temperaturelayer (a cap that stays ordered while the recording layer is erased) keeps the grain's |m| well above it (0.15 to 0.2 in
+the CGC writes), so the fixed 0.1 / 0.05 would leave every grain "not erased", and a grain that only warmed to 320 K
+was hard to tell from one that erased. Per write window: the *floor* is the 25th percentile of the lowest hot-window
 |m| of the hottest grains (on the window's track, peak rise ≥ 90 % of the highest there) and *cold* the median of the
 grains' highest |m|; *heated* = floor + 0.1 (cold − floor), *decision* = floor + 0.05 (cold − floor), which for a
-film that melts through (floor ≈ 0, cold ≈ 0.8) is about the old fixed 0.1 and 0.05. When cold − floor < 25 % of
-cold (nothing melted far enough to scale from) the fixed 0.1 and 0.05 are used. The manifest's `thresholds` hold the
+film that is erased right through (floor ≈ 0, cold ≈ 0.8) is about the old fixed 0.1 and 0.05. When cold − floor < 25 % of
+cold (nothing erased far enough to scale from) the fixed 0.1 and 0.05 are used. The manifest's `thresholds` hold the
 levels used, `hot`, and `auto: {floor, cold, n}` when they were set this way. *peakT* and *minM* in the per-grain
 results are the window's peak temperature and the lowest |m| in the hot window.
 
 Measured (1.2.0 bundles analysed again): the CGC write (NoMushroom `write-window-CGC`) had 586 of 2126 decided grains
 at T_dec < 320 K, from the unequilibrated first frames; now none (T_dec 488 to 620 K, 1st to 95th percentile; floor
 0.15, cold 0.80; T_f 590.7 → 597 K). The plain write (`write-window`) had 322 below 320 K, now none, and 193 grains
-peaking at only 450 to 500 K whose lowest hot-window |m| is 0.39 to 0.51 are no longer counted as melted. A MARS/LLB
-write melts through (floor 0.004): T_f 516.5 → 519.2 K, categories almost unchanged. Checked by `HotWindow.*` (a
-disordered first frame changes nothing; a 0.2 |m| floor moves the levels and the same grains melt) and
+peaking at only 450 to 500 K whose lowest hot-window |m| is 0.39 to 0.51 are no longer counted as erased. A MARS/LLB
+write is erased right through (floor 0.004): T_f 516.5 → 519.2 K, categories almost unchanged. Checked by `HotWindow.*` (a
+disordered first frame changes nothing; a 0.2 |m| floor moves the levels and the same grains are erased) and
 `Scale.test_auto_levels_follow_the_floor`.
 
-*Large run, grain 0*: it stays disordered while the laser passes, and its m_z last sits below 0.05 at 2.871 ns. The
+*Large run, grain 0*: it has no direction while the laser passes, and its m_z last sits below 0.05 at 2.871 ns. The
 decision moment is the next frame, 2.872 ns (frame 2871, step 2,872,000), when the laser centre was 9.397 nm ahead
 of it and the laser temperature at its centre was 600.6 K. Final m_z +0.753.
 
@@ -529,7 +603,7 @@ also stored: Bz at the grain (0 outside the box), T at the centre, distance behi
 
 | Category | Large run | ✓ | Scale, window | ✓ | Scale, full | ✓ |
 |---|---|---|---|---|---|---|
-| not melted | 259 | | 262 | | 262 | |
+| not erased | 259 | | 262 | | 262 | |
 | full field | 144 | 116 | 146 | 119 | 146 | 120 |
 | field off | 11 | 0 | 6 | 0 | 7 | 0 |
 | undecided | 1 | | 1 | | 0 | |
@@ -544,18 +618,19 @@ grain 1 is full field (head −1.5 T) with 0 T at the grain.
 
 ```
 T_dec = laser temperature at a grain's centre at its decision moment
-T_f   = median T_dec over the freezing population: melted grains with |final m_z| ≥ settled, on-track
+T_f   = median T_dec over the freezing population: erased grains with |final m_z| ≥ settled, on-track
         (|y_g − track centre| ≤ TW/2, the part of the film the drive aims at), whose T_dec was above
         Tmin + 5 % (Tmax − Tmin) (decisions under the laser, not thermal flips far from it)
-        Tc_n = number of those grains
---tf T (or --tc T) replaces it ("given with --tf")
+        n = number of those grains
+--freezing-temperature T replaces it ("given on the command line")
+stored as freezing {T, kind: "inferred" | "given", n, source}
 ```
 
-T_f is stored under the manifest key `Tc` (and `Tc_n`, `Tc_source`, `Tc_kind`), kept so that older bundles still
-open. It is an effective value for this head speed and thermal profile, read from the run, not the equilibrium Curie
-temperature. If it does not lie between Tmin and Tmax, the grains are scored with no lag and the run gets a note.
+It is an effective value for this head speed and thermal profile, read from the run, not the equilibrium Curie
+temperature T_C of the material: a grain sets its direction as it cools through a temperature that depends on how fast
+it cools and on the head field. If it does not lie between Tmin and Tmax, the grains are scored with no lag and the run gets a note.
 On a multi-window write there is one T_f per window (the window's own track and own frame range), stored in the
-window's block instead of at the run level.
+window's block instead of at the run level. Bundles of hamrvis 1.1.0 and earlier store it under `Tc` (and `Tc_n`, `Tc_source`, `Tc_kind`).
 
 In hamrvis 1.0.0 and earlier the median was taken over every track and every dy. Grains off the track sit in the
 cooler wings of the laser and pulled it down (in the PRBS-7 write of `docs/jitter-from-freezing-temperature.md`: 573.4 K over 818 grains,
@@ -565,7 +640,7 @@ side-track erasure"). The numbers in the table below were measured with the old,
 | | Large run | Scale, window | Scale, full | chain |
 |---|---|---|---|---|
 | T_f (all grains) | 587.9 K | 590.3 K | 592.4 K | 488.9 K |
-| Tc_n | 155 | 151 | 153 | 1 |
+| n | 155 | 151 | 153 | 1 |
 | freeze lag | 10.334 nm | 10.202 nm | 10.085 nm | 2.749 nm |
 
 A T_f from one grain (chain) is a weak estimate, which is why Run details gives the number of grains.
@@ -577,32 +652,36 @@ A grain freezes where the laser has cooled it through T_f, a distance behind the
 ```
 lag = σx · √(2 ln((Tmax − Tmin) / (T_f − Tmin)))        0 if T_f is not between Tmin and Tmax (with a note)
 lag(dy)             √(lag² − (σx/σy)² dy²), 0 beyond the isotherm's reach   (dy = y_g − centre of the grain's track)
-bit of grain g      b = floor((x_g + lag(dy)) / BL)   on its track t = floor((y_g − pad) / TW), clipped
+bit of grain g      b = floor((x_g + lag(dy) − lead) / BL)   on its track t = floor((y_g − pad) / TW), clipped
 intended direction  = sign(sequence[t · bits_per_track + b] · u_z),   0 outside 0 ≤ b < bits_per_track
 ```
 
-So bit b's cell covers [b·BL − lag(dy), (b + 1)·BL − lag(dy)): the cells sit a lag upstream of where the laser was
-when the bit's field was on, and curve like the T_f isotherm, because off the track centre a grain is cooler and cools
-through T_f nearer the laser. In hamrvis 1.0.0 the cells were straight (lag(dy) = lag); a bundle reduced then is
-rescored by the viewer, and `hamrvis jitter` stores the curved scores in it.
+So bit b's cell covers [lead + b·BL − lag(dy), lead + (b + 1)·BL − lag(dy)): the cells sit a lag upstream of where the
+laser was when the bit's field was on, and curve like the T_f isotherm, because off the track centre a grain is cooler
+and cools through T_f nearer the laser. In hamrvis 1.0.0 the cells were straight (lag(dy) = lag); a bundle reduced
+then is rescored by the viewer, and `hamrvis jitter` stores the curved scores in it. The first cell starts on the film
+when lead ≥ lag; when it does not, the reduce adds a note with the lead-in that would have been enough
+(`hamr:lead-in-length = ⌈lag⌉ nm`). With lead = FWHM_x / 2 the condition lead ≥ lag reads T_f ≥ (Tmin + Tmax) / 2,
+which `hamrvis inspect` reports before a run. (A MARS/LLB run's cells start at its recorded origin `bit_x0` instead
+of the lead-in.)
 
 *Large run, grain 0*: lag = 12.740 · √(2 ln(400 / 287.86)) = 10.334 nm. Grain 0 at x = 126.203 nm:
 b = floor(136.537 / 6) = 22 (bit 23). sequence[22] = −1 and u_z = −1, so intended +z. At its decision the head was on
 the plateau of bit 22 with B = −2 T, so Bz = +2 T inside the box: full field. Final m_z = +0.753: ✓. Its distance
-behind the laser at the decision, 9.40 nm, is close to the lag; over all melted grains the median is 8.37 nm, since
+behind the laser at the decision, 9.40 nm, is close to the lag; over all erased grains the median is 8.37 nm, since
 grains off the track centre freeze nearer the laser.
 
 ### The score
 
 ```
 correct  = category not unheated, empty or undecided;  intended ≠ 0;  sign(final m_z) = intended
-score    = correct / melted grains with intended ≠ 0          "melted grains correct"
-left out = melted grains with intended = 0 (outside every bit cell), counted beside the score
+score    = correct / erased grains with intended ≠ 0          "erased grains written as intended"
+left out = erased grains with intended = 0 (outside every bit cell), counted beside the score
 ```
 
 | | Large run | Scale, window | Scale, full | chain |
 |---|---|---|---|---|
-| melted | 156 | 153 | 153 | 5 |
+| erased | 156 | 153 | 153 | 5 |
 | left out (outside the bits) | 14 | 10 | 9 | 2 |
 | score | 116 / 142 (81.7 %) | 119 / 143 (83.2 %) | 120 / 144 (83.3 %) | 2 / 3 |
 | score with no lag | 85 / 151 | 87 / 153 | 87 / 153 | 1 / 4 |
@@ -615,7 +694,7 @@ from the same relaxed state and differ only by thermal noise; their scores and l
 The viewer scores the write again at the lag chosen in the Write analysis section (`scoreGrains`, a port of the
 reducer's assignment): category, decision and final sign do not depend on the lag; only the bit, the intended
 direction and "correct" change. Options: *measured* (`jitter.measured_lag`, the default when the bundle has one),
-*inferred* (the bundle's lag, or *from --tf*), *none* (0 nm), *custom*,
+*inferred* (the bundle's lag, or *from the given freezing T*), *none* (0 nm), *custom*,
 *from bit centres*: bit b is centred at (b + 0.5)·BL − lag, so given centres x_b the lag is the mean of
 (b + 0.5)·BL − x_b. This is viewer state only; the bundle never changes. Every lag-dependent view follows it (grain
 outcomes, "m_z vs intended", bit cells, bit polarity, the bits lane, the read-back's intended transitions, Save PNG) and
@@ -637,7 +716,7 @@ Bit polarity measures a bit, not a grain: the mean m_z over the bit cell inside 
 
 ```
 band half-width  h = σy · √(2 ln((Tmax − Tmin) / (T_f − Tmin)))      (whole track width TW if there is no T_f)
-cell (t, b)      x in [b·BL − lag(dy), (b + 1)·BL − lag(dy)),   dy = y − (pad + (t + 0.5) TW),   |dy| ≤ h
+cell (t, b)      x in [lead + b·BL − lag(dy), lead + (b + 1)·BL − lag(dy)),   dy = y − (pad + (t + 0.5) TW),   |dy| ≤ h
 parts            grain-map pixels whose centre lies in the cell, counted per grain: on the film only
 cell m_z         Σ pixels_g · m_z,g / Σ pixels_g                     at the current grain frame
 bit matches      intended ≠ 0, the cell has pixels, sign(cell m_z) = intended
@@ -657,13 +736,13 @@ equal a Python recomputation from the bundle at both lags.
 
 ### Bits lane, "m_z vs intended", space–time, decision positions
 
-- **Bits lane**: one row per track. Each bit at [b·BL − lag, (b+1)·BL − lag) shows the intended arrow and, under it,
-  the share of its melted grains (by grain centre) whose current sign matches. Counts stay grey until one of its grains
+- **Bits lane**: one row per track. Each bit at [lead + b·BL − lag, lead + (b+1)·BL − lag) shows the intended arrow and, under it,
+  the share of its erased grains (by grain centre) whose current sign matches. Counts stay grey until one of its grains
   has passed its decision step, since before that a grain matches only because of its starting state. The box marks the
   bit under the head. Hover gives "✓ at t" (current sign) and "✓ at end" (the outcome).
-- **m_z vs intended**: m_z × intended on a green–ochre map; grains with intended 0 or never melted are grey. In a
+- **m_z vs intended**: m_z × intended on a green–ochre map; grains with intended 0 or never erased are grey. In a
   later run it uses the reference write's analysis.
-- **Space–time**: one row per melted grain (all grains with the box ticked), sorted by track then x, time left to
+- **Space–time**: one row per erased grain (all grains with the box ticked), sorted by track then x, time left to
   right; the dashed line is the step when the laser centre passed each grain's x, ticks are decision moments, strips
   along the top are the bit windows. Above 16,384 frames or 64M cells it is resampled: each image pixel holds the
   extreme of its frames and grains furthest from the pixel before it.
@@ -684,7 +763,7 @@ bundle complete), and `hamrvis jitter <bundle>` runs it on an existing bundle, s
 result is stored under the run's `jitter` key, and the viewer shows it at the end of the Write analysis section. It first
 brings a bundle reduced by hamrvis 1.0.0 or earlier to the on-track T_f: T_f, the lag and every grain's bit, intended
 direction and outcome are recomputed from the stored analysis, as the reducer now does (not when T_f was given with
---tf, or with --lag).
+--freezing-temperature, or with --lag).
 
 **Transition jitter.** Jitter is the scatter of where the transitions are written, about their mean position. Each
 transition is located as a reader sees it: from the cross-track mean of the track's on-track pixels, not grain by grain.
@@ -814,7 +893,7 @@ window (`field_runs`: opposite field signs either side of a gap of zeros shorter
 a test of the grains it finds:
 
 ```
-tested     melted in this write (not unheated or empty), on the window's track (|dy| <= TW/2), inside the field box
+tested     erased in this write (not unheated or empty), on the window's track (|dy| <= TW/2), inside the field box
            at the reversal, past its own peak laser temperature (cooling), and with a direction against the new field
            on the frame before the reversal: m_z|m| against it by the level or more. The level is the write
            analysis's decision level (the window's thresholds.decision, set from the write: 0.04 for the FePt film,
@@ -936,12 +1015,12 @@ A dipole run writes `dipole-field.txt`: one row per macrocell with ID, atoms in 
 
 ```
 cell size per axis   cells:macro-cell-size or -x/-y/-z (last line wins; default 10 Å)
-cells per axis       n = round(L / cell) + 1             IDs x-major, z fastest:  id = (ix · ny + iy) · nz + iz
+cells per axis       n = ceil((L + 0.01 Å) / cell)       IDs x-major, z fastest:  id = (ix · ny + iy) · nz + iz
 stored               dipole.f32 [3, nz, ny, nx],  dipole_atoms.u16 [nz, ny, nx]    (0 atoms: a field-probe cell)
 cell i spans         i · cell to (i + 1) · cell
 ```
 
-VAMPIRE numbers L/cell + 1 cells per axis, so the last cell per axis starts at the film edge. The viewer draws
+VAMPIRE numbers ceil((L + 0.01 Å)/cell) cells per axis (`src/cells/initialize.cpp`), with L its own film size: along a periodic axis the input size rounded up to whole unit cells (`src/create/create.cpp`). When L is a whole number of cells the last cell per axis starts at the film edge. The viewer draws
 (nx − 1) × (ny − 1) cells and offers nz − 1 sensor heights. The reducer refuses a file whose row count or ID order does
 not match.
 
@@ -952,7 +1031,17 @@ not match.
   and the film top = z0 + (nz − 0.5) · a_z of the snapshot grid (this run's, or the reference write's).
 - **Read-back**: for each x cell, the mean B_z over cell rows whose centre lies within half the reader width of the
   section line, at the sensor height. Dotted lines mark the intended transitions of the reference write under the
-  section line: x = b·BL − lag wherever sequence entry b differs from entry b − 1, at the lag in use.
+  section line: x = lead + b·BL − lag wherever sequence entry b differs from entry b − 1, at the lag in use.
+- **Bits read** (`fieldBits`): for each bit of the track that "bits correct" counts, lying whole on the film, on a track
+  already written in the state read: the waveform at the bit centre x = (b + ½)·BL − lag (linear between cell centres);
+  threshold th from th₀ = mean of the samples, then th = (mean above th + mean at or below th)/2 until it settles; field
+  direction up where the sample > th. Written: the sign of the mean m_z, at the state read, of the grains in the bit's
+  grain-map pixels within the reader band (the same strip as the field). Separation/noise = (mean of the samples of
+  intended-up bits − mean of intended-down bits) / √(½ (var_up + var_down)).
+
+*Production capped run* (sensor 16.5 nm, reader 10 nm, lag 12.56 nm, 66 bits per track): separation/noise 6.7 for
+track 2 after its own write, 6.9 and 6.0 for tracks 1 and 2 after track 1, 7.4, 4.9 and 6.7 at the end; the one bit
+that differs is track 2's bit 34 at the end, written wrong under the reader (by its neighbours) and read as written.
 
 *Large run, read*: 201 × 61 × 21 cells of 1 nm. Cell layers 0–9 hold atoms, 10–20 none (probe cells). The default
 sensor height is cell round(0.55 × 20) = 11, shown as 11.5 nm (the cell centre); the film top is 39.5 × 0.25 =
@@ -962,6 +1051,19 @@ sensor height is cell round(0.55 × 20) = 11, shown as 11.5 nm (the cell centre)
 Checked by `Parsing.test_dipole_cells_default_to_vampire_size`, `Bundles.test_reads_compare_with_the_write_before_them`,
 verify's "dipole cells" checks, `ViewerReadouts` (stray-field tooltips, the waveform series) and `ViewerPixels` (the
 stray-field map's pixels).
+
+### Which state a read-back read
+
+A read-back restarted from a checkpoint (`sim:load-checkpoint = restart`) starts its time at 0, and the checkpoint file
+it loaded is not named in its files (a job script copies `vampire<rank>-track<n>.chk` to `vampire<rank>.chk`). Its first
+output row, the magnetisation of the state it loaded, identifies it: `hamr:save-track-states` writes a spin snapshot of
+the write at the moment it saves that checkpoint, and its `.meta` file holds the same magnetisation. The reducer
+(`read_state`) takes the write snapshot whose x, y, z agree with the read's within 5 × 10⁻⁶ (both are printed to 6
+figures), only when exactly one does. When that snapshot falls at the end of a track time slot,
+eq + k · (steps per track), the state is the one after the k-th track written, `track = order[k − 1]`. The read's
+Written lane then shows the write's grain frame nearest to that moment; without a state, the write's last frame.
+Production run (tracks written 2, 1, 3): the three reads matched snapshots 33, 66 and 99 at 32.32, 64.60 and 96.87 ns,
+the states after tracks 2, 1 and 3, and no other snapshot.
 
 ## 9. Every readout
 
@@ -973,6 +1075,7 @@ stray-field map's pixels).
 | Tab | bits and speed / integrator and temperature | recorded / reconstructed | bits written × tracks, v; input keys | exact | |
 | Film tooltip | x, y | | pointer position | 0.1 nm | ViewerReadouts |
 | | column m_z, atoms in column, lowest column \|m\| | recorded | top[z] at the nearest snapshot; top_count; min_m / 255 | 0.01 | ViewerReadouts |
+| | a component's column m_z and atoms; every component's (Whole grain) | recorded | its own columns (`cap/`, `cap2/`, ...); all of them weighted by their atoms | 0.01 | ViewerReadouts, ViewerComponents |
 | | laser T now, peak laser T | reconstructed | head model at the pointer | 1 K | ViewerReadouts |
 | | bit n mean m_z ✓/✗ | interpreted | cell m_z of the cell under the pointer | 0.001 | ViewerFidelity |
 | | grain, m_z, \|m\|, outcome | recorded / interpreted | grain map; grain series at the frame; analysis | 0.001 | ViewerFidelity, ViewerReadouts |
@@ -983,6 +1086,7 @@ stray-field map's pixels).
 | | decided, T then, behind laser, off centre | interpreted / reconstructed | decision step; T, distance and offset at it | 1 K, 0.1 nm | |
 | | head B_z then; B_z at grain then | reconstructed | head field · u_z; 0 outside the box | 0.01 T | ViewerFidelity |
 | | peak T | reconstructed | reducer's maximum over frames at the centre | 1 K | |
+| | each component: atoms, m_z, lowest \|m\|, T decided, outcome | recorded / interpreted | `component_atoms`; its own series and analysis | 0.001 | ViewerComponents |
 | | life story: T, \|m\|, m_z, B_z | recorded / reconstructed | around the hottest frame (−3σx/v to +6σx/v) or the whole run, ≤ 300 points | chart | ViewerReadouts |
 | Inspector (run) | grains correct now / at end | interpreted | now: current sign; at end: outcome | exact | ViewerFidelity |
 | | bits correct now / at end | interpreted | bit polarity over cells with pixels and intended ≠ 0 | exact | ViewerFidelity |
@@ -990,11 +1094,14 @@ stray-field map's pixels).
 | | head field, speed, bits written, bit length, laser T | reconstructed | head parameters | as printed | bundle tests |
 | Clock | t / end; laser x; bit; B_z head | reconstructed | frame time; head position, bit and field · u_z | ps or ns, 0.1 nm, 0.01 T | ViewerReadouts |
 | Time bar | M_z, M_l, bit windows | recorded / reconstructed | the output table's `M_norm_z × M_norm_l` and `M_norm_l` placed by `Real_time`; bit windows from the head model | chart | ViewerReadouts |
+| | M_z of each component | recorded | `output:material-magnetisation`, weighted by atoms × moment (section 3) | chart | ViewerReadouts |
 | Space–time | grain, t, m_z | recorded | grain series (or its overview) | chart | ViewerReadouts |
 | Read-back lanes | B_x, B_y, B_z, waveform | recorded | dipole cells (section 8) | 0.1 mT | ViewerReadouts |
-| Write analysis | score, T_f, lag, head field; outcome table; charts | interpreted | section 7 | exact counts | ViewerFidelity, ViewerReadouts |
+| Write analysis | score, T_f, lag, head field; outcome table; charts | interpreted | section 7; of the component selected | exact counts | ViewerFidelity, ViewerReadouts, ViewerComponents |
+| | components: erased, T_f, lag, order lost at, lowest \|m\|, parallel, delay, ✓ | interpreted | each component's summary (section 3) | as printed | ViewerComponents |
 | Run details | source, versions, bits, checks, notes, input | recorded | the manifest; a warning when the bundle's hamrvis is older than the current analysis model (0.9.1) | as stored | `test_viewer_reads_version_1_manifests` |
 | Film, section, stray map | every pixel | as its value | the colour map applied to the bundle's value at that film position | one colour step, one screen pixel | ViewerPixels |
+| One layer, x–z section | Material colours, material outlines | recorded | `vol_material.u8`: a colour per component; lines between cells of two components | exact | ViewerPixels, ViewerComponents |
 
 The time bar places frames by index while the magnetisation trace is placed by time. That is exact for evenly spaced
 frames; after `--grain-every` keeps an extra last frame the two drift slightly. Exported pages (`hamrvis export`) use

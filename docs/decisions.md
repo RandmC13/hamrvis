@@ -64,8 +64,8 @@ snapshots and a film cut by a geometry file (1.6M atoms).
 - **Randomly ordered media.** With `initial-spin-direction = random`, a Monte Carlo relaxation orders each grain up or
   down at random (47 % up in the large run), and every grain starts the write with the sign it ended the relaxation
   with. A saturated start makes writing easy to see; for random media the "m_z vs intended" colour mode shows agreement
-  with the bit each grain sits in, and greys out grains the laser never melts (large run: only 156 of 416 grains, a
-  band of about 24 nm, melt in a 58 nm track).
+  with the bit each grain sits in, and greys out grains the laser never erases (large run: only 156 of 416 grains, a
+  band of about 24 nm, are erased in a 58 nm track).
 
 ## Generality
 
@@ -83,6 +83,16 @@ snapshots and a film cut by a geometry file (1.6M atoms).
 - Truncated snapshots (copies caught mid-transfer) are skipped with a warning and listed in the manifest.
 - Space-time rows shrink below 1 px for large runs (canvas height capped), track separators for several tracks;
   time ticks spaced by the run length.
+- Magnetic components: VAMPIRE's materials are grouped by what assigns atoms to them (minimum and maximum height,
+  core-shell size), not by name or element: sublattice copies merge, layers stay apart, and no naming convention is
+  assumed (the name only labels a component). `--components` covers groupings the heights cannot tell (two alloys
+  mixed in one layer). The recording layer is the lowest, so the bits are scored on the layer the head writes. A cap of
+  hamrvis 1.1 is the second component with the same file names, so bundles of one or two components keep their files.
+- Each component's write analysis is the recording layer's, applied to its own series: no new rules, so the numbers
+  of different components compare directly. All are scored against the recording layer's bit cells (its lag): the bit
+  cells stay put when the component changes, and a component erased in few grains does not set them from a freezing
+  temperature resting on one or two grains; its own freezing temperature and lag are shown as information. Whole grain has no analysis of its own (it would
+  mix materials that freeze at different temperatures).
 
 ## Viewer behaviour
 
@@ -103,7 +113,7 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   (pixels ~ atom columns), using the grain magnetisation of the current frame. Without a grain map: grains whose centre
   lies in the region, weighted by atom count. A bit is correct when the sign matches the intended field direction.
 - Large run: 29 of 31 bits correct at the end (the first bit cell lies off the film once shifted by the lag, and
-  the 33rd bit was never written), against 116 of 142 melted grains inside the bit cells; a cell holds parts of about 9 grains
+  the 33rd bit was never written), against 116 of 142 erased grains inside the bit cells; a cell holds parts of about 9 grains
   (8-11) of either sign, so its mean |m_z| is well below 1 (median 0.45, 0.15-0.56 for 80 % of the cells).
 
 ## Runs instead of fixed stages
@@ -139,21 +149,32 @@ snapshots and a film cut by a geometry file (1.6M atoms).
 - Correctness uses the signed z field (`bit polarity x unit-vector z`), since a run may write with (0, 0, -1).
 - The freezing temperature is inferred from the data (median centre temperature at the decision moments), 588 K for the
   large run, instead of requiring a Curie temperature on the command line.
-- T_f, not T_c: it is an effective freezing temperature read from the run, not the Curie temperature, so its symbol is
-  T_f (the manifest key stays `Tc` so older bundles open). After 1.0.0 it became the median over **on-track** grains only
+- T_f, not the Curie temperature's symbol: it is an effective freezing temperature read from the run, so its symbol is
+  T_f (stored as `freezing` since 1.2.0; hamrvis 1.1.0 and earlier stored it under `Tc`, which the viewer and
+  `hamrvis jitter` still read). After 1.0.0 it became the median over **on-track** grains only
   (|y − track centre| ≤ TW/2, what the drive aims at): grains in the cooler cross-track wings of the laser pulled the
   all-grains median down (PRBS-7 write: 573.4 K over 818 grains against 577.0 K over the 432 on-track ones), and the
   freezing-temperature distribution already used the on-track population, so the lag and the plotted band disagreed.
-- **Melting and the decision are judged over each grain's hot window, on |m| levels from the write itself** (after 1.2.0).
-  A fixed |m| < 0.1 for "melted" assumed the film melts through; with a high-T_c layer the grain's |m| stays at
-  0.15 to 0.2 at its hottest. And the whole series was searched, so a run starting from an unequilibrated, nearly
-  disordered state read as melted at frame 0 and decided at the ambient temperature (CGC write: 586 of 2126 decided
+- **Erasure and the decision are judged over each grain's hot window, on |m| levels from the write itself** (after 1.2.0).
+  A fixed |m| < 0.1 for "erased" assumed the film is erased right through; with a layer of higher Curie temperature
+  the grain's |m| stays at 0.15 to 0.2 at its hottest. And the whole series was searched, so a run starting from an
+  unequilibrated, nearly disordered state read as erased at frame 0 and decided at the ambient temperature (CGC write: 586 of 2126 decided
   grains at T_dec < 320 K). The search for the decision starts at the hot window (T ≥ T_min + 0.8 of the grain's own
   rise) but is not confined to it: freezing happens on cooling, below the hot window's temperatures, and confining it
   would push T_dec up to at least 80 % of the peak. The levels are fractions of the drop from the cold |m| to the
-  floor the hottest grains reach, so a film that melts through keeps about the old 0.1 / 0.05 (measurements in
-  `docs/how-it-works.md`, section 7). The hot window needs each grain's peak before its series is searched, so the
-  analysis reads the stored series after the reduce has written it, in place of the one-pass accumulator.
+  floor the hottest grains reach, so a film erased right through keeps about the old 0.1 / 0.05 (measurements in
+  `docs/how-it-works.md`, section 7). The levels come from the whole write window (its hottest grains' floor and
+  its cold |m|), so they are known only after every frame has been seen, and only then can each grain's last
+  undecided frame be searched at them: two passes over the series. The analysis therefore reads the stored series
+  (grains.i16, block by block) after the reduce has written it, in place of the one-pass accumulator, which needed
+  its decision level before the first frame. (The hot window itself would not need this: it comes from the head
+  model alone.) Each magnetic component's series (1.2.0) is read the same way, with its own levels.
+- **Merging the per-track analysis with 1.2.0's components**: a component with its own grain series gets the same
+  per-window analysis as the recording layer, rather than 1.2.0's one-pass accumulator per component, because its
+  levels too must come from its own grains (a cap of higher Curie temperature never comes near 0); it is scored at
+  the recording layer's lag, as in 1.2.0. Grain positions are by track position (`Hamr.track_centre`), the head's by
+  time slot (`Hamr.track_y`, which follows `hamr:track-order`): a write window's track is the track by position
+  under the head.
 - Jitter is measured as a reader would (an erf fit to the cross-track mean of the on-track pixels at each transition),
   not from per-grain switching statistics: a transition's position is an aggregate over the grains across the track,
   so a per-grain spread does not turn into a position spread 1:1 (see `docs/jitter-from-freezing-temperature.md`).
@@ -242,7 +263,7 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   marked "writing"), so no track switch is needed. A bit's counts are greyed until one of its grains has frozen (its
   decision step): before that a grain matches its bit only because of the starting magnetisation.
 - The transport bar sits directly under the film (the main view), with slow-motion speeds (0.1x-0.5x). Space-time has one
-  row per melted grain sorted by x, time left to right, laser pass dashed, decision ticks. Labelled data instead of
+  row per erased grain sorted by x, time left to right, laser pass dashed, decision ticks. Labelled data instead of
   prose everywhere.
 - Chrome: cool aluminium / slate neutrals (the platter), one typeface (Instrument Sans, condensed bold for titles,
   tabular figures for numbers), sentence-case labels.
@@ -267,9 +288,12 @@ Measured on a generated run (`tests/make_large.py`, 2000 x 60 nm, 99.84M atoms i
 - **Automatic resume, automatic worker count**: no flag to remember. The same command after a time limit carries on; the
   number of workers follows the job's CPUs and memory.
 - **Viewer: one x window, true aspect ratio, y scrolls.** Overlays keep their film-coordinate drawing under a canvas
-  translation, so they needed no rewrite. A plain wheel on a lane is left to the page unless the lane itself can scroll: a
-  zoom on wheel would stop the page from scrolling whenever the pointer is over a lane, so zoom is pinch or ctrl + wheel.
-  Plain drag stays the section line, pan is shift + drag.
+  translation, so they needed no rewrite. Until 1.2 a plain wheel was left to the page (zoom was pinch or ctrl + wheel)
+  and a plain drag moved the section line (pan was shift + drag), so that the page scrolled wherever the pointer was;
+  users found the film hard to move about that way. Since 1.2 the lanes take the wheel (zoom about the pointer) and the
+  drag (pan), as maps do; the page scrolls beside the lanes, and the section line moves by a click or a drag from the
+  line itself. Zooming out past the opening view used to stretch the film in y to fill its lane; now the film keeps
+  its aspect ratio at every zoom and is centred in a lane taller than it.
 - Images are built only for the visible part, at no more than twice the screen resolution by taking every n-th pixel: as
   before, an image shrunk on screen shows chosen pixels, not averages. Zoom in to see each column.
 - Limits left: the dipole field map is loaded whole (29 MB at 2000 x 60 x 20 cells, about 1 GB at 2 x 2 um x 20 nm); a window
