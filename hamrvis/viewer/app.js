@@ -39,7 +39,10 @@ async function tryBuf(path) { try { return await getBuf(path); } catch (e) { ret
 const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", layer: 0, smooth: 1, sel: -1, hov: -1, ysec: 0,
             z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
             win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, dy: null, follow: true, wv: 0, setSel: 0, reSel: -1,
-            lag: { mode: "measured", custom: 0, centres: "" } };   // freeze lag used to score the write (viewer state only)
+            lag: { mode: "measured", custom: 0, centres: "" },    // freeze lag used to score the write (viewer state only)
+            ax: { x: { auto: true, lo: null, hi: null }, y: { auto: true, lo: null, hi: null } },   // decision-plot axes (null/free = auto-fit)
+            curvEqual: false,     // transition-shape chart: equal nm per pixel along and across the track
+            followBin: null };    // field-following chart: the bar (its lower edge, K) whose tests are shown
 const D = {};                                                    // per-stage data, filled by loadStage
 const REC = {};                                                  // the values each chart last drew, read back by the tests
 const $ = id => document.getElementById(id);
@@ -1104,7 +1107,7 @@ function drawAll() {
   }
   drawMinimap(); syncWindowInputs();
   drawAxis("axis-top"); if (!$("lanes-bottom").hidden) drawAxis("axis-bottom");
-  drawScrub(); drawClock(); drawSt(); drawInspector();
+  drawScrub(); drawClock(); drawSt(); drawInspector(); markPlotSel();
   if (S.tip) S.tip();
 }
 function drawAxis(id) {
@@ -1437,6 +1440,10 @@ function drawAnalysis() {
   if (!e.analysis) { sec.hidden = true; return; }
   sec.hidden = false;
   const an = d.an, sc = scoreOf(an), L = lagOf(e), p = e.hamr;
+  const decided = an.filter(a => a.lag_dec != null && a.intended);
+  const k0 = e.Tc > p.Tmin && e.Tc < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (e.Tc - p.Tmin)) : -1;
+  const axR = scatterAutoRange(decided, k0, p), axS = S.ax;
+  const axNum = (id, v, dis, lab) => `<input type="number" id="${id}" step="any" value="${Math.round(v * 100) / 100}" ${dis ? "disabled" : ""} aria-label="${lab}">`;
   const cats = {}; an.forEach(a => { const k = a.category; cats[k] = cats[k] || { n: 0, ok: 0 }; cats[k].n++; if (a.correct) cats[k].ok++; });
   const th = e.analysis.thresholds, given = tcKind(e) !== "inferred", ft = e.analysis.freeze_t;
   const hasMeasured = !!(e.jitter && e.jitter.measured_lag), mode = S.lag.mode === "measured" && !hasMeasured ? "inferred" : S.lag.mode;
@@ -1463,9 +1470,19 @@ function drawAnalysis() {
       ${opt("centres", "from bit centres", ` <input type="text" id="lag-centres" value="${S.lag.centres}" placeholder="x of bit 1, 2, … (nm)" aria-label="bit centre positions (nm)">`)}
       <span class="lagnow">in use: ${fmt(L.lag, 2)} nm</span>
     </div>
+    <div class="axctl" role="group" aria-label="Decision-plot axes">
+      <b>Axes</b>
+      <span class="axrow">behind laser (nm) ${axNum("ax-xlo", axS.x.auto ? 0 : axS.x.lo, axS.x.auto, "x minimum (nm)")} – ${axNum("ax-xhi", axS.x.auto ? axR.xmax : axS.x.hi, axS.x.auto, "x maximum (nm)")}
+        <label class="axauto"><input type="checkbox" id="ax-xauto" ${axS.x.auto ? "checked" : ""}> auto</label></span>
+      <span class="axrow">off track centre (nm) ${axNum("ax-ylo", axS.y.auto ? -axR.ymax : axS.y.lo, axS.y.auto, "y minimum (nm)")} – ${axNum("ax-yhi", axS.y.auto ? axR.ymax : axS.y.hi, axS.y.auto, "y maximum (nm)")}
+        <label class="axauto"><input type="checkbox" id="ax-yauto" ${axS.y.auto ? "checked" : ""}> auto</label></span>
+      <button id="ax-reset" type="button">reset axes</button>
+    </div>
     <div class="figs">
       <div class="fig wide"><h3>Decision positions</h3><svg id="scatter" role="img" aria-label="Decision positions"></svg>
         <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span>${swGood(switchFit(d)) ? `<span><i class="line" style="border-top-color:var(--bad)"></i>T_sw (50 % switched, at the lag in use)</span>` : ""}<span><i class="line"></i>T_f ${fmt(e.Tc, 0)} K isotherm</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${fmt(e.jitter.measured_lag.T_write_K, 0)} K isotherm (where the transitions lie)</span>` : ""}</div></div>
+      <div class="fig wide"><h3>Decision temperature vs track offset</h3><svg id="tdy" role="img" aria-label="Decision temperature vs distance from the track centre"></svg>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span><span><i class="line"></i>T_f ${fmt(e.Tc, 0)} K</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${fmt(e.jitter.measured_lag.T_write_K, 0)} K (where the transitions lie)</span>` : ""}<span><i class="line" style="border-top-style:dashed;border-top-color:var(--muted)"></i>track edge TW/2</span><span>grains that did not cool back above the settled limit never decide, so they are not here</span></div></div>
       ${ft && ft.n ? `<div class="fig wide"><h3>Freezing temperature</h3><svg id="freet" role="img" aria-label="Freezing temperature distribution"></svg>
         <div class="figkey"><span><i class="dist"></i>f(T_dec), settled on-track grains</span><span><i class="line solid"></i>P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw) fitted at the lag in use${swGood(switchFit(d)) ? "" : " (dotted: a poor description)"}</span><span><i style="background:var(--ok)"></i>share switched to intended per 10 K (faint: under 5 grains)</span><span><i class="line"></i>T_f ${fmt(e.Tc, 0)} K</span></div></div>` : ""}
       <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Melted grains matching their intended bit against the freeze lag"></svg>
@@ -1487,7 +1504,11 @@ function drawAnalysis() {
         P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw), refitted to the grains as scored at the lag in use (${lagText(e)}): ${swText(switchFit(d))};
         ${(() => { const q = switchFit(d); return q ? `${q.n_ok} of ${q.n} intended grains switched` : ""; })()}. Whether a grain is right depends on which bit cell it is in, so on the lag: with cells where
         the transitions really are, grains that decided late (cold) are no longer counted wrong, and the curve can lose its step.</li>` : ""}
-      <li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Melted</b>: |m| &lt; ${th.heated} and lost direction.
+      ${th.hot != null ? `<li><b>Hot window</b>: the frames in which the laser temperature at a grain's centre is at least ${fmt(100 * th.hot, 0)} % of the way from T${sub("min")} to that grain's peak;
+        the frames before it (such as a disordered starting state) do not count. <b>Melted</b>: the lowest |m| in the hot window is below ${th.heated}.
+        <b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction, counting from the start of the hot window on (a melted grain that never fell below it decides at its lowest |m|).
+        ${th.auto ? `Both levels come from this write: ${fmt(100 * (th.heated - th.auto.floor) / (th.auto.cold - th.auto.floor), 0)} % and ${fmt(100 * (th.decision - th.auto.floor) / (th.auto.cold - th.auto.floor), 0)} % of the way from the |m| floor the hottest grains reach (${th.auto.floor}; above 0 when a high-T${sub("c")} layer stays ordered) to the cold |m| (${th.auto.cold}).` : ""}`
+      : `<li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Melted</b>: |m| &lt; ${th.heated} and lost direction.`}
         <b>Undecided</b>: |final m${sub("z")}| &lt; ${th.settled}. <b>Reversal</b>: |B| &lt; ${th.full_field} B${sub("peak")}.</li>
       <li><b>Head field</b> is the field at the head at the decision moment, so a grain decided outside the field box counts by it too.</li>
       ${e.jitter ? `<li><b>Jitter</b> (<code>hamrvis jitter</code>): each transition's detected position is the centre x${sub("0")} of the fit
@@ -1501,9 +1522,24 @@ function drawAnalysis() {
   sec.querySelectorAll('input[name="lag"]').forEach(r => r.onchange = () => { S.lag.mode = r.value; applyLag(); });
   $("lag-custom").onchange = ev => { S.lag.custom = +ev.target.value || 0; S.lag.mode = "custom"; applyLag(); };
   $("lag-centres").onchange = ev => { S.lag.centres = ev.target.value; S.lag.mode = "centres"; applyLag(); };
+  const axRedraw = () => { const cd = cur(); if (cd.an) drawScatter(cd, cd.an); };
+  const axApply = axis => { const r = S.ax[axis], lo = +$(`ax-${axis}lo`).value, hi = +$(`ax-${axis}hi`).value;
+    if (isFinite(lo) && isFinite(hi) && hi > lo) { r.auto = false; r.lo = lo; r.hi = hi; $(`ax-${axis}auto`).checked = false; $(`ax-${axis}lo`).disabled = $(`ax-${axis}hi`).disabled = false; axRedraw(); } };
+  const axAuto = (axis, on) => { const cd = cur(), ve = viewE(cd), hh = ve.hamr;
+    const k = ve.Tc > hh.Tmin && ve.Tc < hh.Tmax ? 2 * Math.log((hh.Tmax - hh.Tmin) / (ve.Tc - hh.Tmin)) : -1;
+    const ar = scatterAutoRange(cd.an.filter(a => a.lag_dec != null && a.intended), k, hh), r = S.ax[axis];
+    const alo = axis === "x" ? 0 : -ar.ymax, ahi = axis === "x" ? ar.xmax : ar.ymax;
+    r.auto = on; r.lo = on ? null : alo; r.hi = on ? null : ahi;
+    $(`ax-${axis}lo`).disabled = $(`ax-${axis}hi`).disabled = on;
+    $(`ax-${axis}lo`).value = on ? alo : r.lo; $(`ax-${axis}hi`).value = on ? ahi : r.hi; axRedraw(); };
+  $("ax-xlo").onchange = () => axApply("x"); $("ax-xhi").onchange = () => axApply("x");
+  $("ax-ylo").onchange = () => axApply("y"); $("ax-yhi").onchange = () => axApply("y");
+  $("ax-xauto").onchange = ev => axAuto("x", ev.target.checked); $("ax-yauto").onchange = ev => axAuto("y", ev.target.checked);
+  $("ax-reset").onclick = () => { S.ax.x = { auto: true, lo: null, hi: null }; S.ax.y = { auto: true, lo: null, hi: null }; drawAnalysis(); };
   sec.querySelectorAll('input[name="ram"]').forEach(r => r.onchange = () => { S.reSel = +r.value; drawReanalysis(d); });
   drawLagScan(d, L.lag);
   drawScatter(d, an);
+  drawTdecOffset(d, an);
   drawFreezeT(d);
   e.jitter ? drawJitter(d) : null;
 }
@@ -1714,20 +1750,53 @@ function drawLagScan(d, now) {
     showTip(ev, kv([["lag", `${fmt(q[0], 2)} nm`], ["matching", `${q[2].ok} / ${q[2].n} (${fmt(100 * q[1], 0)} %)`], ["left out", q[2].out]])); };
   svg.onmouseleave = hideTip;
 }
+// a click on a grain in a decision plot selects it (again: deselects it), as a click on the film does: the film and
+// inspector highlight it, the time stays where it is
+function selectFromPlot(g, y) { S.sel = g === S.sel ? -1 : g; S.ysec = y; _plotSel = null; markPlotSel(); redraw(); }
+let _plotSel = null;
+function markPlotSel() {   // ring the selected grain in the decision plots (only when the selection changed or they were redrawn)
+  if (_plotSel === S.sel) return;
+  _plotSel = S.sel;
+  for (const id of ["scatter", "tdy"]) {
+    const svg = $(id); if (!svg) continue;
+    svg.querySelectorAll("circle.sel").forEach(c => c.classList.remove("sel"));
+    const c = S.sel >= 0 ? svg.querySelector(`circle[data-g="${S.sel}"]`) : null;
+    if (c) { c.classList.add("sel"); c.parentNode.appendChild(c); }   // drawn last, so on top
+  }
+}
+function scatterAutoRange(pts, k, p) {   // the auto-fit axis range of the decision scatter: the points and the T_f isotherm
+  return { xmax: Math.max(5, ...pts.map(a => a.lag_dec)) * 1.1, ymax: Math.max(5, k > 0 ? p.sigma_y * Math.sqrt(k) : 0, ...pts.map(a => Math.abs(a.dy))) * 1.15 };
+}
+function niceTicks(lo, hi) {   // axis ticks on a 1 / 2 / 5 ladder, about six of them, for auto and user-set ranges alike
+  const span = hi - lo, pow = Math.pow(10, Math.floor(Math.log10(span / 6)));
+  let step = 10 * pow; for (const m of [1, 2, 5, 10]) if (span / (m * pow) <= 6 + 1e-9) { step = m * pow; break; }
+  const out = []; for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9; v += step) out.push(Math.abs(v) < 1e-9 ? 0 : +v.toFixed(6));
+  return out;
+}
 function drawScatter(d, an) {
   const svg = $("scatter"), w = svg.clientWidth || 960, h = 420, NS = "http://www.w3.org/2000/svg", e = viewE(d), p = e.hamr;
-  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px"; svg.innerHTML = "";   // the axes control redraws this same element
   const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
   const pts = an.filter(a => a.lag_dec != null && a.intended);
   const trackY = d.model ? d.model.trackY : Model(p).trackY, onTrack = g => Math.abs(e.grains.y[g] - trackY(an[g].track)) <= p.TW / 2;
   const k = e.Tc > p.Tmin && e.Tc < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (e.Tc - p.Tmin)) : -1;   // no isotherm without a Tc
-  const xmax = Math.max(5, ...pts.map(a => a.lag_dec)) * 1.1, ymax = Math.max(5, k > 0 ? p.sigma_y * Math.sqrt(k) : 0, ...pts.map(a => Math.abs(a.dy))) * 1.15;   // fit the points and the isotherm
+  // the axis ranges: the auto-fit (the points and the T_f isotherm) when the user has left them, otherwise the range
+  // from the axes control, so several systems can be compared on the same scale
+  const AR = scatterAutoRange(pts, k, p);
+  const range = (r, alo, ahi) => (r.auto || !isFinite(r.lo) || !isFinite(r.hi) || r.hi <= r.lo) ? [alo, ahi] : [r.lo, r.hi];
+  const [xlo, xhi] = range(S.ax.x, 0, AR.xmax), [ylo, yhi] = range(S.ax.y, -AR.ymax, AR.ymax);
   // the head crosses the film to the right (Hamr.head's x grows with the step), so lag 0, the laser centre, sits at
   // the right edge and the distance behind it grows to the left, as in the film itself
-  const L = 44, R = 12, T = 10, B = 32, sx = v => (w - R) - v / xmax * (w - L - R), sy = v => T + (1 - (v + ymax) / (2 * ymax)) * (h - T - B);
-  for (let v = 0; v <= xmax; v += xmax > 30 ? 10 : 5) { el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") }); el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, v); }
-  const ty = ymax > 20 ? 10 : 5;
-  for (let v = -Math.floor(ymax / ty) * ty; v <= ymax; v += ty) { el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: css("--rule") }); el("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, v); }
+  const L = 44, R = 12, T = 10, B = 32, sx = v => (w - R) - (v - xlo) / (xhi - xlo) * (w - L - R), sy = v => T + (1 - (v - ylo) / (yhi - ylo)) * (h - T - B);
+  // a clip on the plot area, so a user-set range keeps the points and isotherms off the axis labels
+  const clip = document.createElementNS(NS, "clipPath"); clip.setAttribute("id", "scatter-clip"); svg.appendChild(clip);
+  const clipRect = document.createElementNS(NS, "rect"); clipRect.setAttribute("x", L); clipRect.setAttribute("y", T);
+  clipRect.setAttribute("width", Math.max(0, w - L - R)); clipRect.setAttribute("height", Math.max(0, h - T - B)); clip.appendChild(clipRect);
+  const gclip = document.createElementNS(NS, "g"); gclip.setAttribute("clip-path", "url(#scatter-clip)"); svg.appendChild(gclip);
+  const elc = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const kk in at) n.setAttribute(kk, at[kk]); if (txt != null) n.textContent = txt; gclip.appendChild(n); return n; };
+  for (const v of niceTicks(xlo, xhi)) { el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") }); el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, Math.round(v)); }
+  let yt = niceTicks(ylo, yhi); if (ylo < 0 && yhi > 0 && !yt.some(v => Math.abs(v) < 1e-9)) yt = yt.concat(0).sort((a, b) => a - b);
+  for (const v of yt) { const zero = Math.abs(v) < 1e-9; el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: zero ? css("--ink") : css("--rule"), "stroke-opacity": zero ? .5 : 1 }); el("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, Math.round(v)); }
   el("text", { x: (L + w - R) / 2, y: h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "behind laser centre (nm)");
   el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "off track centre (nm)");
   el("text", { x: w - R - 4, y: T + 12, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, "laser →");
@@ -1737,20 +1806,58 @@ function drawScatter(d, an) {
   let swD = "";
   const swl = switchFit(d); if (swGood(swl)) { const ksw = kOf(swl.t_sw); if (ksw >= 0) swD = frontOf(ksw); }
   let dd = "";                                                                                                               // the T_f isotherm
-  for (let i = 0; i <= 120; i++) { const yy = -p.sigma_y * Math.sqrt(k) + i / 120 * 2 * p.sigma_y * Math.sqrt(k), r = k - yy * yy / p.sigma_y ** 2; if (!(r >= 0) || Math.abs(yy) > ymax) continue; dd += (dd ? "L" : "M") + sx(p.sigma_x * Math.sqrt(r)) + " " + sy(yy); }
+  for (let i = 0; i <= 120; i++) { const yy = -p.sigma_y * Math.sqrt(k) + i / 120 * 2 * p.sigma_y * Math.sqrt(k), r = k - yy * yy / p.sigma_y ** 2; if (!(r >= 0) || yy < ylo || yy > yhi) continue; dd += (dd ? "L" : "M") + sx(p.sigma_x * Math.sqrt(r)) + " " + sy(yy); }
   for (const a of pts) {
     const g = an.indexOf(a), on = onTrack(g), col = css(a.correct ? "--ok" : "--bad");      // off-track grains hollow
-    const c = el("circle", on ? { cx: sx(a.lag_dec), cy: sy(a.dy), r: 3.6, fill: col, "fill-opacity": .85, stroke: css("--lane"), "stroke-width": .8 }
+    const c = elc("circle", on ? { cx: sx(a.lag_dec), cy: sy(a.dy), r: 3.6, fill: col, "fill-opacity": .85, stroke: css("--lane"), "stroke-width": .8 }
       : { cx: sx(a.lag_dec), cy: sy(a.dy), r: 3.2, fill: "none", stroke: col, "stroke-width": 1.3, "stroke-opacity": .85 });
     c.style.cursor = "pointer";
     c.addEventListener("mouseenter", ev => showTip(ev, kv([["grain", e.grains.id[g]], ["outcome", outcome(a)], ["behind laser", `${fmt(a.lag_dec)} nm`], ["off centre", `${fmt(a.dy)} nm`], ["track", on ? "on (|y − track centre| ≤ TW/2)" : "off"], ["T", `${fmt(a.T_dec, 0)} K`]])));
     c.addEventListener("mouseleave", hideTip);
-    c.addEventListener("click", () => { S.sel = g; S.ysec = e.grains.y[g]; if (a.decision_step != null) seek(frameAt(d, a.decision_step)); window.scrollTo({ top: 0, behavior: "smooth" }); });
+    c.setAttribute("data-g", g); c.addEventListener("click", () => selectFromPlot(g, e.grains.y[g]));
   }
-  if (swD) el("path", { d: swD, fill: "none", stroke: css("--bad"), "stroke-width": 1.2, "stroke-dasharray": "2 3" });   // T_sw: the 50 % switching crossover
-  if (dd) el("path", { d: dd, fill: "none", stroke: css("--ink"), "stroke-width": 1.3, "stroke-dasharray": "5 3" });
+  if (swD) elc("path", { d: swD, fill: "none", stroke: css("--bad"), "stroke-width": 1.2, "stroke-dasharray": "2 3" });   // T_sw: the 50 % switching crossover
+  if (dd) elc("path", { d: dd, fill: "none", stroke: css("--ink"), "stroke-width": 1.3, "stroke-dasharray": "5 3" });
   const mlw = e.jitter && e.jitter.measured_lag;                                        // the isotherm the transitions lie on
-  if (mlw && kOf(mlw.T_write_K) >= 0) el("path", { d: frontOf(kOf(mlw.T_write_K)), fill: "none", stroke: css("--ok"), "stroke-width": 1.6, "stroke-dasharray": "1 3", "stroke-linecap": "round" });
+  if (mlw && kOf(mlw.T_write_K) >= 0) elc("path", { d: frontOf(kOf(mlw.T_write_K)), fill: "none", stroke: css("--ok"), "stroke-width": 1.6, "stroke-dasharray": "1 3", "stroke-linecap": "round" });
+  _plotSel = null; markPlotSel();
+}
+// T_dec against the distance from the track centre: where the grains settle, cross-track. The flat cluster near
+// T_f is the write isotherm; a cold tail (grains decided far colder, some clamped at ambient) shows as a band
+// spreading below T_write towards the track edge and off
+function drawTdecOffset(d, an) {
+  const svg = $("tdy"); if (!svg) return;
+  const w = svg.clientWidth || 960, h = 320, NS = "http://www.w3.org/2000/svg", e = viewE(d), p = e.hamr;
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px"; svg.innerHTML = "";
+  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
+  const pts = an.filter(a => a.T_dec != null && a.lag_dec != null && a.intended);
+  if (!pts.length) { el("text", { x: w / 2, y: h / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 12 }, "no decided grains with a track offset"); return; }
+  const xmax = Math.max(p.TW / 2, ...pts.map(a => Math.abs(a.dy))) * 1.05;
+  const tmin = Math.min(...pts.map(a => a.T_dec)), tmax = Math.max(...pts.map(a => a.T_dec));
+  const ylo = Math.min(tmin, p.Tmin) - 10, yhi = tmax + 10;
+  const L = 44, R = 12, T = 10, B = 30, sx = v => L + v / xmax * (w - L - R), sy = v => T + (1 - (v - ylo) / (yhi - ylo)) * (h - T - B);
+  for (const v of niceTicks(0, xmax)) { el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") }); el("text", { x: sx(v), y: h - B + 13, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, Math.round(v)); }
+  for (const v of niceTicks(ylo, yhi)) { el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: css("--rule") }); el("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, Math.round(v)); }
+  const on = g => Math.abs(an[g].dy) <= p.TW / 2;
+  for (const a of pts) {
+    const g = an.indexOf(a), col = css(a.correct ? "--ok" : "--bad");
+    const c = el("circle", on(g) ? { cx: sx(Math.abs(a.dy)), cy: sy(a.T_dec), r: 3.0, fill: col, "fill-opacity": .8, stroke: css("--lane"), "stroke-width": .8 }
+      : { cx: sx(Math.abs(a.dy)), cy: sy(a.T_dec), r: 2.8, fill: "none", stroke: col, "stroke-width": 1.2, "stroke-opacity": .8 });
+    c.style.cursor = "pointer";
+    c.addEventListener("mouseenter", ev => showTip(ev, kv([["grain", e.grains.id[g]], ["outcome", outcome(a)], ["distance from track centre", `${fmt(Math.abs(a.dy))} nm`], ["behind laser", `${fmt(a.lag_dec)} nm`], ["T", `${fmt(a.T_dec, 0)} K`]])));
+    c.addEventListener("mouseleave", hideTip);
+    c.setAttribute("data-g", g); c.addEventListener("click", () => selectFromPlot(g, e.grains.y[g]));
+  }
+  if (p.TW / 2 < xmax) {                                                                          // the track edge: the region above it is written by the field's reach, not by the head
+    el("line", { x1: sx(p.TW / 2), x2: sx(p.TW / 2), y1: T, y2: h - B, stroke: css("--muted"), "stroke-dasharray": "3 3" });
+    el("text", { x: sx(p.TW / 2) + 4, y: h - B - 6, fill: css("--muted"), "font-size": 10.5 }, "track edge TW/2"); }
+  const line = (v, style, label) => { if (v <= ylo || v >= yhi) return; el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), ...style }); el("text", { x: w - R - 4, y: sy(v) - 4, "text-anchor": "end", fill: style.stroke, "font-size": 10.5 }, label); };
+  if (e.jitter && e.jitter.measured_lag) line(e.jitter.measured_lag.T_write_K, { stroke: css("--ok"), "stroke-width": 1.4, "stroke-dasharray": "1 3" }, `T_write ${Math.round(e.jitter.measured_lag.T_write_K)} K`);
+  if (e.Tc) line(e.Tc, { stroke: css("--ink"), "stroke-width": 1.2, "stroke-dasharray": "5 3", "stroke-opacity": .7 }, `T_f ${Math.round(e.Tc)} K`);
+  el("text", { x: (L + w - R) / 2, y: h - 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "distance from the track centre at the decision (nm)");
+  el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "laser temperature T_dec at the decision (K)");
+  REC.tdy = { n: pts.length, xmax: +xmax.toFixed(2), ylo: +ylo.toFixed(1), yhi: +yhi.toFixed(1), tmin: +tmin.toFixed(1), tmax: +tmax.toFixed(1) };
+  _plotSel = null; markPlotSel();
 }
 // what every term and metric of the write analysis means (collapsed), in groups
 function termsBlock(e) {
@@ -1890,7 +1997,7 @@ function jitterBlock(run, lagInUse) {
   const erasureChart = `<div class="fig"><h3>Erasure across the track</h3>
       <svg id="jit-er" role="img" aria-label="Erased and overwritten share against the distance from the track centre"></svg>
       <div class="figkey"><span><i class="line solid"></i>erased: old sign lost, 1 − mean(sign before × after)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>overwritten: follows the track's bit, mean(sign × bit), bit cells curved like the T<sub>f</sub> isotherm</span><span><i class="band"></i>the track, written on purpose</span><span><i class="line"></i>track edges ±TW/2, adjacent tracks to ±3TW/2</span></div></div>`;
-  const curvatureChart = curvature ? `<div class="figs"><div class="fig wide"><h3>Transition shape across the track</h3>
+  const curvatureChart = curvature ? `<div class="figs"><div class="fig wide"><h3>Transition shape across the track <label class="axauto"><input type="checkbox" id="jit-curv-equal" ${S.curvEqual ? "checked" : ""}> 1:1 aspect</label></h3>
       <div class="stats compact">${stat(nm(curvature.bow_nm), `bow: the track edges lead the centre by this (isotherm ${nm(curvature.model_bow_nm)})`)}
         ${stat(nm(curvature.radius_nm, 1), `radius of curvature at the centre (isotherm ${nm(curvature.model_radius_nm, 1)})`)}</div>
       <svg id="jit-curv" role="img" aria-label="Mean transition position against the distance from the track centre"></svg>
@@ -1922,8 +2029,125 @@ function jitterBlock(run, lagInUse) {
     ${summary.note ? `<p class="jit-src">${summary.note}</p>` : ""}
     <div class="figs">${residualChart}${erasureChart}</div>
     ${curvatureChart}
+    ${followChart(result)}
     ${fitCharts}
     ${reanalysis}`;
+}
+
+// The tests behind one bar of the field-following chart (S.followBin): each tested grain's m_z|m| through its field
+// period, from half a period before the reversal to the last frame of the new field (the frame it is judged on),
+// signed so the new field's direction is up: a grain that followed ends above 0. Long series are read a few values at a
+// time (grainSamples), so the traces fill in as they arrive.
+const FOLLOW_SHOWN = 30;          // at most this many tests drawn (half followed, half not, when a bar holds more)
+let _followDraw = 0;
+function drawFollowDetail(loaded) {
+  const box = $("jit-follow-detail"), result = viewE(loaded).jitter, ff = result && result.field_follow;
+  if (!box) return;
+  if (!ff || S.followBin == null) { box.innerHTML = ""; return; }
+  if (!ff.events) { box.innerHTML = `<p class="jit-src">This bundle's field following has no list of its tests: run <code>hamrvis jitter</code> on it again to see the grains behind each bar.</p>`; return; }
+  const d = loaded, e = viewE(d), ev = ff.events, lo = S.followBin, hi = lo + ff.bin_K;
+  const inBin = ev.T.map((_, i) => i).filter(i => ev.T[i] >= lo && ev.T[i] < hi).sort((a, b) => ev.T[a] - ev.T[b]);
+  const outcome = i => +ev.followed[i];                      // 1 followed, 0 did not, -1 still disordered at the end
+  const yes = inBin.filter(i => outcome(i) === 1), no = inBin.filter(i => outcome(i) === 0), dis = inBin.filter(i => outcome(i) === -1);
+  // a bar holding more than FOLLOW_SHOWN: an even share of each outcome, the unused share passed on
+  let shown = inBin;
+  if (inBin.length > FOLLOW_SHOWN) {
+    const groups = [no, yes, dis], take = [0, 0, 0];
+    for (let left = FOLLOW_SHOWN; left > 0;) {
+      const open = groups.map((g, k) => g.length > take[k] ? k : -1).filter(k => k >= 0);
+      if (!open.length) break;
+      for (const k of open) if (left > 0) { take[k]++; left--; }
+    }
+    shown = groups.flatMap((g, k) => g.slice(0, take[k]));
+  }
+  const level = ff.level ?? ff.min_mz;
+  const token = ++_followDraw;
+  // per test: the sampled trace, and the exact values on the frame before the reversal and on the judged frame
+  const traces = shown.map(i => {
+    const g = ev.grain[i], b = ev.before[i], s = ev.start[i], en = ev.end[i];
+    const f0 = Math.max(0, b - Math.round((en - s) / 2)), step = Math.max(1, Math.ceil((en - f0) / 60));
+    return { i, g, b, s, en, f0, step, trace: d.ov ? grainSamples(d, g, f0, en, step) : null,
+             ends: d.ov ? grainSamples(d, g, b, en, Math.max(1, en - b)) : null };
+  });
+  const value = (src, g, f, key) => src ? src[key].get(f) : key === "mz" ? gmz(d, f, g) : gml(d, f, g);
+  const ready = () => traces.every(t => !t.trace || (t.trace.ready && t.ends.ready));
+  const ns = f => d.time[f] * 1e9;
+  const draw = () => {
+    if (token !== _followDraw || !$("jit-follow-detail")) return;
+    const done = ready();
+    const rows = traces.map(t => {
+      const m0 = value(t.ends, t.g, t.b, "mz"), m1 = value(t.ends, t.g, t.en, "mz"), a1 = value(t.ends, t.g, t.en, "ml");
+      const sign = m0 == null || m0 !== m0 ? null : -Math.sign(m0);               // the new field's sign: the grain was against it
+      return { ...t, m0, m1, a1, sign };
+    });
+    box.innerHTML = `<div class="follow-head"><b>${lo}–${hi} K</b>: ${yes.length} followed, ${no.length} did not${dis.length ? `, ${dis.length} still disordered at the end (left out of the share)` : ""}${inBin.length > shown.length ? ` (showing ${shown.length} of ${inBin.length})` : ""}${done ? "" : " — reading the grain series…"}
+        <button type="button" id="jit-follow-close">close</button></div>
+      <svg id="jit-follow-traces" role="img" aria-label="m_z|m| of the tested grains through their field period"></svg>
+      <div class="figkey"><span><i class="line solid" style="border-top-color:var(--ok)"></i>followed</span><span><i class="line solid" style="border-top-color:var(--bad)"></i>did not</span><span><i class="line solid" style="border-top-color:var(--muted)"></i>still disordered</span><span><i class="line"></i>the field reverses (t = 0)</span><span>dot: the frame each test is judged on (the last of the new field)</span><span>dotted: ±${level}, the |m<sub>z</sub>|m|| that counts as a direction (before the reversal, and at the end)</span></div>
+      <div class="tablewrap"><table class="follow-table"><thead><tr><th>grain</th><th class="num">T at reversal</th><th class="num">m<sub>z</sub>|m| before</th><th class="num">m<sub>z</sub>|m| at end</th><th class="num">|m| at end</th><th class="num">field period</th><th>followed</th></tr></thead>
+      <tbody>${rows.map((r, k) => `<tr data-k="${k}"><td>${e.grains.id[r.g]}</td><td class="num">${fmt(ev.T[r.i], 1)} K</td><td class="num">${r.m0 == null || r.m0 !== r.m0 ? "…" : fmt(r.m0 * r.sign, 3)}</td><td class="num">${r.m1 == null || r.m1 !== r.m1 ? "…" : fmt(r.m1 * r.sign, 3)}</td><td class="num">${r.a1 == null || r.a1 !== r.a1 ? "…" : fmt(r.a1, 3)}</td><td class="num">${fmt(ns(r.en) - ns(r.s), 2)} ns</td><td>${outcome(r.i) === 1 ? "✓" : outcome(r.i) === 0 ? "✗" : "disordered"}</td></tr>`).join("")}</tbody></table></div>
+      <p class="jit-src">m<sub>z</sub>|m| is signed so that the new field's direction is positive: before the reversal every tested grain is below 0, and one that followed is above 0 on its last frame. Click a line or a row to select the grain on the film.</p>`;
+    $("jit-follow-close").onclick = () => { S.followBin = null; drawJitter(loaded); };
+    box.querySelectorAll("tr[data-k]").forEach(tr => { tr.style.cursor = "pointer"; tr.onclick = () => { const r = rows[+tr.dataset.k]; selectFromPlot(r.g, e.grains.y[r.g]); }; });
+    const chart = svgChart($("jit-follow-traces"), 260, 480), margin = { left: 48, right: 12, top: 10, bottom: 32 };
+    let x0 = 0, x1 = 0, ymax = Math.max(0.1, level * 2);
+    const lines = rows.map(r => {
+      const pts = [];
+      if (r.sign == null) return { r, pts };
+      for (let f = r.f0; f <= r.en; f += r.step) { const v = value(r.trace, r.g, f, "mz"); if (v == null || v !== v) continue; pts.push([ns(f) - ns(r.s), v * r.sign]); }
+      if (r.m1 != null && r.m1 === r.m1) pts.push([ns(r.en) - ns(r.s), r.m1 * r.sign]);
+      for (const [x, y] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); ymax = Math.max(ymax, Math.abs(y)); }
+      return { r, pts };
+    });
+    ymax = Math.min(1, ymax * 1.1);
+    const { toX, toY } = drawAxes(chart, margin, x0, Math.max(x1, x0 + 0.01), -ymax, ymax, "time since the field reversed (ns)", "m_z|m| along the new field");
+    chart.add("line", { x1: toX(0), x2: toX(0), y1: toY(-ymax), y2: toY(ymax), stroke: css("--ink"), "stroke-width": 1.2, "stroke-dasharray": "5 3" });
+    chart.add("line", { x1: margin.left, x2: chart.w - margin.right, y1: toY(0), y2: toY(0), stroke: css("--ink"), "stroke-opacity": .5 });
+    for (const y of [level, -level])
+      chart.add("line", { x1: margin.left, x2: chart.w - margin.right, y1: toY(y), y2: toY(y), stroke: css("--muted"), "stroke-dasharray": "1 3" });
+    for (const { r, pts } of lines) {
+      if (pts.length < 1) continue;
+      const col = css(outcome(r.i) === 1 ? "--ok" : outcome(r.i) === 0 ? "--bad" : "--muted");
+      const path = chart.add("path", { d: pts.map(([x, y], k) => (k ? "L" : "M") + toX(x).toFixed(1) + " " + toY(y).toFixed(1)).join(""), fill: "none", stroke: col, "stroke-width": 1.3, "stroke-opacity": .75 });
+      const [xe, ye] = pts[pts.length - 1];
+      chart.add("circle", { cx: toX(xe), cy: toY(ye), r: 3, fill: col });
+      const tip = ev2 => showTip(ev2, kv([["grain", e.grains.id[r.g]], ["T at reversal", `${fmt(ev.T[r.i], 1)} K`], ["outcome", outcome(r.i) === 1 ? "followed" : outcome(r.i) === 0 ? "did not follow" : "still disordered"],
+        ["m_z|m| at end", r.m1 == null || r.m1 !== r.m1 ? "…" : fmt(r.m1 * r.sign, 3)], ["|m| at end", r.a1 == null || r.a1 !== r.a1 ? "…" : fmt(r.a1, 3)]]));
+      path.style.cursor = "pointer";
+      path.addEventListener("mouseenter", ev2 => { path.setAttribute("stroke-width", 3); path.setAttribute("stroke-opacity", 1); tip(ev2); });
+      path.addEventListener("mouseleave", () => { path.setAttribute("stroke-width", 1.3); path.setAttribute("stroke-opacity", .75); hideTip(); });
+      path.addEventListener("click", () => selectFromPlot(r.g, e.grains.y[r.g]));
+    }
+    REC.follow = { bin: lo, n: inBin.length, shown: shown.length, ready: done };
+  };
+  draw();
+  if (!ready()) (async () => {
+    while (token === _followDraw && !ready()) { await new Promise(res => setTimeout(res, 300)); draw(); }
+    draw();
+  })();
+}
+
+// Field following (hamrvis jitter, result.field_follow): down to what temperature cooling grains still follow a
+// reversal of the head field. The figure and its numbers; drawJitter draws the chart
+function followChart(result) {
+  const ff = result.field_follow;
+  if (!ff) return "";
+  const stat = (value, label) => `<div class="stat"><b>${value}</b><span>${label}</span></div>`, K = v => v == null ? "–" : `${fmt(v, 0)} K`;
+  const tail = ff.tail, ml = result.measured_lag;
+  return `<div class="figs"><div class="fig wide"><h3>Field following while cooling</h3>
+      <div class="stats compact">${stat(K(ff.t_fw_K), "T<sub>fw</sub>: half the cooling grains still follow a field reversal")}
+        ${stat(ff.sigma_K == null ? "–" : `${fmt(ff.sigma_K, 0)} K`, "σ: how sharply they stop following")}
+        ${stat(K(ff.t10_K), "10 % still follow")}
+        ${stat(tail && tail.followed != null ? `${fmt(100 * tail.followed, 1)} %` : "–", `still follow ${tail ? `below ${fmt(tail.below_K, 0)} K (T<sub>fw</sub> − ${tail.sigmas}σ; n ${tail.n})` : "far below T<sub>fw</sub>"}: late writes`)}
+        ${stat(K(ff.coldest_followed_K), "coldest grain that followed")}</div>
+      <svg id="jit-follow" role="img" aria-label="Share of cooling grains that follow a field reversal against their temperature at it"></svg>
+      <p class="jit-src">Click a bar to see the tests behind it: each grain's m<sub>z</sub>|m| through its field period.</p>
+      <div id="jit-follow-detail"></div>
+      <div class="figkey"><span><i style="background:var(--ok)"></i>share that followed the new field, per ${ff.bin_K} K (faint: under 5 tests)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>fit Φ((T − T<sub>fw</sub>)/σ)</span><span><i style="background:var(--focus);opacity:.25"></i>shaded: T<sub>fw</sub> ± σ</span><span><i class="line"></i>T<sub>fw</sub></span>${ml ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${fmt(ml.T_write_K, 0)} K (where the transitions lie)</span>` : ""}</div>
+      <p class="jit-src">${ff.n} tests${ff.n_disordered ? `, and ${ff.n_disordered} grains still disordered at the end of their field period (left out)` : ""}. A grain has a direction when |m<sub>z</sub>|m|| ≥ ${ff.level ?? ff.min_mz}${ff.level != null ? " (the write analysis's decision level)" : ""}.
+        At each of ${ff.n_reversals} field reversals, the grains tested are the melted on-track grains inside the field box, past their peak temperature, with a direction against the new field on the last frame before the reversal.
+        The outcome is read on the last frame before the field next reverses or turns off: <b>followed</b> if the grain then has a direction along the new field, <b>did not</b> if it still has one against it, and <b>still disordered</b> in between (near its Curie temperature its sign is noise, so it is not counted). Only that frame counts: a grain that flips to the new field and back against it while the field is unchanged did not follow (a flip back at the next reversal is that reversal's own test).
+        That is as long as the run of same-polarity bits after the reversal: one bit or several. T is the laser temperature at the grain's centre when the field reversed; a grain that follows late in a long run switched cooler than that. Good media keep T<sub>fw</sub> high and σ small: grains that still follow well below T<sub>fw</sub> are written late, by the next bit's field.</p></div></div>`;
 }
 
 // Fill the charts of jitterBlock(): residuals, erasure across the track, curvature, and (drawJitterFit) the fits.
@@ -2009,7 +2233,15 @@ function drawJitter(loaded) {
     const dys = Array.from({ length: 81 }, (_, i) => -halfWidth + i / 80 * 2 * halfWidth);
     const allX = [...bands.map(b => b.mean_nm - (b.sem_nm || 0)), ...bands.map(b => b.mean_nm + (b.sem_nm || 0)), ...dys.map(isotherm), 0];
     const extent = Math.max(0.5, ...allX.map(Math.abs)) * 1.2;
-    const { toX, toY } = drawAxes(curvatureChart, margin, -extent, extent, -halfWidth, halfWidth,
+    // 1:1: the same nm per pixel along and across the track, so the bow looks as it is on the film: the range that
+    // holds both the track (±TW/2) and the points, the other axis widened to match
+    let xSpan = extent, ySpan = halfWidth;
+    if (S.curvEqual) {
+      const plotW = curvatureChart.w - margin.left - margin.right, plotH = curvatureChart.h - margin.top - margin.bottom;
+      const nmPerPx = Math.max(2 * extent / plotW, 2 * halfWidth / plotH);
+      xSpan = nmPerPx * plotW / 2; ySpan = nmPerPx * plotH / 2;
+    }
+    const { toX, toY } = drawAxes(curvatureChart, margin, -xSpan, xSpan, -ySpan, ySpan,
       "position relative to the whole track's transition (nm); the head moves right →", "y − track centre (nm)");
     curvatureChart.add("path", { d: dys.map((dy, i) => (i ? "L" : "M") + toX(isotherm(dy)).toFixed(1) + " " + toY(dy).toFixed(1)).join(""), fill: "none", stroke: css("--ink"), "stroke-width": 1.3, "stroke-dasharray": "5 3" });
     if (curvature.c_per_nm != null)
@@ -2023,6 +2255,42 @@ function drawJitter(loaded) {
       dot.addEventListener("mouseleave", hideTip);
     }
   }
+  // 4. field following: the share of cooling grains that follow a field reversal, against their temperature at it
+  const ff = result.field_follow, followSvg = ff && chartFor("jit-follow");
+  if (followSvg && ff.bins.length) {
+    const tLo = ff.bins[0].lo_K, tHi = ff.bins[ff.bins.length - 1].lo_K + ff.bin_K;
+    const { toX, toY } = drawAxes(followSvg, margin, tLo, tHi, 0, 1, "laser temperature at the grain centre at the field reversal (K)", "share that followed");
+    for (const b of ff.bins) {
+      const chosen = S.followBin === b.lo_K;
+      // the whole column is the click target, so a bar at 0 % can be picked too
+      const hit = followSvg.add("rect", { x: toX(b.lo_K) + 1, width: Math.max(1, toX(b.lo_K + ff.bin_K) - toX(b.lo_K) - 2), y: toY(1), height: toY(0) - toY(1),
+        fill: chosen ? css("--focus") : "transparent", "fill-opacity": chosen ? .12 : 0 });
+      if (b.followed != null)
+        followSvg.add("rect", { x: toX(b.lo_K) + 1, width: Math.max(1, toX(b.lo_K + ff.bin_K) - toX(b.lo_K) - 2), y: toY(b.followed), height: toY(0) - toY(b.followed),
+          fill: css("--ok"), "fill-opacity": b.n < 5 ? .25 : .7, stroke: chosen ? css("--ink") : "none", "stroke-width": 1.5, "pointer-events": "none" });
+      hit.style.cursor = "pointer";
+      hit.addEventListener("mouseenter", ev => showTip(ev, kv([["T", `${b.lo_K}–${b.lo_K + ff.bin_K} K`],
+        ["followed", b.followed != null ? `${fmt(100 * b.followed, 1)} % of ${b.n}` : "no grain with a direction at the end"],
+        b.disordered ? ["still disordered", `${b.disordered} (left out)`] : null, ["click", "show these tests"]])));
+      hit.addEventListener("mouseleave", hideTip);
+      hit.addEventListener("click", () => { S.followBin = chosen ? null : b.lo_K; drawJitter(loaded); });
+    }
+    const vline = (t, style) => { if (t > tLo && t < tHi) followSvg.add("line", { x1: toX(t), x2: toX(t), y1: toY(0), y2: toY(1), ...style }); };
+    if (ff.t_fw_K != null) {
+      if (ff.sigma_K != null) {   // the fitted band T_fw ± sigma (t10/t90 are ±1.28sigma of it), under the curve
+        const lo = Math.max(tLo, ff.t_fw_K - ff.sigma_K), hi = Math.min(tHi, ff.t_fw_K + ff.sigma_K);
+        if (hi > lo) followSvg.add("rect", { x: toX(lo), width: toX(hi) - toX(lo), y: toY(1), height: toY(0) - toY(1),
+          fill: css("--focus"), "fill-opacity": .12, "pointer-events": "none" });
+      }
+      const pts = Array.from({ length: 121 }, (_, i) => tLo + i / 120 * (tHi - tLo));
+      followSvg.add("path", { d: pts.map((t, i) => (i ? "L" : "M") + toX(t).toFixed(1) + " " + toY(normCdf((t - ff.t_fw_K) / ff.sigma_K)).toFixed(1)).join(""), fill: "none", stroke: css("--focus"), "stroke-width": 1.6 });
+      vline(ff.t_fw_K, { stroke: css("--ink"), "stroke-width": 1.2, "stroke-dasharray": "5 3" });
+    }
+    if (result.measured_lag) vline(result.measured_lag.T_write_K, { stroke: css("--ok"), "stroke-width": 1.6, "stroke-dasharray": "1 3", "stroke-linecap": "round" });
+  }
+  drawFollowDetail(loaded);
+  const equal = $("jit-curv-equal");
+  if (equal) equal.onchange = () => { S.curvEqual = equal.checked; drawJitter(loaded); };
   drawJitterFit(loaded);
   drawReanalysis(loaded);
 }

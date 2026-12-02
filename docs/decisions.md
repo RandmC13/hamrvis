@@ -144,6 +144,16 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   (|y − track centre| ≤ TW/2, what the drive aims at): grains in the cooler cross-track wings of the laser pulled the
   all-grains median down (PRBS-7 write: 573.4 K over 818 grains against 577.0 K over the 432 on-track ones), and the
   freezing-temperature distribution already used the on-track population, so the lag and the plotted band disagreed.
+- **Melting and the decision are judged over each grain's hot window, on |m| levels from the write itself** (after 1.2.0).
+  A fixed |m| < 0.1 for "melted" assumed the film melts through; with a high-T_c layer the grain's |m| stays at
+  0.15 to 0.2 at its hottest. And the whole series was searched, so a run starting from an unequilibrated, nearly
+  disordered state read as melted at frame 0 and decided at the ambient temperature (CGC write: 586 of 2126 decided
+  grains at T_dec < 320 K). The search for the decision starts at the hot window (T ≥ T_min + 0.8 of the grain's own
+  rise) but is not confined to it: freezing happens on cooling, below the hot window's temperatures, and confining it
+  would push T_dec up to at least 80 % of the peak. The levels are fractions of the drop from the cold |m| to the
+  floor the hottest grains reach, so a film that melts through keeps about the old 0.1 / 0.05 (measurements in
+  `docs/how-it-works.md`, section 7). The hot window needs each grain's peak before its series is searched, so the
+  analysis reads the stored series after the reduce has written it, in place of the one-pass accumulator.
 - Jitter is measured as a reader would (an erf fit to the cross-track mean of the on-track pixels at each transition),
   not from per-grain switching statistics: a transition's position is an aggregate over the grains across the track,
   so a per-grain spread does not turn into a position spread 1:1 (see `docs/jitter-from-freezing-temperature.md`).

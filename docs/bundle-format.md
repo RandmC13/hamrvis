@@ -61,7 +61,9 @@ runs: [ {                 in run order (the order the runs started), one per tab
                          skipped: [indices], dtype: "i16" | "f32" (if not int8)}
    notes                [text] what was left out and why (no grain-coordinates.txt, unreadable grain.txt)
    hamr (hamr runs)         head model parameters (see docs/how-it-works.md), including Hpeak, field_uz, rise, fall
-   Tc, Tc_source, freeze_lag_nm, analysis {grains: [...], thresholds} (hamr runs); Tc is the freezing temperature
+   Tc, Tc_source, freeze_lag_nm, analysis {grains: [...], thresholds} (hamr runs); thresholds: {decision, heated,
+                        settled, full_field, hot, auto: {floor, cold, n} when decision and heated were set from
+                        the write (hot and auto after 1.2.0)}; Tc is the freezing temperature
                         T_f (median decision temperature of the heated, settled on-track grains; the key keeps its old name)
    jitter               written by hamrvis reduce or hamrvis jitter (hamr runs): {hamrvis_version, computed_by,
                         date (hamrvis jitter only: a reduce stays reproducible), T_f, lag_nm, lag_source,
@@ -77,7 +79,13 @@ runs: [ {                 in run order (the order the runs started), one per tab
                         thermal_model {sigma_T_K, n, at_lag_nm, at_K, gradient_K_per_nm, predicted_nm,
                         difference_pct}, erasure {bin_nm, profile (|dy| bins) and profile_signed (dy bins): [{lo_nm, hi_nm, grains,
                         n_erased, erased, n_written, written}], not_passed, erase_half_width_nm, written_half_width_nm, erased_beyond_edge_nm, on_track,
-                        adjacent_track, far, ordered_before, not_ordered_before, settled, pre_rise, n_tracks}}
+                        adjacent_track, far, ordered_before, not_ordered_before, settled, pre_rise, n_tracks},
+                        field_follow {n, n_grains, n_reversals, n_followed, n_disordered, bin_K, bins: [{lo_K, n,
+                        followed, disordered}], level, t_fw_K, sigma_K, t10_K, t90_K, tail {sigmas, below_K, n,
+                        followed}, coldest_followed_K, events {grain, before, start, end, T, followed (1 followed,
+                        0 did not, -1 still disordered)}: every test as columns, the frames of its reversal (last
+                        of the old field, first and last of the new)}
+                        (when a field reversal tested a cooling grain; after 1.2.0)}
    dipole               {nx, ny, nz, cell_nm, cell_nm_xyz [x, y, z] (if the cells are not cubes)}
                         (runs that wrote dipole-field.txt)
 } ]

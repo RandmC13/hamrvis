@@ -38,7 +38,7 @@ VAMPIRE run folders            hamrvis reduce (Python)                bundle    
 input, *.mat, log         ->   runs.find: kinds, order, joined jobs   manifest.json     head model (Model),
 output, grain.txt              Input: keys and units as VAMPIRE       output.f64        scores at the lag in use,
 grain-coordinates.txt          reduce_tables: output, grain.txt       grains.i16        bit cells and polarity,
-atoms-coords.meta/.data        GrainAccumulator (one pass)            grain_map.i16     images, read-back waveform
+atoms-coords.meta/.data        write_analysis (stored series)         grain_map.i16     images, read-back waveform
 spins-NNNNNNNN.meta/.data      coordinate pass: grid, grain map,      top/*.i8.gz
 dipole-field.txt                 centres, per-atom bin indices        vol/*.i8.gz
                                snapshot workers: column and layer     top_count, vol_count,
@@ -447,9 +447,10 @@ against `Hamr`, in node), and the viewer readout tests (clock against the indepe
 ## 7. Write analysis (interpreted)
 
 The reducer turns each grain's m_z = m_z·|m| trace into an outcome (`reduce.write_analysis`; thresholds
-`THRESHOLDS`, changed with `--decision`, `--heated`, `--settled`, `--full-field`). It is computed in one pass over the
-frames (`GrainAccumulator`): a grain's decision depends on the sign of its final m_z, unknown until the last frame, so
-both signs are followed. `Scale.test_accumulator_matches_the_whole_series` checks it against whole-array formulas.
+`THRESHOLDS`, changed with `--decision`, `--heated`, `--settled`, `--full-field`). It reads the stored grain series
+(`grains.i16` / `grains.f32`) after it is written, a block of frames at a time, in two passes per write window: the
+hot windows, the final direction and the lowest |m|, then (once the levels are known) the last frame not yet
+decided. `Scale.test_window_statistics_match_the_whole_series` checks the passes against whole-array formulas.
 
 ### Write windows: one analysis per track, per window
 
@@ -487,9 +488,30 @@ scenario).
 |---|---|---|
 | no magnetic atoms | a grain with 0 magnetic atoms (from the coordinates; without them, \|m\| = 0 in every frame), such as a non-magnetic layer VAMPIRE gives a grain ID, for which `grain.txt` holds 0. Category `empty`, left out of everything below | |
 | final direction | sign of m_z at the last frame | |
-| melted | \|m\| dropped below *heated* at some frame **and** m_z was below *decision* in its final direction at some frame (it lost its direction). Grains at the edge of the hot band can dip in \|m\| without losing their direction | 0.1, 0.05 |
-| decision moment | the frame after the last frame with (final sign) · m_z < *decision*: after it the grain never comes back | 0.05 |
+| hot window | the frames in which the laser temperature at the grain centre is at least T_min + *hot* · (its peak − T_min), the peak taken over the window's frames. Everything before it is ignored: a run that starts from an unequilibrated, nearly disordered state no longer reads as melted and decided at the ambient temperature | *hot* 0.8 |
+| melted | the lowest \|m\| in the hot window is below *heated*, and the peak is above T_min + 5 % of the laser's rise | auto |
+| decision moment | the frame after the last frame, from the start of the hot window on, with (final sign) · m_z < *decision*: after it the grain never comes back. A melted grain whose m_z never falls below *decision* there (it kept its direction) decides at its lowest \|m\| in the hot window | auto |
 | undecided | melted, and \|final m_z\| < *settled*: still disordered at the end | 0.3 |
+
+**The |m| levels *heated* and *decision* are set from the write itself** (`reduce.auto_thresholds`), unless
+`--heated` / `--decision` give them. A grain that melts through has |m| near 0 at its peak, but a film with a high-T_c
+layer (a cap that stays ordered while the recording layer melts) keeps the grain's |m| well above it (0.15 to 0.2 in
+the CGC writes), so the fixed 0.1 / 0.05 would leave every grain "not melted", and a grain that only warmed to 320 K
+was hard to tell from one that melted. Per write window: the *floor* is the 25th percentile of the lowest hot-window
+|m| of the hottest grains (on the window's track, peak rise ≥ 90 % of the highest there) and *cold* the median of the
+grains' highest |m|; *heated* = floor + 0.1 (cold − floor), *decision* = floor + 0.05 (cold − floor), which for a
+film that melts through (floor ≈ 0, cold ≈ 0.8) is about the old fixed 0.1 and 0.05. When cold − floor < 25 % of
+cold (nothing melted far enough to scale from) the fixed 0.1 and 0.05 are used. The manifest's `thresholds` hold the
+levels used, `hot`, and `auto: {floor, cold, n}` when they were set this way. *peakT* and *minM* in the per-grain
+results are the window's peak temperature and the lowest |m| in the hot window.
+
+Measured (1.2.0 bundles analysed again): the CGC write (NoMushroom `write-window-CGC`) had 586 of 2126 decided grains
+at T_dec < 320 K, from the unequilibrated first frames; now none (T_dec 488 to 620 K, 1st to 95th percentile; floor
+0.15, cold 0.80; T_f 590.7 → 597 K). The plain write (`write-window`) had 322 below 320 K, now none, and 193 grains
+peaking at only 450 to 500 K whose lowest hot-window |m| is 0.39 to 0.51 are no longer counted as melted. A MARS/LLB
+write melts through (floor 0.004): T_f 516.5 → 519.2 K, categories almost unchanged. Checked by `HotWindow.*` (a
+disordered first frame changes nothing; a 0.2 |m| floor moves the levels and the same grains melt) and
+`Scale.test_auto_levels_follow_the_floor`.
 
 *Large run, grain 0*: it stays disordered while the laser passes, and its m_z last sits below 0.05 at 2.871 ns. The
 decision moment is the next frame, 2.872 ns (frame 2871, step 2,872,000), when the laser centre was 9.397 nm ahead
@@ -784,6 +806,50 @@ grain size / √12 per grain row); the measured jitter is the test of the model.
 switching curve P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw): σ_sw says how sharply a grain's outcome depends on when it
 decides, not how far apart grains freeze. Checked by `test_jitter.Bundles.test_thermal_model` (the gradient against a finite
 difference of the profile).
+
+**Field following (`field_follow`).** Down to what temperature does a cooling grain still follow the head field? A
+grain that still follows a reversal after it has ordered is written late, by the next bit's field, and roughens the
+transition; good media stop following at a high temperature, sharply. Every reversal of the head field in the write
+window (`field_runs`: opposite field signs either side of a gap of zeros shorter than both, a ramp through zero) is
+a test of the grains it finds:
+
+```
+tested     melted in this write (not unheated or empty), on the window's track (|dy| <= TW/2), inside the field box
+           at the reversal, past its own peak laser temperature (cooling), and with a direction against the new field
+           on the frame before the reversal: m_z|m| against it by the level or more. The level is the write
+           analysis's decision level (the window's thresholds.decision, set from the write: 0.04 for the FePt film,
+           0.18 with the CGC layer's floor), never below 0.02 (FOLLOW_MIN_MZ)
+followed   on the last frame before the field next changes sign or turns off: m_z|m| along the new field by the
+           level or more. did not follow: still against it by the level or more. still disordered: in between (a
+           grain near its Curie temperature has no direction and its sign is noise), left out of the share and the
+           fit and counted apart (n_disordered, per bin disordered). Only that frame counts: a grain that flips to
+           the new field and back against it while the field is unchanged did not follow, one that flips just before
+           that frame did. A flip back when the field reverses again is the next reversal's test: a grain is tested
+           at every reversal it meets while cooling. The field keeps its sign over the whole run of same-polarity
+           bits after the reversal, so the time to respond is 1 to several bit periods (one bit is BL / v, 0.49 ns in
+           the NoMushroom writes)
+T          the laser temperature at the grain centre on the first frame of the new field (head model, as T_dec);
+           the grain cools on while it responds, so one that follows late in a long run switched below this T
+fit        P(followed | T) = Φ((T − T_fw)/σ) (reduce._fit_switch): T_fw, the field-freezing temperature, where half
+           the cooling grains still follow the field; σ how sharply they stop; 10 % and 90 % points T_fw ∓ 1.28σ
+tail       the share still following at T <= T_fw − 3σ: late writes beyond the Gaussian
+```
+
+Stored per window as `field_follow` {n, n_grains, n_reversals, n_followed, n_disordered, bin_K, bins [{lo_K, n,
+followed, disordered}], level, t_fw_K, sigma_K, t10_K, t90_K, tail {sigmas, below_K, n, followed},
+coldest_followed_K, events {grain, before, start, end, T, followed: 1 / 0 / -1 still disordered}}. Why a direction
+level: with the first rule (|m_z|m|| >= 0.02 before, the sign alone at the end) the FePt write's 690 to 700 K bin held
+10 tests of which 6 were grains still disordered (|m| 0.03 to 0.07), their sign noise, so the hot end read as grains
+not following; with the level, every bin from 650 K up follows 100 % in all three writes, and T_fw, sigma and the tail
+are unchanged. T_fw is where grains
+stop following the field, so it should sit near T_write, where the transitions lie: in the NoMushroom writes they
+agree to within 1 K (FePt T_fw 535 K, σ 13 K, T_write 536 K; FePt + CGC 540 K, 14 K, 541 K; FePt + CGC0 + CGC 522 K,
+21 K, 523 K). The CGC0 stack's lower and wider freezing, and a tail of 1 % of grains still following below 458 K
+(coldest at 420 K, against 510 K and 503 K for the other two), go with its larger jitter (1.34 nm against 1.01 and
+1.03 nm over the transitions all three wrote). Unlike T_f, it does not depend on the decision level: it reads the
+grain's sign only. Checked by `test_jitter.Bundles.test_field_follow_counts_every_reversal` (a plain recount, grain by
+grain), `test_field_follow_finds_a_known_freezing_temperature` (a synthetic film freezing at N(550 K, 10 K): the fit
+recovers it) and `test_field_runs`.
 
 **Side-track erasure.** Data in the neighbouring tracks is lost wherever a grain's sign after the write no longer
 follows its sign before the laser came: whether it was randomised or overwritten with the bits of the track being

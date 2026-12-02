@@ -77,11 +77,13 @@ def main():
     r.add_argument("--pixel", type=float, metavar="NM",
                    help="pixel-mesh pitch (nm) a granular (MARS/LLB) run is read on: its per-window analysis and "
                         "its re-analyses (default 0.5; ignored for VAMPIRE runs)")
-    for k, what in (("decision", "m_z|m| below this in the final direction = not yet decided"),
-                    ("heated", "|m| below this at some point = the grain was melted"),
+    auto = "default: set from the write itself, between the |m| floor its hottest grains reach and the cold |m|"
+    for k, what in (("decision", "m_z|m| below this in the final direction, from the grain's hot window on = not yet decided"),
+                    ("heated", "lowest |m| in the grain's hot window below this = the grain was melted"),
                     ("settled", "|final m_z|m|| below this = still disordered at the end"),
                     ("full_field", "|B| / peak field at the decision above this = full field, below = reversal")):
-        r.add_argument(f"--{k.replace('_', '-')}", type=float, help=f"write analysis: {what} (default {red.THRESHOLDS[k]})")
+        default = auto if red.THRESHOLDS[k] is None else f"default {red.THRESHOLDS[k]}"
+        r.add_argument(f"--{k.replace('_', '-')}", type=float, help=f"write analysis: {what} ({default})")
     c = sub.add_parser("verify", help="check a bundle against the raw run files it was made from (an independent reader) "
                                       "and store the result in the bundle, shown by the viewer")
     from .verify import check

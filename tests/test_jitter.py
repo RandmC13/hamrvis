@@ -262,6 +262,117 @@ class Bundles(unittest.TestCase):
         e1 = next(e for e in self.manifest("write-only")["runs"] if e.get("jitter") and not isinstance(e["jitter"], list))
         self.assertNotIn("reanalyses", e1["jitter"])
 
+    def test_field_follow_counts_every_reversal(self):
+        # the stored field following against a plain recount, grain by grain and reversal by reversal: a melted
+        # on-track grain in the field box, past its peak, against the new field by the decision level before it;
+        # followed (1) when along it by the level on the last frame of the new field, not (0) when still against it
+        # by the level, still disordered (-1, left out of the share) in between
+        n_checked = 0
+        for name in self.out:
+            for e in (e for e in self.manifest(name)["runs"] if e.get("jitter")):
+                model = J.head_for(self.out[name], e["id"], e)
+                series, scale, lead = J.grain_series(self.out[name], e["id"], e)
+                steps = np.rint(lead[:, 0] / model.dt).astype(np.int64)
+                red_windows = reduce.write_windows(model, steps)
+                blocks = e["analysis"] if isinstance(e["analysis"], list) else [dict(analysis=e["analysis"])]
+                for k, r in enumerate(self.jitters(e)):
+                    block = blocks[k]["analysis"]["grains"]
+                    level = max(J.FOLLOW_MIN_MZ, blocks[k]["analysis"]["thresholds"]["decision"])
+                    track, f0, f1 = (red_windows[k][0], red_windows[k][1], red_windows[k][2]) if isinstance(e["jitter"], list) \
+                        else (None, 0, len(steps) - 1)
+                    want = []
+                    sign = [int(np.sign(model.field(s) * model.field_uz)) for s in steps[f0:f1 + 1]]
+                    for before, start, end in J.field_runs(sign):
+                        before, start, end = before + f0, start + f0, end + f0
+                        new = sign[start - f0]
+                        for g, a in enumerate(block):
+                            x, y = e["grains"]["x"][g], e["grains"]["y"][g]
+                            centre = model.track_y(track if track is not None else int(model.track_of(y)))
+                            if a["category"] in ("unheated", "empty") or abs(y - centre) > model.TW / 2:
+                                continue
+                            T = [float(model.temperature(x, y, s)) for s in steps[f0:f1 + 1]]
+                            if not model.in_field_box(x, y, steps[start]) or start <= f0 + int(np.argmax(T)):
+                                continue
+                            m0 = float(series[before, g, 2]) * scale * float(series[before, g, 3]) * scale
+                            m1 = float(series[end, g, 2]) * scale * float(series[end, g, 3]) * scale
+                            if m0 * new <= -level:
+                                outcome = 1 if m1 * new >= level else 0 if m1 * new <= -level else -1
+                                want.append((T[start - f0], outcome))
+                    ff = r.get("field_follow")
+                    if not want:
+                        self.assertIsNone(ff)
+                        continue
+                    counted = [(t, o) for t, o in want if o >= 0]
+                    self.assertEqual(ff["level"], round(level, 4))
+                    self.assertEqual((ff["n"], ff["n_followed"], ff["n_disordered"]),
+                                     (len(counted), sum(o for _, o in counted), len(want) - len(counted)))
+                    self.assertEqual(sum(b["n"] for b in ff["bins"]), len(counted))
+                    self.assertEqual(sum(b["disordered"] for b in ff["bins"]), len(want) - len(counted))
+                    ev = ff["events"]                       # every test, for the viewer's per-bin view
+                    self.assertEqual(len(ev["grain"]), len(want))
+                    self.assertEqual(sorted(zip(ev["T"], ev["followed"])), sorted((round(t, 1), o) for t, o in want))
+                    for g, b0, s0, e0 in zip(ev["grain"], ev["before"], ev["start"], ev["end"]):
+                        self.assertTrue(f0 <= b0 < s0 <= e0 <= f1)
+                    for b in ff["bins"]:
+                        inside = [o for t, o in counted if b["lo_K"] <= t < b["lo_K"] + ff["bin_K"]]
+                        self.assertEqual(b["n"], len(inside))
+                        if inside:
+                            self.assertAlmostEqual(b["followed"], sum(inside) / len(inside), places=4)
+                        else:
+                            self.assertIsNone(b["followed"])
+                    again = J.field_follow(model, dict(e, analysis=blocks[k]["analysis"]), series, scale, lead,
+                                           (track, f0, f1) if track is not None else None)
+                    self.assertEqual(again, ff)
+                    n_checked += 1
+        self.assertGreater(n_checked, 0)
+
+    def test_field_runs(self):
+        # a reversal: opposite signs either side of a gap of zeros shorter than both runs (a ramp through zero); a
+        # longer gap is the field turned off
+        self.assertEqual(J.field_runs([1, 1, 1, -1, -1, -1]), [(2, 3, 5)])
+        self.assertEqual(J.field_runs([1, 1, 1, 0, -1, -1, 0, 1, 1]), [(2, 4, 5), (5, 7, 8)])
+        self.assertEqual(J.field_runs([1, 1, 0, 0, 0, -1, -1]), [])
+        self.assertEqual(J.field_runs([1, 1, 1, 1, -1]), [(3, 4, 4)])
+        self.assertEqual(J.field_runs([0, 0, 1, 1, 1, 1]), [])
+
+    def test_field_follow_finds_a_known_freezing_temperature(self):
+        # synthetic: a grain follows the field (instantly) while hotter than its own freezing temperature, drawn
+        # N(550 K, 10 K), and keeps its sign below it; so P(follows | T) = Phi((T - 550) / 10)
+        rng = np.random.default_rng(3)
+        n_grains, n_steps, period = 400, 700, 10
+
+        class Model:
+            dt, field_uz, TW, Tmin = 1.0, 1, 100.0, 300.0
+            track_y = staticmethod(lambda track: 0.0)
+
+            def field(self, steps):
+                return np.where((np.asarray(steps) // period) % 2 == 0, 1.0, -1.0)
+
+            def in_field_box(self, x, y, steps):
+                return np.ones(np.broadcast(np.asarray(x), np.asarray(steps)).shape, bool)
+
+            def temperature(self, x, y, steps):     # grain x peaks at step x
+                return self.Tmin + 400 * np.exp(-((np.asarray(steps, float) - np.asarray(x, float)) / 60) ** 2)
+        model = Model()
+        x = rng.uniform(80, 400, n_grains)
+        freeze = rng.normal(550, 10, n_grains)
+        steps = np.arange(n_steps)
+        T = model.temperature(x[None, :], 0, steps[:, None])
+        sign = np.zeros((n_steps, n_grains))
+        for s in steps:
+            follow = T[s] > freeze
+            sign[s] = np.where(follow, model.field(s), sign[s - 1] if s else model.field(s))
+        series = np.zeros((n_steps, n_grains, 4), np.float32)
+        series[:, :, 2], series[:, :, 3] = sign, 0.6
+        run = dict(grains=dict(x=x.tolist(), y=[0.0] * n_grains),
+                   analysis=dict(grains=[dict(category="full-field")] * n_grains))
+        ff = J.field_follow(model, run, series, 1.0, np.stack([steps * 1.0, steps * 0.0], 1), (0, 0, n_steps - 1))
+        self.assertGreater(ff["n"], 1000)
+        self.assertAlmostEqual(ff["t_fw_K"], 550, delta=3)
+        self.assertAlmostEqual(ff["sigma_K"], 10, delta=3)
+        self.assertLess(ff["tail"]["followed"], 0.01)
+        self.assertAlmostEqual(ff["t10_K"], ff["t_fw_K"] - 1.2816 * ff["sigma_K"], delta=0.2)   # from the unrounded fit
+
     def test_reduce_without_jitter_and_a_failing_one(self):
         out = os.path.join(self.tmp, "nojit")
         quiet(reduce.reduce, [os.path.join(SCEN, "write-only")], out, True, 1, None, 1, None, None, None,

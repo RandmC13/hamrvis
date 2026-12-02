@@ -140,8 +140,8 @@ All are optional; the defaults suit most runs.
 | `--no-jitter` | jitter computed | Skip the transition jitter, curvature and side-track erasure of HAMR writes (see [jitter](#jitter-transition-jitter-and-side-track-erasure)); `hamrvis jitter` can add them later |
 | `--jitter-lag measured\|tf\|NM` | `measured` | Freeze lag for those results: the isotherm the transitions lie on, the T_f lag, or a lag in nm |
 | `--pixel NM` | 0.5 | Pixel-mesh pitch (nm): the mesh a granular (MARS/LLB) run is read on — its per-write-window analysis and its re-reads of the earlier-written tracks; ignored for VAMPIRE runs |
-| `--decision X` | 0.05 | Write analysis: m_z/\|m\| below this in the final direction counts as not yet decided |
-| `--heated X` | 0.1 | \|m\| below this at some point means the grain was melted |
+| `--decision X` | from the write | Write analysis: m_z/\|m\| below this in the final direction, from the grain's hot window on, counts as not yet decided |
+| `--heated X` | from the write | Lowest \|m\| in the grain's hot window below this means the grain was melted. By default both are set between the \|m\| floor the hottest grains reach (above 0 with a high-T_c layer) and the cold \|m\| |
 | `--settled X` | 0.3 | \|final m_z/\|m\|\| below this means still disordered at the end (undecided) |
 | `--full-field X` | 0.4 | \|B\| / peak field at the decision above this is "full field", below it "field reversal" |
 | `-j`, `--workers N` | CPUs − 1, limited by memory | Parallel snapshot workers |
@@ -240,6 +240,15 @@ write in it. It reports:
   the centre (the bow) and the radius at the centre, against the T_f isotherm's.
 - **Thermal model**: σ_T / |dT/dx|, the spread σ_T of the grains' decision temperatures divided by the laser's
   along-track gradient at the freeze lag, and how far the measured jitter is from it (in %).
+- **Field following**: down to what temperature cooling grains still follow a reversal of the head field. At every
+  reversal, each melted on-track grain in the field box that is past its peak temperature and has a direction against
+  the new field (|m_z|m|| at least the write analysis's decision level) is a test; it follows if it has a direction
+  along the new field on the last frame before the field next reverses or turns off (that frame only: as long as the
+  run of same-polarity bits after the reversal), and a grain still disordered then is left out. P(follows | T) is
+  fitted with Φ((T − T_fw)/σ): T_fw, the field-freezing temperature (high is good), σ (small is good), the 10 % point,
+  the share still following below T_fw − 3σ (late writes), and the coldest grain that followed. T_fw should sit near
+  T_write. In the viewer, click a bar of *Field following while cooling* to see the tests behind it: each grain's
+  m_z|m| through its field period (signed so the new field is up) and a table of them; click one to select the grain.
 - **Side-track erasure**: for grains that were ordered before the laser came near them, the share whose sign was lost
   (erased = 1 − mean of sign before × sign after) in bins of distance from the track centre; the half-width where that
   falls through 0.5, how far it reaches past the track edge, and the erased share in the adjacent track's band

@@ -229,6 +229,11 @@ td.num { text-align: right; }
 .lagctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; font-size: 13px; }
 .lagctl input[type=number] { width: 6em; } .lagctl input[type=text] { width: 16em; }
 .lagctl .lagnow { color: var(--muted); }
+.axctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; font-size: 13px; }
+.axctl .axrow { display: inline-flex; align-items: center; gap: 4px; }
+.axctl input[type=number] { width: 4.4em; } .axctl input:disabled { opacity: .5; }
+.axctl .axauto { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; }
+.axctl button { font-size: 12px; }
 .how { margin: 18px 0 14px; font-size: 13px; color: var(--muted); max-width: 100ch; }
 details.how summary { cursor: pointer; color: var(--ink); font-weight: 600; }
 details.how ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; }
@@ -251,3 +256,7 @@ details.terms dd { margin: 0; color: var(--muted); text-align: left; line-height
 .params-long span:last-child { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .params span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
 .stats.compact { margin: 2px 0 8px; } .stats.compact .stat b { font-size: 20px; }
+#scatter circle.sel, #tdy circle.sel { stroke: var(--ink); stroke-width: 2.4; stroke-opacity: 1; }
+#jit-follow-detail .follow-head { display: flex; gap: 12px; align-items: baseline; margin: 10px 0 4px; }
+#jit-follow-detail .follow-head button { margin-left: auto; }
+#jit-follow-detail .follow-table tbody tr:hover { background: var(--lane); }
