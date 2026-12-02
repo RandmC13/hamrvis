@@ -1061,21 +1061,10 @@ def _reduce_run(run_dir, sd, rid, opts=None):
                           f"analysis is provisional while the run has not finished")
     e["notes"].extend(hamr_notes)
     if hamr is not None:
-        th = dict(_red.THRESHOLDS, **(opts.get("thresholds") or {}))
         head = llb_head.MarsHead(hamr, {c: np.asarray(trj[c], dtype=np.float64)
                                         for c in llb_head.MarsHead.COLUMNS})
-        # windows in the kept-frame steps, exactly as write_analysis recomputes them: the window index of every
-        # streamed frame is the same there
-        steps_kept = np.rint(lead[:, 0] / hamr["dt"]).astype(np.int64)
-        w_kept = np.full(len(keep), -1, np.int16)
-        for wi, (_, f0, f1, _, _) in enumerate(_red.write_windows(head, steps_kept)):
-            w_kept[f0:f1 + 1] = wi
-        n_windows = int(w_kept.max()) + 1 if np.any(w_kept >= 0) else 0
-        acc = _red.GrainAccumulator(N, th["decision"], n_windows)
-        for j, k in enumerate(keep):
-            acc.add(np.ascontiguousarray(M[k], dtype=np.float32), int(w_kept[j]))
-        _red.write_analysis(head, e, lead, dict(acc=acc, frames={}),
-                            opts.get("tc"), opts.get("thresholds"))
+        # the standard write analysis, over the grain series just stored (grains.i16 / .f32 in sd)
+        _red.write_analysis(head, e, lead, sd, opts.get("tc"), opts.get("thresholds"))
     _red.log(f"  {F} frames x {N} cells: {len(keep)} kept, {len(bits)} bits, {len(trj['time'])} trajectory rows")
     return e
 

@@ -26,6 +26,8 @@ The steps, in the order analyse() runs them:
     thermal model          sigma_T / |dT/dx|, the jitter the spread of T_dec predicts (thermal_model)
     side-track erasure     each grain's sign just before the laser came near against its sign at the end, in bins of
                            distance from the track centre (erasure)
+    field following        down to what temperature a cooling grain still follows a reversal of the head field:
+                           P(follows | T at the reversal) and its 50 % point T_fw (field_follow)
 
 Names used throughout: `model` is the head model (a vampire.Hamr built from the bundle's stored parameters), `run` is
 one run's manifest entry, `dy` is a distance from the track centre (y - track centre), and BL, TW are the bit length
@@ -59,6 +61,13 @@ DETECTORS = ("centroid", "erf")
 SHIFT_SEARCH_STEPS_PER_BIT = 8
 # the measured-lag search: the step of the trial lags (nm)
 MEASURED_LAG_STEP = 0.005
+# field following: a grain has a direction when |m_z |m|| is at least the write analysis's decision level (the window's
+# thresholds["decision"], auto from the write: about 0.04 for a film that melts through, more with a high-Tc layer),
+# never less than FOLLOW_MIN_MZ (a disordered grain's m_z fluctuates to about 0.03 - 0.05); the share is binned in
+# this many K; the tail is the share that still follows this many sigma below T_fw
+FOLLOW_MIN_MZ = 0.02
+FOLLOW_BIN_K = 10
+FOLLOW_TAIL_SIGMA = 3
 
 curved_lag = red.curved_lag   # freeze lag at a distance dy from the track centre (the bit cells curve like it)
 
@@ -71,6 +80,7 @@ curved_lag = red.curved_lag   # freeze lag at a distance dy from the track centr
 #   curvature              curvature
 #   measured lag           fit_measured_lag, write_temperature
 #   side-track erasure     laser_progress, clear_distance, before_frames, _half_width, erasure
+#   field following        field_runs, field_follow
 #   granular (MARS/LLB)    pixel_profile, transition_lag, llb_reanalyses: the pixel mesh and the re-reads
 #                          (reanalyses) of the write's tracks after the later adjacent-track writes
 #   one run                analyse: all of the above, written into the run's manifest entry
@@ -754,6 +764,133 @@ def erasure(model, run, series, scale, lead_columns, lag, settled, bin_nm=None, 
                 far=region(abs_dy > 1.5 * model.TW), n_tracks=model.n_tracks)
 
 
+# ------------------------------------------------------------------------------------------------ field following
+def field_runs(signs):
+    """The field's reversals in a sequence of field signs (+1, -1, 0 = off), one per frame: [(last frame of the old
+    sign, first frame of the new sign, last frame of the new sign)]. The field ramps through zero between bits (a
+    recorded MARS trajectory has rows at 0 there), so a gap of zeros between opposite signs is a reversal when it is
+    shorter than either run of field beside it; a longer gap is the field turned off, not reversed."""
+    signs = np.asarray(signs, int)
+    on = np.nonzero(signs)[0]
+    if len(on) < 2:
+        return []
+    cut = np.nonzero((np.diff(on) > 1) | (np.diff(signs[on]) != 0))[0]
+    starts, ends = np.concatenate(([on[0]], on[cut + 1])), np.concatenate((on[cut], [on[-1]]))
+    out = []
+    for k in range(len(starts) - 1):
+        gap = starts[k + 1] - ends[k] - 1
+        if signs[starts[k + 1]] == -signs[ends[k]] and gap < min(ends[k] - starts[k] + 1, ends[k + 1] - starts[k + 1] + 1):
+            out.append((int(ends[k]), int(starts[k + 1]), int(ends[k + 1])))
+    return out
+
+
+def field_follow(model, run, series, scale, lead_columns, window=None):
+    """Down to what temperature does a cooling grain still follow the head field?
+
+    Every reversal of the head field is a test of the grains it finds cooling: on the track, melted in this write
+    (category not unheated or empty), inside the field box at the reversal, past their own peak temperature, and with
+    a direction against the new field on the frame before it: m_z |m| against it by the level or more. The level is
+    the write analysis's decision level (the window's thresholds["decision"], so a high-Tc layer's floor is allowed
+    for, as in the decision), at least FOLLOW_MIN_MZ. The outcome is read on the last frame before the field next
+    changes sign or turns off: followed when m_z |m| is along the new field by the level or more, did not follow
+    when it is still against it by the level or more, and still disordered in between (left out of the share and
+    the fit, counted apart: a grain near its Curie temperature has no direction, and its sign is noise). Only that
+    frame counts (one that flips to the new field and back against it while the field is unchanged did not
+    follow; a flip back at the next reversal is that reversal's own test). The field keeps its sign over the run of
+    same-polarity bits after the reversal, so a grain has 1 to several bit periods to respond, as in a write. Its
+    temperature is the laser temperature at its centre on the first frame of the new field (the head model, as
+    T_dec); it cools on while it responds.
+
+    The share that follows, in FOLLOW_BIN_K bins of that temperature, is fitted with P(follows | T) =
+    Phi((T - T_fw) / sigma) (reduce._fit_switch, as the switching curve): T_fw is the field-freezing temperature,
+    where half the grains still follow the field, sigma how sharply they stop. Good media keep T_fw high and sigma
+    small: grains that still follow the field far below T_fw are written late, by the next bit's field, and roughen
+    the transitions. tail: the share still following FOLLOW_TAIL_SIGMA sigma or more below T_fw.
+
+    window = (track, f0, f1): the reversals of one write window, the grains of its track. None without a reversal
+    that tested a grain. events: every test, as columns (grain index, the frames before / start / end of its
+    reversal - the last frame of the old field, the first and the last of the new - its T and its outcome: 1
+    followed, 0 did not, -1 still disordered), so the viewer can show the grains behind any bin."""
+    grain_x, grain_y = np.asarray(run["grains"]["x"], float), np.asarray(run["grains"]["y"], float)
+    steps = np.rint(lead_columns[:, 0] / model.dt).astype(np.int64)
+    if window:
+        t_w, f0, f1 = window
+        on_track = np.abs(grain_y - model.track_y(t_w)) <= model.TW / 2
+    else:
+        f0, f1 = 0, len(steps) - 1
+        on_track = red.on_track_mask(model, grain_y)
+    melted = np.array([g["category"] not in ("unheated", "empty") for g in run["analysis"]["grains"]])
+    decision = (run["analysis"].get("thresholds") or {}).get("decision")
+    level = max(FOLLOW_MIN_MZ, decision if decision is not None else red.DECISION)
+    candidates = melted & on_track
+    reversals = field_runs(np.sign(np.asarray(model.field(steps[f0:f1 + 1]), float) * model.field_uz))
+    if not reversals or not candidates.any():
+        return None
+    # each grain's hottest frame in the window: it is cooling after it
+    n_grains = len(grain_x)
+    peak_frame, peak = np.zeros(n_grains, np.int64), np.full(n_grains, -np.inf)
+    for a, b in red._frame_blocks(f0, f1, n_grains):
+        T = model.temperature(grain_x[None, :], grain_y[None, :], steps[a:b, None])
+        k = T.argmax(0)
+        hottest = T[k, np.arange(n_grains)]
+        hotter = hottest > peak
+        peak = np.where(hotter, hottest, peak)
+        peak_frame = np.where(hotter, a + k, peak_frame)
+
+    def mz(frame):
+        v = np.asarray(series[frame], np.float64) * scale
+        return v[:, 2] * v[:, 3]
+    temperatures, outcomes, grains = [], [], set()
+    events = dict(grain=[], before=[], start=[], end=[], T=[], followed=[])
+    for before, start, end in reversals:
+        before, start, end = before + f0, start + f0, end + f0
+        new = np.sign(model.field(steps[start]) * model.field_uz)
+        m_before, m_after = mz(before), mz(end)
+        tested = (candidates & model.in_field_box(grain_x, grain_y, steps[start]) & (start > peak_frame)
+                  & (m_before * new <= -level) & np.isfinite(m_after))
+        here = np.atleast_1d(model.temperature(grain_x[tested], grain_y[tested], steps[start])).tolist()
+        along = m_after[tested] * new
+        did = np.where(along >= level, 1, np.where(along <= -level, 0, -1)).tolist()
+        temperatures.extend(here)
+        outcomes.extend(did)
+        index = np.nonzero(tested)[0].tolist()
+        grains.update(index)
+        events["grain"].extend(index)
+        for key, frame in (("before", before), ("start", start), ("end", end)):
+            events[key].extend([int(frame)] * len(index))
+        events["T"].extend(round(float(v), 1) for v in here)
+        events["followed"].extend(int(v) for v in did)
+    if not temperatures:
+        return None
+    t_all, outcome = np.array(temperatures), np.array(outcomes)
+    decided = outcome >= 0                                     # followed or not; the still disordered apart
+    t, y = t_all[decided], outcome[decided].astype(float)
+    lo = math.floor(t_all.min() / FOLLOW_BIN_K) * FOLLOW_BIN_K
+    bins = []
+    for k in range(int((t_all.max() - lo) // FOLLOW_BIN_K) + 1):
+        inside = (t_all >= lo + k * FOLLOW_BIN_K) & (t_all < lo + (k + 1) * FOLLOW_BIN_K)
+        if inside.any():
+            counted = inside & decided
+            bins.append(dict(lo_K=lo + k * FOLLOW_BIN_K, n=int(counted.sum()),
+                             followed=round(float((outcome[counted] == 1).mean()), 4) if counted.any() else None,
+                             disordered=int((inside & ~decided).sum())))
+    result = dict(n=len(t), n_grains=len(grains), n_reversals=len(reversals), n_followed=int(y.sum()),
+                  n_disordered=int((~decided).sum()), bin_K=FOLLOW_BIN_K, bins=bins, level=round(float(level), 4),
+                  t_fw_K=None, sigma_K=None, t10_K=None, t90_K=None, tail=None,
+                  coldest_followed_K=round(float(t[y == 1].min()), 1) if y.any() else None, events=events)
+    if len(t) >= 30 and 0 < y.sum() < len(t):
+        fit = red._fit_switch(t, y, float(t.min()) - 20, float(t.max()) + 20)
+        if fit:
+            t_fw, sigma = fit
+            below = t <= t_fw - FOLLOW_TAIL_SIGMA * sigma
+            result.update(t_fw_K=round(t_fw, 1), sigma_K=round(sigma, 1), t10_K=round(t_fw - 1.2816 * sigma, 1),
+                          t90_K=round(t_fw + 1.2816 * sigma, 1),
+                          tail=dict(sigmas=FOLLOW_TAIL_SIGMA, below_K=round(t_fw - FOLLOW_TAIL_SIGMA * sigma, 1),
+                                    n=int(below.sum()),
+                                    followed=round(float(y[below].mean()), 4) if below.any() else None))
+    return result
+
+
 # ------------------------------------------------------------------------------------------------ one run
 def analyse(bundle_dir, run_id, run, lag=None, skip_first=0, bin_nm=None, detector="centroid", slices=6):
     """The whole analysis of one HAMR run. Returns (result, T_f change): the result to store under the run's "jitter"
@@ -925,6 +1062,9 @@ def _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns,
     result["thermal_model"] = thermal_model(model, run, lag, result["summary"].get("jitter_nm"))
     result["erasure"] = erasure(model, run, series, scale, lead_columns, lag, run["analysis"]["thresholds"]["settled"],
                                 bin_nm, window=(t_w, f0, f1) if window else None)
+    follow = field_follow(model, run, series, scale, lead_columns, window=(t_w, f0, f1) if window else None)
+    if follow:
+        result["field_follow"] = follow
     if window and windows:
         # the window's track written earlier: its profile after each later adjacent-track write (a re-read this
         # window makes of it, film grain-map runs; the granular ones come from llb_reanalyses)
@@ -1172,6 +1312,23 @@ def _print_erasure(run, result):
         print("    (several tracks: grains off one track lie on the next, so erasure here mixes in rewriting)")
 
 
+def _print_follow(result):
+    """Field following: down to what temperature the cooling grains still follow a reversal of the head field."""
+    ff = result.get("field_follow")
+    if not ff:
+        return
+    print(f"  field following: {ff['n']} tests ({ff['n_grains']} cooling on-track grains, {ff['n_reversals']} field "
+          f"reversals, |m_z|m|| level {ff['level']}), {ff['n_followed']} followed the new field; "
+          f"{ff['n_disordered']} more were still disordered at the end of the field period (left out)")
+    if ff["t_fw_K"] is not None:
+        tail = ff["tail"]
+        share = None if tail["followed"] is None else 100 * tail["followed"]
+        print(f"    P(follows | T) = Phi((T - T_fw {ff['t_fw_K']:.0f} K)/sigma {ff['sigma_K']:.0f} K): 90 % follow at "
+              f"{ff['t90_K']:.0f} K, 10 % at {ff['t10_K']:.0f} K; below {tail['below_K']:.0f} K (T_fw - "
+              f"{tail['sigmas']} sigma) {_f(share, 1, ' %')} still follow (n {tail['n']}); coldest that followed "
+              f"{_f(ff['coldest_followed_K'], 0, ' K')}")
+
+
 def _print_reanalyses(result):
     """The re-analyses: this track re-read after each later adjacent-track write (its profile then; profile only)."""
     for ra in result.get("reanalyses") or []:
@@ -1189,6 +1346,7 @@ def _print_rest(run, result):
         _print_curvature(summary)
         _print_thermal(result)
         _print_run_lengths(summary)
+    _print_follow(result)
     _print_erasure(run, result)
     _print_reanalyses(result)
 

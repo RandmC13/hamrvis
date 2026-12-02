@@ -689,8 +689,18 @@ class Parsing(unittest.TestCase):
 class EmptyGrains(unittest.TestCase):
     """A grain with no magnetic atoms: VAMPIRE writes 0 for it in grain.txt, which must not read as a melted grain."""
 
-    def reduce_with_empty_grain(self, tmp, g, keep_coordinates):
+    def reduce_with_empty_grain(self, tmp, g, keep_coordinates, blank=True):
+        """blank=False: the reference, the same run (coordinate files kept or removed alike) with grain g left as it
+        is. Without coordinate files the grain centres come from grain-coordinates.txt, and the analysis's hot
+        windows depend on them, so each case has its own reference."""
         d = copy_run(os.path.join(SCEN, "write-only", "write"), os.path.join(tmp, "write"))
+        if not blank:
+            if not keep_coordinates:
+                for f in os.listdir(d):
+                    if f.startswith(("atoms-coords", "spins-")):
+                        os.remove(os.path.join(d, f))
+            reduce.reduce([d], os.path.join(tmp, "b"), workers=1)
+            return json.load(open(os.path.join(tmp, "b", "manifest.json")))["runs"][0]
         lines = open(os.path.join(d, "grain.txt")).read().splitlines()
         rows = [l.split() if l.strip() and not l.startswith("#") else None for l in lines]
         for r in rows:
@@ -711,14 +721,11 @@ class EmptyGrains(unittest.TestCase):
         return json.load(open(os.path.join(tmp, "b", "manifest.json")))["runs"][0]
 
     def test_empty_grain_is_left_out(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            reduce.reduce([os.path.join(SCEN, "write-only")], os.path.join(tmp, "ref"), workers=1)
-            ref = json.load(open(os.path.join(tmp, "ref", "manifest.json")))["runs"][0]
-        a = ref["analysis"]["grains"]
         g = 1
-        self.assertEqual((a[g]["category"], a[g]["correct"]), ("full-field", True))   # melted and scored before
         for keep in (True, False):
             with self.subTest(coordinates=keep), tempfile.TemporaryDirectory() as tmp:
+                a = self.reduce_with_empty_grain(os.path.join(tmp, "ref"), g, keep, blank=False)["analysis"]["grains"]
+                self.assertEqual((a[g]["category"], a[g]["correct"]), ("full-field", True))   # melted and scored before
                 e = self.reduce_with_empty_grain(tmp, g, keep)
                 if keep:
                     self.assertEqual(e["grains"]["magnetic_atoms"][g], 0)
@@ -729,6 +736,67 @@ class EmptyGrains(unittest.TestCase):
                 self.assertEqual([r["correct"] for k, r in enumerate(b) if k != g], [r["correct"] for k, r in enumerate(a) if k != g])
                 if shutil.which("node"):                    # the viewer's scoring agrees
                     self.assertEqual(viewer_scores(e, e["freeze_lag_nm"]), [[r["bit"], r["intended"], r["correct"]] for r in b])
+
+
+class HotWindow(unittest.TestCase):
+    """Each grain is judged over its hot window (laser temperature >= Tmin + HOT x (its peak - Tmin)) on |m| levels
+    taken from the run itself: a film that starts disordered, or whose high-Tc layer never lets |m| fall near 0, is
+    read as it should be. The write-only scenario's stored series, edited, analysed again from the bundle."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.out = os.path.join(cls.tmp, "b")
+        reduce.reduce([os.path.join(SCEN, "write-only")], cls.out, workers=1, opts=dict(snapshots=False, jitter=False))
+        cls.e = json.load(open(os.path.join(cls.out, "manifest.json")))["runs"][0]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def reanalyse(self, edit, thresholds=None):
+        from hamrvis import jitter
+        e = json.loads(json.dumps(self.e))
+        src, d = os.path.join(self.out, e["id"]), tempfile.mkdtemp(dir=self.tmp)
+        series, scale = reduce.open_grain_series(src, e)
+        m = np.asarray(series, np.float64) * scale
+        del series
+        edit(m)
+        np.rint(np.clip(m, -1, 1) * 32767).astype(np.int16).tofile(os.path.join(d, "grains.i16"))
+        lead = np.fromfile(os.path.join(src, "grain_lead.f64")).reshape(e["grain_series"]["frames"], -1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            reduce.write_analysis(jitter.head_model(e["hamr"]), e, lead, d, None, thresholds)
+        return e
+
+    def test_unchanged_series_gives_the_bundle(self):
+        self.assertEqual(self.reanalyse(lambda m: None)["analysis"], self.e["analysis"])
+
+    def test_a_disordered_start_is_not_a_melt(self):
+        # frame 0 replaced by an unequilibrated, nearly disordered state (|m| 0.02, m_z ~ 0): before every grain's
+        # hot window, so nothing changes (it used to read as melted and decided at the ambient temperature)
+        def disorder(m):
+            m[0, :, 2], m[0, :, 3] = 0.001, 0.02
+        e = self.reanalyse(disorder)
+        self.assertEqual([g["category"] for g in e["analysis"]["grains"]], [g["category"] for g in self.e["analysis"]["grains"]])
+        self.assertEqual([g.get("decision_frame") for g in e["analysis"]["grains"]],
+                         [g.get("decision_frame") for g in self.e["analysis"]["grains"]])
+
+    def test_a_high_tc_floor_moves_the_levels(self):
+        # |m| -> 0.2 + 0.8 |m|: a layer that stays ordered at 0.2 through the write. The levels follow the floor
+        # and the same grains melt; the fixed levels (0.1, 0.05) would see no grain melt at all. (Whether a melted
+        # grain counts as settled - final m_z|m| against the fixed settled level - may change with the offset.)
+        def floor(m):
+            m[:, :, 3] = 0.2 + 0.8 * m[:, :, 3]
+        e = self.reanalyse(floor)
+        th, th0 = e["analysis"]["thresholds"], self.e["analysis"]["thresholds"]
+        self.assertAlmostEqual(th["auto"]["floor"], 0.2 + 0.8 * th0["auto"]["floor"], delta=1e-3)
+        self.assertGreater(th["heated"], 0.2)
+        melted = lambda x: [g["category"] not in ("unheated", "empty") for g in x["analysis"]["grains"]]
+        self.assertEqual(melted(e), melted(self.e))
+        self.assertTrue(any(melted(e)))
+        fixed = self.reanalyse(floor, dict(heated=reduce.HEATED, decision=reduce.DECISION))
+        self.assertEqual({g["category"] for g in fixed["analysis"]["grains"]}, {"unheated"})
+        self.assertNotIn("auto", fixed["analysis"]["thresholds"])
 
 
 class ReduceOptions(unittest.TestCase):
@@ -1011,28 +1079,61 @@ class Scale(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(out, "run", "grains.f32")))
         self.assertFalse(os.path.exists(os.path.join(out, reduce.WORK)))
 
-    def test_accumulator_matches_the_whole_series(self):
+    def test_window_statistics_match_the_whole_series(self):
+        # the block-wise passes of write_analysis (hot_windows, grain_window_stats, last_uncommitted) against the
+        # formulas on the whole array, over a window f0..f1 of a series longer than one block
         rng = np.random.default_rng(7)
-        m = rng.uniform(-1, 1, (200, 40, 4)).astype(np.float32)
+        F, G, f0, f1 = 700, 40, 50, 640
+        m = rng.uniform(-1, 1, (F, G, 4)).astype(np.float32)
         m[:, :, 3] = np.abs(m[:, :, 3])
-        m[-1, 3, 2] = 0                                   # final m_z exactly 0
-        m[150:, 5, 2] = np.sign(m[150, 5, 2]) or 1        # settled long before the end
-        m[:, 6, 2], m[:, 6, 3] = 1, .9                    # never below the threshold
-        acc = reduce.GrainAccumulator(40, reduce.DECISION)
-        for f in m:
-            acc.add(f)
-        final, minM, anyb, dec, m_dec = acc.outcome()
-        # the formulas on the whole array
-        mz = m[:, :, 2] * m[:, :, 3]
-        want_final = mz[-1]
-        below = mz * np.sign(want_final) < reduce.DECISION
-        want_dec = np.minimum(np.where(below.any(0), len(m) - np.argmax(below[::-1], axis=0), 0), len(m) - 1)
-        np.testing.assert_array_equal(final, want_final)
-        np.testing.assert_array_equal(minM, m[:, :, 3].min(0))
-        np.testing.assert_array_equal(anyb, below.any(0))
-        np.testing.assert_array_equal(dec, want_dec)
-        got = below.any(0)
-        np.testing.assert_array_equal(m_dec[got], m[want_dec, np.arange(40), 3][got])
+        m[f1, 3, 2] = 0                                   # final m_z exactly 0
+        m[400:, 5, 2] = np.sign(m[400, 5, 2]) or 1        # settled long before the end
+        m[:, 6, 2], m[:, 6, 3] = 1, .9                    # never below the level
+
+        class Head:                                       # a laser crossing the grains (x = grain index) in time
+            Tmin = 300.0
+
+            def temperature(self, x, y, steps):
+                return self.Tmin + 400 * np.exp(-((np.asarray(steps) / 10 - x) / 3.0) ** 2)
+        h, gx, gy, steps = Head(), np.arange(G, dtype=float), np.zeros(G), np.arange(F) * 7
+        old = reduce._frame_blocks
+        reduce._frame_blocks = lambda a, b, n: ((k, min(k + 37, b + 1)) for k in range(a, b + 1, 37))
+        try:
+            peak, first, last = reduce.hot_windows(h, gx, gy, steps, f0, f1)
+            final, high, low, low_frame = reduce.grain_window_stats(m, 1.0, f0, f1, first, last)
+            dec = reduce.last_uncommitted(m, 1.0, f0, f1, first, final, 0.05)
+        finally:
+            reduce._frame_blocks = old
+        T = h.temperature(gx[None, :], gy[None, :], steps[f0:f1 + 1, None])
+        hot = T >= h.Tmin + reduce.HOT * (T.max(0) - h.Tmin)
+        rows = np.arange(f0, f1 + 1)[:, None]
+        np.testing.assert_array_equal(peak, T.max(0))
+        np.testing.assert_array_equal(first, np.where(hot, rows, F).min(0))
+        np.testing.assert_array_equal(last, np.where(hot, rows, -1).max(0))
+        mz, ml = m[f0:f1 + 1, :, 2] * m[f0:f1 + 1, :, 3], m[f0:f1 + 1, :, 3]
+        np.testing.assert_array_equal(final, mz[-1])
+        np.testing.assert_array_equal(high, ml.max(0))
+        inside = np.where(hot, ml, np.inf)
+        np.testing.assert_array_equal(low, inside.min(0))
+        np.testing.assert_array_equal(low_frame, f0 + inside.argmin(0))
+        below = (mz * np.sign(mz[-1]) < 0.05) & (rows >= first)
+        want = np.where(mz[-1] == 0, f1, np.where(below.any(0), np.where(below, rows, -1).max(0), -1))
+        np.testing.assert_array_equal(dec, want)
+        self.assertEqual(dec[3], f1)
+        self.assertEqual(dec[6], -1)
+
+    def test_auto_levels_follow_the_floor(self):
+        # a film that melts through (floor 0) and one whose high-Tc layer keeps |m| at 0.2: the levels sit the
+        # same fraction of the drop above the floor; nothing melted far enough: no levels (the fixed ones are used)
+        peak = np.array([700, 690, 680, 500, 320.0])
+        pool = np.ones(5, bool)
+        for floor in (0.0, 0.2):
+            low = np.array([floor, floor, floor, .6, .78])
+            a = reduce.auto_thresholds(low, np.full(5, .8), peak, pool, 300.0)
+            self.assertEqual((a["floor"], a["cold"], a["n"]), (floor, .8, 3))
+            self.assertAlmostEqual(a["heated"], floor + reduce.AUTO_HEATED * (.8 - floor), places=4)
+            self.assertAlmostEqual(a["decision"], floor + reduce.AUTO_DECISION * (.8 - floor), places=4)
+        self.assertIsNone(reduce.auto_thresholds(np.full(5, .7), np.full(5, .8), peak, pool, 300.0))
 
     def test_outlines_match_the_plain_search(self):
         coords = np.array(vp.read_grain_coordinates(RUN))

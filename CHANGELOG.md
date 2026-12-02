@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+Changed:
+
+- **Melting and the decision moment are judged over each grain's hot window**: the frames in which the laser
+  temperature at its centre is at least 80 % of the way from T_min to its own peak. A run that starts from an
+  unequilibrated, nearly disordered state no longer reads as melted at frame 0 and decided at the ambient
+  temperature (a CGC write had 586 of 2126 decided grains at T_dec < 320 K; now none). *Melted* is the lowest |m| in
+  the hot window below *heated*; the decision is the frame after the last one, from the start of the hot window on,
+  with m_z|m| in the final direction below *decision*.
+- **The |m| levels *heated* and *decision* are set from the write itself** by default, between the |m| floor the
+  hottest grains reach and the cold |m|, so a film with a high-T_c layer, whose grains keep |m| well above 0 when the
+  rest has melted, is analysed on its own scale; a film that melts through gets about the old 0.1 and 0.05.
+  `--heated` / `--decision` still set them. The manifest's `thresholds` record the levels used, `hot`, and
+  `auto: {floor, cold, n}`; the viewer explains them. Per-grain `peakT` and `minM` are now per write window and
+  over the hot window. Bundles reduced again change their write analysis (categories, T_dec, T_f).
+- The write analysis reads the stored grain series after the reduce has written it, in place of the one-pass
+  `GrainAccumulator` (removed).
+
+Added:
+
+- **Field following** (`hamrvis jitter`, and the end of `reduce`): down to what temperature cooling grains still
+  follow a reversal of the head field. Each field reversal tests the melted on-track grains it finds cooling in the
+  field box and pointing against the new field; P(follows | T at the reversal) is fitted with Φ((T − T_fw)/σ). The
+  field-freezing temperature T_fw, σ, the 10 % point, the late-write tail below T_fw − 3σ and the coldest follower are
+  stored per write window (`jitter.field_follow`), printed, and shown in the viewer (*Field following while cooling*).
+  It needs only the grain series: `hamrvis jitter <bundle>` adds it to an existing bundle. Every test is stored
+  (`field_follow.events`); clicking a bar of the chart shows its grains' m_z|m| through their field period.
+- The *Transition shape across the track* chart has a **1:1 aspect** option (the same nm per pixel along and across
+  the track).
+- Clicking a grain in the decision plots selects it (ringed in both plots, highlighted on the film) without moving
+  the time.
+
 ## 1.2.0 (2026-11-23)
 
 Added:
