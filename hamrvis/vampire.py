@@ -649,6 +649,10 @@ class Hamr:
         done = np.minimum(np.asarray(slot) * self.written // max(self.bits_per_track, 1), self.n_tracks - 1)
         return self.TW * (np.asarray(self.order)[done] + 0.5) + self.pad
 
+    def track_centre(self, track):
+        """y (nm) of the centre line of a track by position (0-based, as track_of): where the drive aims its write."""
+        return self.TW * (np.asarray(track) + 0.5) + self.pad
+
     def temperature(self, x, y, steps):
         hx, hy, on = self.head(steps)
         g = np.exp(-(x - hx) ** 2 / (2 * self.sigma_x ** 2) - (y - hy) ** 2 / (2 * self.sigma_y ** 2))
@@ -725,3 +729,13 @@ class Hamr:
     def freeze_lag(self, T_f):
         """Distance (nm) behind the laser centre where the track centre line cools through the freezing temperature T_f."""
         return self.sigma_x * math.sqrt(2 * math.log((self.Tmax - self.Tmin) / (T_f - self.Tmin)))
+
+    def laser_tracks(self, steps):
+        """The track (by position, as track_of) the laser is sweeping at the given steps, from the reconstructed
+        march: time slot (steps - eq - 1) // nt, placed as the head is (track_y: hamr:track-order and the bits lost
+        per track). A run that records its head (a MARS/LLB writer_trajectory, llb_head.MarsHead) overrides it with
+        the recorded track. After the last track the slot number goes on (n_tracks, ...): the laser has passed every
+        track then (jitter.laser_progress relies on it)."""
+        kk = np.clip(np.asarray(steps, np.int64) - self.eq, 1, None)
+        slot = (kk - 1) // self.nt
+        return np.where(slot < self.n_tracks, self.track_of(self.track_y(np.minimum(slot, self.n_tracks - 1))), slot)

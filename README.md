@@ -137,6 +137,7 @@ hamrvis separates what VAMPIRE recorded from what it works out itself:
 
 - [User guide](docs/user-guide.md): every command and option, what each view shows, and troubleshooting
 - [How hamrvis works](docs/how-it-works.md): where every number comes from, its formula, tolerance and test
+- [Jitter, curvature and side-track erasure, explained](docs/jitter-explained.md): the write analysis step by step, with figures
 - [Bundle format](docs/bundle-format.md)
 - [Design decisions](docs/decisions.md)
 - [Changelog](CHANGELOG.md)

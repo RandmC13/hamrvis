@@ -1,4 +1,4 @@
-"""hamrvis command line: python3 -m hamrvis {inspect,reduce,verify,view,export} ...  (see README.md)"""
+"""hamrvis command line: python3 -m hamrvis {inspect,reduce,verify,jitter,view,export} ...  (see README.md)"""
 import argparse
 
 from . import __version__
@@ -47,6 +47,16 @@ def _opts(a):
                 mem=a.mem * 1e9 if a.mem else None)
 
 
+def _jitter_lag(value):
+    """--jitter-lag for 'reduce': 'measured', 'tf', or a lag in nm (jitter_stage takes it as given)."""
+    if value in ("measured", "tf"):
+        return value
+    try:
+        return float(value)
+    except ValueError:
+        raise SystemExit(f"--jitter-lag: measured, tf or a lag in nm, not {value!r}")
+
+
 def main():
     ap = argparse.ArgumentParser(prog="hamrvis", description="Reduce and view VAMPIRE HAMR simulations")
     ap.add_argument("--version", action="version", version=f"hamrvis {__version__}")
@@ -62,18 +72,35 @@ def main():
     r.add_argument("--freezing-temperature", type=float, metavar="K",
                    help="freezing temperature (K) for the write analysis; default: inferred from the data")
     r.add_argument("--name", help="run name shown in the viewer (default: the runs' common folder name)")
-    for k, what in (("decision", "m_z|m| below this in the final direction = not yet decided"),
-                    ("heated", "|m| below this at some point = the laser erased the grain"),
+    r.add_argument("--no-jitter", action="store_true", help="skip the transition jitter, curvature and side-track "
+                                                            "erasure of HAMR writes (hamrvis jitter can add them later)")
+    r.add_argument("--jitter-lag", default="measured", metavar="measured|tf|NM",
+                   help="freeze lag for the jitter results: measured (default: the isotherm the transitions lie on), "
+                        "tf (from T_f) or a lag in nm")
+    r.add_argument("--pixel", type=float, metavar="NM",
+                   help="pixel-mesh pitch (nm) a granular (MARS/LLB) run is read on: its per-window analysis and "
+                        "its re-analyses (default 0.5; ignored for VAMPIRE runs)")
+    auto = "default: set from the write itself, between the |m| floor its hottest grains reach and the cold |m|"
+    for k, what in (("decision", "m_z|m| below this in the final direction, from the grain's hot window on = not yet decided"),
+                    ("heated", "lowest |m| in the grain's hot window below this = the laser erased the grain"),
                     ("settled", "|final m_z|m|| below this = no clear direction at the end (undecided)"),
                     ("full_field", "|B| / peak field at the decision above this = full field, below = reversal")):
-        r.add_argument(f"--{k.replace('_', '-')}", type=float, help=f"write analysis: {what} (default {red.THRESHOLDS[k]})")
+        default = auto if red.THRESHOLDS[k] is None else f"default {red.THRESHOLDS[k]}"
+        r.add_argument(f"--{k.replace('_', '-')}", type=float, help=f"write analysis: {what} ({default})")
     c = sub.add_parser("verify", help="check a bundle against the raw run files it was made from (an independent reader) "
                                       "and store the result in the bundle, shown by the viewer")
     from .verify import check
     check.add_arguments(c)
+    j = sub.add_parser("jitter", help="transition jitter and side-track erasure of the HAMR writes of a bundle "
+                                      "(reads the bundle only; stores the result in it, shown by the viewer)")
+    from . import jitter
+    jitter.add_arguments(j)
     v = sub.add_parser("view", help="serve the viewer for a bundle and open it in the browser")
     v.add_argument("bundle", help="bundle directory made by 'reduce'")
     v.add_argument("-p", "--port", type=int, default=8737)
+    v.add_argument("--host", default="127.0.0.1", help="interface to bind (default %(default)s: local only; "
+                                                       "0.0.0.0 makes it reachable remotely at the machine's IP — "
+                                                       "note: no authentication on the page)")
     v.add_argument("--no-browser", action="store_true")
     x = sub.add_parser("export", help="write one self-contained HTML page (viewer + thinned bundle) to share")
     x.add_argument("bundle")
@@ -90,18 +117,31 @@ def main():
         from . import inspect
         inspect.inspect(a.runs, a.order, _opts(a))
     elif a.cmd == "reduce":
-        red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, freezing_T=a.freezing_temperature, workers=a.workers, name=a.name,
-                   layer_factor=a.layer_factor, order=a.order, opts=_opts(a))
+        from . import llb
+        opts = _opts(a)
+        if llb.run_dirs(a.runs):
+            if red.rn.candidates(a.runs):
+                raise SystemExit("a mix of VAMPIRE and MARS/LLB runs: reduce each kind in its own bundle "
+                                 "(the bundles hold different kinds of data)")
+            opts = dict(opts, freezing_T=a.freezing_temperature, jitter=not a.no_jitter,
+                        jitter_lag=_jitter_lag(a.jitter_lag), pixel=a.pixel)
+            llb.reduce(a.runs, a.out, name=a.name, opts=opts)
+        else:
+            opts.update(jitter=not a.no_jitter, jitter_lag=_jitter_lag(a.jitter_lag))
+            red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, freezing_T=a.freezing_temperature,
+                       workers=a.workers, name=a.name, layer_factor=a.layer_factor, order=a.order, opts=opts)
     elif a.cmd == "verify":
         if a.every < 1:
             raise SystemExit("--every must be 1 or more")
         raise SystemExit(check.verify(a.bundle, a.run, a.every, a.json))
+    elif a.cmd == "jitter":
+        raise SystemExit(jitter.main(a))
     elif a.cmd == "export":
         from . import export
         export.export(a.bundle, a.out, a.grain_step, a.snap_step, not a.no_volume, a.limit_mb, a.artifact)
     else:
         from . import serve
-        serve.serve(a.bundle, a.port, not a.no_browser)
+        serve.serve(a.bundle, a.port, not a.no_browser, a.host)
 
 
 if __name__ == "__main__":

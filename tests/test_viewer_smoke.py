@@ -23,6 +23,18 @@ def have_playwright():
                                                    capture_output=True).returncode == 0
 
 
+def curved_lag(p, lag, dy):
+    """The freeze lag at a distance dy from the track centre, as the viewer's curvedLag (bit cells curve like the
+    T_f isotherm through the lag on the centre line)."""
+    return math.sqrt(max(0.0, lag * lag - (p["sigma_x"] / p["sigma_y"]) ** 2 * dy * dy)) if lag else 0.0
+
+
+def track_centre(p, t):
+    """The head's y on track t, as the viewer's trackCentre (vampire.Hamr.track_y)."""
+    w = p.get("written", p["bits_per_track"])
+    return p["TW"] * (t * w // max(p["bits_per_track"], 1) + 0.5) + p["pad"]
+
+
 @unittest.skipUnless(have_playwright() or os.environ.get("HAMRVIS_REQUIRE_VIEWER_TEST"), "needs node and Playwright")
 class ViewerSmoke(unittest.TestCase):
     def test_every_scenario_draws(self):
@@ -151,15 +163,22 @@ class Expected:
         hw, out = half or p["TW"] / 2, []
         for t in range(p["n_tracks"]):
             for b in range(p["bits_per_track"]):
-                yc, x0 = p["pad"] + (t + .5) * p["TW"], b * p["BL"] - lag
-                x1 = x0 + p["BL"]
+                yc = p["pad"] + (t + .5) * p["TW"]
+
+                def x0(dy):            # the left edge of bit b's cell: the cells curve like the T_f isotherm
+                    return b * p["BL"] - curved_lag(p, lag, dy)
+
                 if self.gm:
-                    ys = [iy for iy in range(self.gm["ny"]) if abs(self.centre(iy) - yc) <= hw]
-                    xs = [ix for ix in range(self.gm["nx"]) if x0 <= self.centre(ix) < x1]
-                    parts = Counter(int(k) for k in self.gmap[np.ix_(ys, xs)].ravel() if k >= 0)
+                    parts = Counter()
+                    for iy in range(self.gm["ny"]):
+                        dy = self.centre(iy) - yc
+                        if abs(dy) <= hw:
+                            xs = [ix for ix in range(self.gm["nx"]) if x0(dy) <= self.centre(ix) < x0(dy) + p["BL"]]
+                            parts.update(int(k) for k in self.gmap[iy, xs] if k >= 0)
                 else:
                     gx, gy, at = e["grains"]["x"], e["grains"]["y"], e["grains"]["atoms"]
-                    parts = Counter({k: at[k] for k in range(len(gx)) if x0 <= gx[k] < x1 and abs(gy[k] - yc) <= hw})
+                    parts = Counter({k: at[k] for k in range(len(gx)) if x0(gy[k] - yc) <= gx[k] < x0(gy[k] - yc) + p["BL"]
+                                     and abs(gy[k] - yc) <= hw})
                 out.append([t, b, int(np.sign(p["sequence"][t * p["bits_per_track"] + b] * p["field_uz"])), dict(parts)])
         return out
 
@@ -173,8 +192,8 @@ class Expected:
 
     def grains_ok(self, lag):
         p, ok, n = self.p, 0, 0
-        for a, x in zip(self.e["analysis"]["grains"], self.e["grains"]["x"]):
-            b = math.floor((x + lag) / p["BL"])
+        for a, x, y in zip(self.e["analysis"]["grains"], self.e["grains"]["x"], self.e["grains"]["y"]):
+            b = math.floor((x + curved_lag(p, lag, y - track_centre(p, a["track"]))) / p["BL"])
             k = a["track"] * p["bits_per_track"] + b
             want = int(np.sign((p["sequence"][k] if 0 <= b < p["bits_per_track"] and k < len(p["sequence"]) else 0) * p["field_uz"]))
             if a["category"] not in ("unheated", "empty") and want:
