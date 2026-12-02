@@ -28,13 +28,19 @@ const { chromium } = require("playwright");
       for (const f of frames) {
         S.f = S.fa = f; S.hov = S.sel = -1; await draw();
         const fr = { f, clock: [...document.querySelectorAll("#clock span")].map(s => { const b = s.querySelector("b"), k = s.cloneNode(true); k.querySelector("b").remove(); return [strip(k.innerHTML), strip(b.innerHTML)]; }), tips: {} };
-        for (const view of ["grains", "atoms"]) {
+        // atom columns of each part the component selector offers (one part: the atom columns as they are)
+        const parts = d.parts && d.parts.length > 1 ? d.parts : [null], pick = k => { const b = document.querySelector(`#comp-btns button[data-k="${k}"]`); if (b) b.click(); };
+        const first = d.part ? d.part.key : null;
+        for (const [view, P] of [["grains", null], ...parts.map(P => ["atoms", P])]) {
           if (view === "atoms" && !d.snaps) continue;
           if (view === "grains" && !d.nG) continue;
+          if (P) pick(P.key);
           S.view = view; S.cells = S.pol = false;
-          if (view === "atoms") { const s = T.nearestSnap(d, d.steps[S.f]); await until(() => (T.filmTip(...pts[0]), s && d.top.get(s.index))); }   // the frame's own snapshot, not the one shown before it
-          fr.tips[view] = pts.map(([x, y]) => [x, y, rows(T.filmTip(x, y))]);
+          if (view !== "grains") { const s = T.nearestSnap(d, d.steps[S.f]), kinds = !P ? ["top"] : P.kind === "all" ? (e.snapshots.components || ["top"]) : [P.kind];
+            await until(() => (T.filmTip(...pts[0]), s && kinds.every(k => d[k].get(s.index)))); }   // the frame's own snapshot, not the one shown before it
+          fr.tips[P ? `atoms|${P.key}|${P.kind}` : view] = pts.map(([x, y]) => [x, y, rows(T.filmTip(x, y))]);
         }
+        if (first != null) pick(first);
         if (e.hamr && d.g && d.an) {   // bit cells and polarity on: the tooltip adds the bit's mean m_z
           S.view = "grains"; S.cells = S.pol = true;
           fr.tips.cells = pts.map(([x, y]) => [x, y, rows(T.filmTip(x, y))]);
@@ -46,7 +52,7 @@ const { chromium } = require("playwright");
           fr.bits = Array.from({ length: e.hamr.bits_per_track + 2 }, (_, b) => { const x = (b - .5) * e.hamr.BL; return [x, rows(bits.hover(x, py))]; });
         }
         const bmap = lane("bmap");
-        if (bmap) { await draw(); fr.bmap = pts.map(([x, y]) => [x, y, rows(bmap.hover(x, y))]); fr.wave = T.REC.wave; }
+        if (bmap) { await draw(); fr.bmap = pts.map(([x, y]) => [x, y, rows(bmap.hover(x, y))]); fr.wave = T.REC.wave; fr.fbits = lane("fbits") ? T.REC.fbits : null; }
         S.hov = -1; S.view = "grains";
         res.frames.push(fr);
       }

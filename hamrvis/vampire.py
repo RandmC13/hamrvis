@@ -85,6 +85,19 @@ def input_name(run_dir):
     return None
 
 
+def grain_path(run_dir):
+    """Path of a run's grain.txt: 'grain.txt', else the one file renamed from it (grain.txt.<suffix>, e.g. by a job
+    script that keeps each job's tables apart; VAMPIRE writes no header to tell it by), else the absent 'grain.txt'."""
+    p = os.path.join(run_dir, "grain.txt")
+    if os.path.isfile(p):
+        return p
+    found = sorted(f for f in os.listdir(run_dir) if f.startswith("grain.txt.") and os.path.isfile(os.path.join(run_dir, f)))
+    if len(found) > 1:
+        raise SystemExit(f"{run_dir}: several renamed grain files ({', '.join(found)}) and no grain.txt: rename the one to use "
+                         f"to grain.txt (or give each job its own folder)")
+    return os.path.join(run_dir, found[0]) if found else p
+
+
 def output_name(run_dir):
     """File name of a run's 'output' table: --output-file if given and present, else 'output', else the one file of the run
     directory whose second line is VAMPIRE's '# Output file for vampire simulation' (VAMPIRE does not log the
@@ -145,13 +158,25 @@ class Input:
 
     def system_size(self):
         """[x, y, z] in nm: dimensions:system-size sets all three, -x/-y/-z one, the last line wins (src/create/interface.cpp);
-        10 nm each unless set (mp::default_system)."""
+        10 nm each unless set (mp::default_system). Along a periodic axis VAMPIRE rounds the size up to whole unit cells
+        (src/create/create.cpp), and that is the size it works with."""
         size = [10.0, 10.0, 10.0]
         for k in self.keys:
             if k == "dimensions:system-size":
                 size = [self.num(k)] * 3
             elif k in ("dimensions:system-size-x", "dimensions:system-size-y", "dimensions:system-size-z"):
                 size["xyz".index(k[-1])] = self.num(k)
+        cell = [0.354] * 3                                                   # nm; uc::internal::unit_cell_size default
+        for k in self.keys:   # shortcut: a unit cell file's own size is not read, so its runs are not rounded
+            if k == "dimensions:unit-cell-size":
+                cell = [self.num(k)] * 3
+            elif k in ("dimensions:unit-cell-size-x", "dimensions:unit-cell-size-y", "dimensions:unit-cell-size-z"):
+                cell["xyz".index(k[-1])] = self.num(k)
+        pbc = self.str("create:periodic-boundaries")
+        for i, a in enumerate("xyz"):
+            if (pbc is not None and (pbc == "" or a in pbc)) or self.has(f"create:periodic-boundaries-{a}"):
+                if not self.has("material:unit-cell-file"):
+                    size[i] = cell[i] * math.ceil(size[i] * 10 / (cell[i] * 10))   # in A, as VAMPIRE computes it
         return size
 
 
@@ -205,20 +230,35 @@ def _contains(poly, x, y):
     return bool(np.count_nonzero(cross) % 2)
 
 
-def grain_outlines(coords, shapes):
-    """One outline per grain. grain_shapes.txt lists every Voronoi cell made before a geometry cut, so its order is
-    not the grain order once cells lose all their atoms: each grain takes the cell containing its centre (or the
-    nearest cell centre). Periodic grains whose centre lies outside every cell also fall back to the nearest."""
+def grain_outlines(coords, shapes, continuous=False):
+    """One outline per grain, or None. grain_shapes.txt lists every Voronoi cell made before a geometry cut, in grain
+    order, so with as many cells as grains (or one fewer when a material is continuous: VAMPIRE then adds a grain for
+    the layer's atoms over the gaps) grain g takes cell g. Once a cut removes cells the order is lost: each grain takes the cell containing its centre (or
+    the nearest cell centre, for periodic grains whose centre lies outside every cell). A cell goes to one grain only,
+    grains with their centre inside it first, then the nearest: a grain VAMPIRE adds for a continuous layer (atoms over
+    the gaps, centred anywhere) has no cell of its own and gets None instead of covering a real grain."""
     if not shapes:
         return [None] * len(coords)
+    ids = coords[:, 0].astype(int).tolist()
+    if len(shapes) in (len(ids), len(ids) - bool(continuous)) and ids == list(range(len(ids))):
+        # no cell lost: the cells are in grain order (src/grains); one grain more is VAMPIRE's continuous-layer grain
+        return [shapes[g] if g < len(shapes) else None for g in ids]
     cen = np.array([s.mean(axis=0) for s in shapes])
     lo, hi = np.array([s.min(axis=0) for s in shapes]), np.array([s.max(axis=0) for s in shapes])
-    res = []
+    pick = []
     for x, y in coords[:, 1:3]:
         # only cells whose bounding box holds the point can contain it
         near = np.nonzero((lo[:, 0] <= x) & (x <= hi[:, 0]) & (lo[:, 1] <= y) & (y <= hi[:, 1]))[0]
-        inside = [shapes[i] for i in near if _contains(shapes[i], x, y)]
-        res.append(inside[0] if len(inside) == 1 else shapes[int(np.argmin(np.hypot(*(cen - (x, y)).T)))])
+        inside = [i for i in near if _contains(shapes[i], x, y)]
+        d = np.hypot(*(cen - (x, y)).T)
+        c = inside[0] if len(inside) == 1 else int(np.argmin(d))
+        pick.append((len(inside) != 1, float(d[c]), c))
+    res, taken = [None] * len(coords), set()
+    for g in sorted(range(len(coords)), key=lambda g: pick[g][:2]):
+        c = pick[g][2]
+        if c not in taken:
+            taken.add(c)
+            res[g] = shapes[c]
     return res
 
 
@@ -228,7 +268,7 @@ _GRAIN_LEAD = {"time-steps": ["step"], "real-time": ["time"], "temperature": ["t
                "applied-field-strength": ["field"], "applied-field-unit-vector": ["field_ux", "field_uy", "field_uz"]}
 
 
-def grain_columns(run_dir, n_grains):
+def grain_columns(run_dir, n_grains, need=0):
     """(names of the single columns before the magnetisation block, columns needed) of grain.txt, checked against its
     first row; ValueError if grain.txt holds no usable grain magnetisation. The columns follow the input's grain:*
     keywords in order: single columns (step, time, temperature, field) and then blocks per grain, of which
@@ -245,8 +285,8 @@ def grain_columns(run_dir, n_grains):
                              f"known to hamrvis (add it to _GRAIN_LEAD in hamrvis/vampire.py)")
     else:
         raise ValueError("the input has no grain:magnetisation, so grain.txt holds no grain magnetisation")
-    need = len(names) + 4 * n_grains
-    with open(os.path.join(run_dir, "grain.txt"), errors="replace") as f:
+    need = max(need, len(names) + 4 * n_grains)
+    with open(grain_path(run_dir), errors="replace") as f:
         first = next((l for l in f if l.strip() and not l.startswith("#")), "")
     if len(first.split()) < need:
         raise ValueError(f"grain.txt rows have {len(first.split())} columns, but the input's grain keywords and the "
@@ -254,12 +294,29 @@ def grain_columns(run_dir, n_grains):
     return names, need
 
 
-def grain_rows(run_dir, n_grains):
+def material_block(run_dir, n_grains, n_materials):
+    """First column of grain.txt's grain:material-magnetisation block (per grain, per material: mx, my, mz direction,
+    |m|, each normalised by the moment of its own atoms), or None without one or after a keyword of unknown width."""
+    width = dict(magnetisation=4 * n_grains, **{"mean-magnetisation-length": n_grains})
+    col = 0
+    for k in (k.split(":", 1)[1] for k in Input(run_dir).keys if k.startswith("grain:")):
+        if k == "material-magnetisation":
+            return col
+        if k in _GRAIN_LEAD:
+            col += len(_GRAIN_LEAD[k])
+        elif k in width:
+            col += width[k]
+        elif k != "output-rate":
+            return None
+    return None
+
+
+def grain_rows(run_dir, n_grains, need=0):
     """(names of the columns before the magnetisation block, iterator of float64 rows of grain.txt, each cut to the
-    columns needed), one row in memory at a time: grain.txt can be tens of GB. A short or damaged last row (a job
-    stopped while writing it) is left out; one anywhere else raises ValueError."""
-    names, need = grain_columns(run_dir, n_grains)
-    path = os.path.join(run_dir, "grain.txt")
+    columns needed, at least need), one row in memory at a time: grain.txt can be tens of GB. A short or damaged
+    last row (a job stopped while writing it) is left out; one anywhere else raises ValueError."""
+    names, need = grain_columns(run_dir, n_grains, need)
+    path = grain_path(run_dir)
 
     def parse(lines):
         return np.loadtxt(lines, usecols=range(need), ndmin=2, dtype=np.float64)
@@ -317,12 +374,20 @@ def _is_binary(path):
 
 
 def coord_files(run_dir):
-    """Data files of the atom coordinates (in snapshot file order), or [] if the run wrote none."""
+    """Data files of the atom coordinates (in snapshot file order), or [] if the run wrote none or the folder holds only
+    their .meta file (see atom_data_missing)."""
     meta = os.path.join(run_dir, "atoms-coords.meta")
     if os.path.exists(meta):
-        return _meta_files(meta)[1]
+        files = _meta_files(meta)[1]
+        return files if all(os.path.exists(f) for f in files) else []
     old = os.path.join(run_dir, "atoms-coords.data")
     return [old] if os.path.exists(old) else []
+
+
+def atom_data_missing(run_dir):
+    """True when atoms-coords.meta is there but not the data files it lists (snapshots left on a cluster)."""
+    meta = os.path.join(run_dir, "atoms-coords.meta")
+    return os.path.exists(meta) and not coord_files(run_dir)
 
 
 CHUNK_ATOMS = 1 << 24      # atoms read at a time, so a single data file of any size fits in memory
@@ -514,6 +579,7 @@ class Hamr:
         self.BL = n("hamr:bit-size", 0.0)
         self.TW = n("hamr:track-size", 0.0)
         self.pad = n("hamr:track-padding", 0.0)
+        self.lead = n("hamr:lead-in-length", 0.0)                         # x of the start of the first bit of a track
         self.NPS = n("hamr:NPS", n("hamr:NFT-to-pole-spacing", 0.0))
         self.fwhm_x, self.fwhm_y = n("hamr:laser-FWHM-x", 20.0), n("hamr:laser-FWHM-y", 20.0)
         self.box_x = min(n("hamr:head-field-x", 20.0), self.Lx)
@@ -523,11 +589,14 @@ class Hamr:
         if self.BL <= 0 or self.TW <= 0:
             raise ValueError(f"{run_dir}: a HAMR write needs hamr:bit-size and hamr:track-size in its input")
         # tracks, bits and sequence as src/hamr/initialize.cpp and bit_sequence.cpp decide them (lengths in A there)
-        self.bits_per_track = int(math.floor((self.Lx - 0.1) / self.BL))
+        self.bits_per_track = int(math.floor((self.Lx - 0.1 - self.lead) / self.BL))
         max_tracks = int(math.floor((self.Ly - 0.1 - 2 * self.pad) / self.TW))
         n_bits = n("hamr:number-of-bits", 0, "int")
         try_tracks = int(round(n_bits / self.bits_per_track)) if self.bits_per_track else 0
         self.n_tracks = try_tracks if try_tracks < max_tracks else max_tracks
+        # hamr:track-order: the track (by position across the film) written in each time slot; VAMPIRE has checked it
+        order = [t - 1 for t in vampire_integers(inp.str("hamr:track-order", ""))]
+        self.order = order if sorted(order) == list(range(self.n_tracks)) else list(range(self.n_tracks))
         if inp.str("hamr:bit-sequence-type", "user-defined") == "single-tone-predefined" or not inp.has("hamr:bit-sequence"):
             seq = [-1 if i % 2 == 0 else 1 for i in range(n_bits)]
         else:
@@ -539,10 +608,11 @@ class Hamr:
         self.step_nm = vdt
         self.nb = int(round(self.BL / vdt))
         self.ne = int(round(self.BL / 2 / vdt)) + int(round(self.NPS / vdt))
-        self.nt = self.bits_per_track * self.nb + 2 * self.ne
+        self.nl = int(round(self.lead / vdt))                            # steps of the lead-in before the first bit
+        self.nt = self.bits_per_track * self.nb + 2 * self.ne + self.nl
         self.laser_steps = self.n_tracks * self.nt
         # bits written per track, as the run's log records them. Before VAMPIRE's bit loop was fixed it counted from
-        # the end of the lead-in (ne) but stopped at bits_per_track * nb, so a lead-in of a bit or more lost bits at the
+        # the end of the lead-in (ne, no hamr:lead-in-length then) but stopped at bits_per_track * nb, so a lead-in of a bit or more lost bits at the
         # end of every track (the field stays off over their cells); that model is used when the log has no whole track
         self.written = _bits_written_per_track(segments or [run_dir])
         self.written_source = "log"
@@ -556,10 +626,12 @@ class Hamr:
     def params(self):
         """Everything the viewer needs to rebuild the head, as plain numbers."""
         keys = ("dt", "eq", "Tmin", "Tmax", "Hmin", "Hmax", "Hpeak", "field_uz", "rise", "fall", "Lx", "Ly", "Lz", "v", "BL", "TW", "pad", "NPS", "fwhm_x",
-                "fwhm_y", "box_x", "box_y", "sigma_x", "sigma_y", "step_nm", "nb", "ne", "bits_per_track", "written", "written_source", "nt",
+                "fwhm_y", "box_x", "box_y", "sigma_x", "sigma_y", "step_nm", "nb", "ne", "nl", "lead", "bits_per_track", "written", "written_source", "nt",
                 "n_tracks", "laser_steps")
         p = {k: getattr(self, k) for k in keys}
         p["sequence"] = self.sequence
+        if self.order != sorted(self.order):
+            p["track_order"] = self.order
         return p
 
     def head(self, steps):
@@ -570,10 +642,16 @@ class Hamr:
         track, j = (kk - 1) // self.nt, (kk - 1) % self.nt + 1
         return -self.BL / 2 - self.NPS + (j + 1) * self.step_nm, self.track_y(track), on
 
-    def track_y(self, track):
-        """Head y (nm) on a track: VAMPIRE takes the track from bits written so far / bits_per_track (integer division),
-        so in runs that lost bits per track (see written) later tracks land on earlier ones."""
-        return self.TW * (track * self.written // max(self.bits_per_track, 1) + 0.5) + self.pad
+    def track_y(self, slot):
+        """Head y (nm) in a time slot (the slot-th track written): VAMPIRE takes the track from bits written so far /
+        bits_per_track (integer division), so in runs that lost bits per track (see written) later tracks land on
+        earlier ones; that count is the slot of hamr:track-order."""
+        done = np.minimum(np.asarray(slot) * self.written // max(self.bits_per_track, 1), self.n_tracks - 1)
+        return self.TW * (np.asarray(self.order)[done] + 0.5) + self.pad
+
+    def track_centre(self, track):
+        """y (nm) of the centre line of a track by position (0-based, as track_of): where the drive aims its write."""
+        return self.TW * (np.asarray(track) + 0.5) + self.pad
 
     def temperature(self, x, y, steps):
         hx, hy, on = self.head(steps)
@@ -590,11 +668,12 @@ class Hamr:
         k = np.asarray(steps, np.int64) - self.eq
         on = (k >= 1) & (k <= self.laser_steps)
         j = (np.clip(k, 1, None) - 1) % self.nt                       # 0-based step within the track
-        b, i = np.divmod(j - self.ne, self.nb)                        # bit within track, 0-based step within bit
-        inbit = on & (j >= self.ne) & (b < self.bits_per_track)
+        b, i = np.divmod(j - self.ne - self.nl, self.nb)              # bit within track, 0-based step within bit
+        inbit = on & (j >= self.ne + self.nl) & (b < self.bits_per_track)
         mag = np.minimum((i + 1) / self.rise, 1.0)
         mag = np.where(i >= self.nb - self.fall, (self.nb - 1 - i) / self.fall, mag) * self.Hpeak
-        track = (np.clip(k, 1, None) - 1) // self.nt
+        slot = np.minimum((np.clip(k, 1, None) - 1) // self.nt, self.n_tracks - 1)
+        track = np.asarray(self.order)[slot]
         seq = np.asarray(self.sequence[: self.n_tracks * self.bits_per_track] or [0])
         pol = seq[np.clip(track * self.bits_per_track + b, 0, len(seq) - 1)]
         return np.where(inbit, mag * pol, 0.0)
@@ -635,7 +714,7 @@ class Hamr:
                 n = None
         if seen and self.written:
             n = np.array(sorted(seen))
-            j = self.ne + (n % self.written + 1) * self.nb + 1                 # step in the track after bit n
+            j = self.ne + self.nl + (n % self.written + 1) * self.nb + 1       # step in the track after bit n
             x, y = -self.BL / 2 - self.NPS + (j + 1) * self.step_nm, self.track_y(n // self.written)
             lx, ly = np.array([seen[k] for k in n]).T
             bad = ~(np.isclose(x, lx, rtol=1e-5, atol=1e-6) & np.isclose(y, ly, rtol=1e-5, atol=1e-6))
@@ -643,13 +722,20 @@ class Hamr:
                                     bad=int(bad.sum()))
         return res
 
-    def freeze_lag(self, Tc):
-        """Distance (nm) behind the laser centre where the track centre line cools through Tc."""
-        return self.sigma_x * math.sqrt(2 * math.log((self.Tmax - self.Tmin) / (Tc - self.Tmin)))
+    def bit_of(self, x, lag):
+        """Bit (0-based, along the track) whose cell holds x: bit b starts at lead + b BL - lag."""
+        return int(math.floor((x + lag - self.lead) / self.BL))
+
+    def freeze_lag(self, T_f):
+        """Distance (nm) behind the laser centre where the track centre line cools through the freezing temperature T_f."""
+        return self.sigma_x * math.sqrt(2 * math.log((self.Tmax - self.Tmin) / (T_f - self.Tmin)))
 
     def laser_tracks(self, steps):
-        """The track the laser is sweeping at the given steps, from the reconstructed march ((steps - eq - 1) //
-        nt). A run that records its head (a MARS/LLB writer_trajectory, llb_head.MarsHead) overrides it with the
-        recorded track."""
+        """The track (by position, as track_of) the laser is sweeping at the given steps, from the reconstructed
+        march: time slot (steps - eq - 1) // nt, placed as the head is (track_y: hamr:track-order and the bits lost
+        per track). A run that records its head (a MARS/LLB writer_trajectory, llb_head.MarsHead) overrides it with
+        the recorded track. After the last track the slot number goes on (n_tracks, ...): the laser has passed every
+        track then (jitter.laser_progress relies on it)."""
         kk = np.clip(np.asarray(steps, np.int64) - self.eq, 1, None)
-        return (kk - 1) // self.nt
+        slot = (kk - 1) // self.nt
+        return np.where(slot < self.n_tracks, self.track_of(self.track_y(np.minimum(slot, self.n_tracks - 1))), slot)

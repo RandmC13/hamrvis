@@ -82,6 +82,38 @@ from collections import Counter  # noqa: E402
 import numpy as np  # noqa: E402
 
 
+def scenario_tests(cls, names, check=None):
+    """One test per scenario, test_scenario_<name>, so that tests/run.py can run them side by side: each reduces the
+    scenario and passes the bundle to cls.check_bundle, then calls check(test, name) if given."""
+    def make(name):
+        def test(self):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, name)
+                reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
+                self.check_bundle(out)
+            if check:
+                check(self, name)
+        return test
+    for name in names:
+        setattr(cls, "test_scenario_" + name.replace("-", "_"), make(name))
+
+
+def real_bundles(test, names):
+    """Bundles of real runs kept in bundles/ (git-ignored), or skip the test: none there, or HAMRVIS_QUICK set (a quicker
+    run while iterating; run without it before committing)."""
+    if os.environ.get("HAMRVIS_QUICK"):
+        test.skipTest("HAMRVIS_QUICK: real-run bundles left out")
+    found = [os.path.join(ROOT, "bundles", b) for b in names if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]
+    if not found:
+        test.skipTest("real-run bundles in bundles/ (git-ignored) not present")
+    return found
+
+
+def freezing_T(e):
+    """Freezing temperature of a write run; bundles of hamrvis 1.1.0 and earlier store it as Tc."""
+    return e["freezing"]["T"] if "freezing" in e else e.get("Tc")
+
+
 def serve(bundle):
     """Start `hamrvis view` on a free port; returns (process, url)."""
     with socket.socket() as s:
@@ -126,8 +158,8 @@ class Expected:
 
     def cells(self, lag):
         p, e = self.p, self.e
-        Tc = e["Tc"]
-        half = p["sigma_y"] * math.sqrt(2 * math.log((p["Tmax"] - p["Tmin"]) / (Tc - p["Tmin"]))) if Tc and p["Tmin"] < Tc < p["Tmax"] else 0
+        T_f = freezing_T(e)
+        half = p["sigma_y"] * math.sqrt(2 * math.log((p["Tmax"] - p["Tmin"]) / (T_f - p["Tmin"]))) if T_f and p["Tmin"] < T_f < p["Tmax"] else 0
         hw, out = half or p["TW"] / 2, []
         for t in range(p["n_tracks"]):
             for b in range(p["bits_per_track"]):
@@ -197,12 +229,14 @@ class ViewerFidelity(unittest.TestCase):
                     facts = dict(v["facts"])
                     ok, n = X.grains_ok(lag)
                     self.assertEqual(facts["grains correct at end"], f"{ok} / {n} ({100 * ok / n:.0f} %)")
+                    self.assertEqual(facts["freezing T"], f"{freezing_T(e):.0f} K")   # new bundles and 1.1.0 ones (Tc)
                     bok, bn = X.bits_ok(cells)
                     if bn:
                         self.assertEqual(facts["bits correct at end"], f"{bok} / {bn}")
                     if X.gm:
                         for x, y, g in v["hover"]:
-                            ix, iy = int(np.rint(x / X.a)) // X.f, int(np.rint(y / X.a)) // X.f
+                            # the viewer's pixel rule (pixOf, aGeo), so that a point halfway between atom rows falls alike
+                            ix, iy = (math.floor((v + X.a / 2) / X.gm["pitch_nm"]) for v in (x, y))
                             self.assertEqual(g, int(X.gmap[iy, ix]), (x, y))
                     for g, rows in v["inspector"].items():
                         a, rows = e["analysis"]["grains"][int(g)], dict(rows)
@@ -224,8 +258,6 @@ class ViewerFidelity(unittest.TestCase):
         self.assertGreaterEqual(n, 5)
 
     def test_real_bundles(self):
-        found = [os.path.join(ROOT, "bundles", b) for b in ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full") if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]
-        if not found:
-            self.skipTest("real-run bundles in bundles/ (git-ignored) not present")
+        found = real_bundles(self, ("h3", "h3-v1", "2x11", "h3-scale-window", "h3-scale-full"))
         for b in found:
             self.check_bundle(b)

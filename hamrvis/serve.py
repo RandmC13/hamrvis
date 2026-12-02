@@ -62,6 +62,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.bundle = bundle
         super().__init__(*a, directory=VIEWER, **k)
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):   # the browser dropped a download it no longer needs (tab switch, reload)
+            pass
+
     def translate_path(self, path):
         path = path.split("?", 1)[0].split("#", 1)[0]
         if path.startswith("/bundle/"):
@@ -84,6 +90,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         """A plain file, the byte range the viewer asked for, or 304 when the client's copy is current:
         a reloaded page re-validates, and re-downloads only what changed, not the whole bundle."""
         path = self.translate_path(self.path)
+        self.gz = False
         try:
             st = os.stat(path)
         except OSError:
@@ -103,6 +110,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 with open(path, "rb") as f:
                     data = f.read()
                 _cache.put(path, st, data)
+            # a whole .gz file goes out as gzip-encoded, so the browser unpacks it off the page's thread (the same bytes)
+            self.gz = path.endswith(".gz")
             self.send_response(200)
             self.send_header("Content-Type", self.guess_type(path))
             self.send_header("ETag", etag)
@@ -130,6 +139,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-cache")             # revalidate before use: a rebuilt bundle is served, an unchanged one is a 304
+        if getattr(self, "gz", False):
+            self.send_header("Content-Encoding", "gzip")
         super().end_headers()
 
     def log_message(self, fmt, *args):

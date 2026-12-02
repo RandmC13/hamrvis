@@ -166,7 +166,7 @@ class CurvedTransitions(unittest.TestCase):
         cen = J.pixel_centres(M)
         xc, yc = cen(np.arange(M["nx"])), cen(np.arange(M["ny"]))
         X, Y = np.meshgrid(xc, yc)
-        cl = J.curved_lag(h, self.lag, Y - h.track_y(0))
+        cl = J.curved_lag(h, self.lag, Y - h.track_centre(0))
         bit = np.clip(np.floor((X + cl) / BL).astype(int), 0, n - 1)
         self.mz = 0.8 * np.asarray(seq, float)[bit].ravel()
         self.gm = np.arange(M["nx"] * M["ny"]).reshape(M["ny"], M["nx"])
@@ -287,7 +287,7 @@ class Bundles(unittest.TestCase):
                         new = sign[start - f0]
                         for g, a in enumerate(block):
                             x, y = e["grains"]["x"][g], e["grains"]["y"][g]
-                            centre = model.track_y(track if track is not None else int(model.track_of(y)))
+                            centre = model.track_centre(track if track is not None else int(model.track_of(y)))
                             if a["category"] in ("unheated", "empty") or abs(y - centre) > model.TW / 2:
                                 continue
                             T = [float(model.temperature(x, y, s)) for s in steps[f0:f1 + 1]]
@@ -343,7 +343,7 @@ class Bundles(unittest.TestCase):
 
         class Model:
             dt, field_uz, TW, Tmin = 1.0, 1, 100.0, 300.0
-            track_y = staticmethod(lambda track: 0.0)
+            track_centre = staticmethod(lambda track: 0.0)
 
             def field(self, steps):
                 return np.where((np.asarray(steps) // period) % 2 == 0, 1.0, -1.0)
@@ -399,21 +399,23 @@ class Bundles(unittest.TestCase):
                 if isinstance(e["analysis"], list):
                     for w in e["analysis"]:            # per write window, over the window's own track
                         t = [g["T_dec"] for g, y in zip(w["analysis"]["grains"], e["grains"]["y"])
-                             if abs(y - h.track_y(w["track"])) <= h.TW / 2
+                             if abs(y - h.track_centre(w["track"])) <= h.TW / 2
                              and g["category"] in J.DECIDED
                              and g.get("T_dec", -1) > h.Tmin + 0.05 * (h.Tmax - h.Tmin)]
-                        self.assertEqual(w["Tc_n"], len(t))
-                        self.assertAlmostEqual(w["Tc"], float(np.median(t)), delta=0.05)   # T_dec is stored to 0.1 K
-                        self.assertEqual(w["Tc_source"], reduce.TF_SOURCE)
+                        F = w["freezing"]
+                        self.assertEqual(F["n"], len(t))
+                        self.assertAlmostEqual(F["T"], float(np.median(t)), delta=0.05)   # T_dec is stored to 0.1 K
+                        self.assertEqual(F["source"], reduce.TF_SOURCE)
                         if w["analysis"]["freeze_t"]["n"]:
-                            self.assertAlmostEqual(w["Tc"], w["analysis"]["freeze_t"]["median"], delta=0.05)
+                            self.assertAlmostEqual(F["T"], w["analysis"]["freeze_t"]["median"], delta=0.05)
                     continue
                 tf, n = J.on_track_tf(h, e)
-                self.assertEqual(e["Tc_n"], n)
-                self.assertAlmostEqual(e["Tc"], tf, delta=0.05)          # T_dec is stored to 0.1 K
-                self.assertEqual(e["Tc_source"], reduce.TF_SOURCE)
+                F = e["freezing"]
+                self.assertEqual(F["n"], n)
+                self.assertAlmostEqual(F["T"], tf, delta=0.05)          # T_dec is stored to 0.1 K
+                self.assertEqual(F["source"], reduce.TF_SOURCE)
                 if e["analysis"]["freeze_t"]["n"]:
-                    self.assertAlmostEqual(e["Tc"], e["analysis"]["freeze_t"]["median"], delta=0.05)
+                    self.assertAlmostEqual(F["T"], e["analysis"]["freeze_t"]["median"], delta=0.05)
 
     def test_old_bundle_is_brought_to_the_on_track_tf(self):
         d = self.copy("chain")
@@ -421,22 +423,27 @@ class Bundles(unittest.TestCase):
         new = next(e for e in man["runs"] if e.get("analysis"))
         old = json.loads(json.dumps(new))
         h = J.head_model(old["hamr"])
+        old.pop("freezing")                                         # as hamrvis 1.1.0 and earlier stored it
         old.update(Tc=old["hamr"]["Tmin"] + 0.6 * (old["hamr"]["Tmax"] - old["hamr"]["Tmin"]),
                    Tc_source="median grain-centre laser temperature at the decision moment of heated grains")
-        old["freeze_lag_nm"] = h.freeze_lag(old["Tc"])
+        old["freeze_lag_nm"] = h.freeze_lag(old["Tc"])   # 1.1.0 and earlier
         for a, x, y in zip(old["analysis"]["grains"], old["grains"]["x"], old["grains"]["y"]):
             t, b, want = reduce.intended_bit(h, x, y, old["freeze_lag_nm"])
             a.update(bit=b, intended=want, correct=bool(a["category"] not in ("unheated", "undecided", "empty")
                                                         and want != 0 and np.sign(a["final"]) == want))
         changed = J.update_tf(h, old)
         self.assertIsNotNone(changed)
-        self.assertAlmostEqual(old["Tc"], new["Tc"], delta=0.05)
+        self.assertNotIn("Tc", old)                                 # replaced by the freezing record
+        self.assertAlmostEqual(old["freezing"]["T"], new["freezing"]["T"], delta=0.05)
         self.assertAlmostEqual(old["freeze_lag_nm"], new["freeze_lag_nm"], delta=1e-3)
         self.assertEqual([(a["bit"], a["intended"], a["correct"]) for a in old["analysis"]["grains"]],
                          [(a["bit"], a["intended"], a["correct"]) for a in new["analysis"]["grains"]])
         self.assertIsNone(J.update_tf(h, old))                         # once only
-        given = dict(new, Tc_kind="given", Tc_source="given on the command line")
+        given = dict(new, freezing=dict(new["freezing"], kind="given", source=reduce.TF_GIVEN))
         self.assertIsNone(J.update_tf(h, given))
+        given_old = {k: v for k, v in new.items() if k != "freezing"}       # 1.1.0 and earlier
+        given_old.update(Tc=new["freezing"]["T"], Tc_kind="given", Tc_source="given on the command line")
+        self.assertIsNone(J.update_tf(h, given_old))
         shutil.rmtree(d)
 
     def test_command_stores_its_result(self):
@@ -475,7 +482,7 @@ class Bundles(unittest.TestCase):
             return h.Tmin + (h.Tmax - h.Tmin) * math.exp(-x ** 2 / (2 * h.sigma_x ** 2))
         grad = (T_at(lag - 1e-4) - T_at(lag + 1e-4)) / 2e-4                     # by finite difference
         self.assertAlmostEqual(tm["gradient_K_per_nm"], grad, delta=1e-3)
-        self.assertAlmostEqual(tm["at_K"], round(e["Tc"], 1), delta=0.11)        # the lag is where T = T_f
+        self.assertAlmostEqual(tm["at_K"], round(e["freezing"]["T"], 1), delta=0.11)        # the lag is where T = T_f
         self.assertAlmostEqual(tm["predicted_nm"], np.std(T) / grad, delta=1e-3)
         self.assertAlmostEqual(tm["difference_pct"], 100 * (1.0 - tm["predicted_nm"]) / tm["predicted_nm"], delta=0.1)
         self.assertIsNone(J.thermal_model(h, e, 0.0))
@@ -543,13 +550,17 @@ class ViewerSwitchFit(unittest.TestCase):
                 make_large.make(run, 300, 60, 1e6, 600, 600, 1, track=20)
             quiet(reduce.reduce, [run], out, True, 1, None, 1)
             e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
+            if isinstance(e["analysis"], list):           # two tracks: the first write window, as the viewer merges it
+                e = dict(e, **e["analysis"][0])
             src = open(os.path.join(HERE, "..", "hamrvis", "viewer", "app.js"), encoding="utf-8").read()
             grab = lambda a, b: src[src.index(a):src.index(b, src.index(a))]             # noqa: E731
-            js = "\n".join([grab("const fmt = ", "\n"), grab("const curvedLag = ", "// ---"),
+            js = "\n".join([grab("const fmt = ", "\n"), grab("// Bit b of a track starts", "function Model(p)"),
+                            grab("const curvedLag = ", "// ---"),
                             grab("const normCdf = x => {", "// f(T_dec)"),
                             "const lagOf = W => ({ lag: W.freeze_lag_nm || 0, src: 'inferred' });",
+                            "const viewE = d => d.e;",                               # the window's merged entry
                             f"const e = {json.dumps(e)};",
-                            "const sw = switchFit({ e, an: scoreGrains(e, e.freeze_lag_nm) });",
+                            "const sw = switchFit({ e, an: scoreGrains(e.analysis.grains, e, e.freeze_lag_nm) });",
                             "console.log(JSON.stringify([sw.t_sw, sw.sigma, sw.n, sw.n_ok]));"])
             t_sw, sig, n, ok = json.loads(subprocess.run(["node", "-"], input=js.encode("utf-8"), capture_output=True, check=True).stdout)
             ft = e["analysis"]["freeze_t"]

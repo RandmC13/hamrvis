@@ -8,20 +8,20 @@ Tolerances: one screen pixel of placement (the browser's rounding where a data p
 one colour map entry (1/127.5 in m_z, rounding of values on an entry edge). Left out: the section line, the head
 (isotherms, field box and its label) while the laser is on, the snapshot time label, the reader band. Skipped without
 node and Playwright."""
+import base64
 import gzip
 import json
 import math
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run as tests.<module>
-from test_viewer_readouts import Run, melted
-from test_viewer_smoke import HERE, ROOT, SCEN, have_playwright, reduce, serve
+from test_viewer_readouts import Run, erased
+from test_viewer_smoke import HERE, freezing_T, have_playwright, real_bundles, scenario_tests, serve
 
 OFFSETS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))     # screen pixels around the sampled one
 VOID, MID = -1, -2                                       # expected colour: no data, or the neutral colour
@@ -36,15 +36,16 @@ def idx_seq(v):
 
 
 class Film:
-    """Screen pixel -> film position for a lane on the film axis: x from the x window, y from the film height."""
+    """Screen pixel -> film position for a lane on the film axis: x from the x window, y at the same scale (true aspect
+    ratio), the film centred in the lane when it is shorter than the lane, else scrolled to y0."""
 
     def __init__(self, cap, L):
         self.W, self.H, self.Lx, self.Ly = cap["W"], cap["H"], L[0], L[1]
         x0, x1 = cap["win"]["x0"], cap["win"]["x1"]
         self.x0, self.sx = x0, cap["W"] / (x1 - x0)
-        full = self.Ly * self.sx <= self.H + 1
-        self.sy = self.H / self.Ly if full else self.sx
-        self.y0 = 0.0 if full else max(0.0, min(self.Ly - self.H / self.sy, cap["y0"]))
+        self.sy, vis = self.sx, self.H / self.sx
+        fits = self.Ly * self.sy <= self.H + 1
+        self.y0 = (self.Ly - vis) / 2 if fits else max(0.0, min(self.Ly - vis, cap["y0"]))
 
     def xy(self, q, r):
         return self.x0 + (q + 0.5) / self.sx, self.y0 + (self.H - (r + 0.5)) / self.sy
@@ -57,15 +58,15 @@ class Expect:
     """Expected colour (a colour map and entry, VOID or MID) of film positions, per view and colour mode."""
 
     def __init__(self, R, ref, luts):
-        self.R, self.ref, self.luts = R, ref, {k: np.array(v, int).reshape(-1, 3) for k, v in luts.items() if k not in ("void", "mid")}
-        self.void, self.mid = np.array(luts["void"]), np.array(luts["mid"])
+        self.R, self.ref, self.luts = R, ref, {k: np.array(v, int).reshape(-1, 3) for k, v in luts.items() if k not in ("void", "mid", "lane")}
+        self.void, self.mid, self.lane = np.array(luts["void"]), np.array(luts["mid"]), np.array(luts.get("lane", luts["void"]))
         e = R.e
         self.lag = (e.get("freeze_lag_nm") or 0) if e.get("hamr") else None
         W = R if e.get("analysis") and e.get("hamr") else ref
         self.want = None
         if W is not None and W.e.get("analysis") and W.e.get("hamr"):
             sc = W.scores(W.e.get("freeze_lag_nm") or 0)
-            self.want = np.array([s[1] if melted(a) else 0 for a, s in zip(W.e["analysis"]["grains"], sc)])
+            self.want = np.array([s[1] if erased(a) else 0 for a, s in zip(W.e["analysis"]["grains"], sc)])
 
     def grains(self, x, y):
         """Grain index at film positions (-1: none): the grain map, else the last Voronoi outline drawn over the point."""
@@ -81,11 +82,14 @@ class Expect:
             if not o:
                 continue
             o = np.array(o)
-            inside = np.zeros(x.shape, bool)
+            # only points inside the outline's bounding box can be inside it
+            box = np.nonzero((x >= o[:, 0].min()) & (x <= o[:, 0].max()) & (y >= o[:, 1].min()) & (y <= o[:, 1].max()))
+            px, py = x[box], y[box]
+            inside = np.zeros(px.shape, bool)
             for (xa, ya), (xb, yb) in zip(o, np.roll(o, -1, axis=0)):
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    inside ^= ((ya > y) != (yb > y)) & (x < xa + (y - ya) * (xb - xa) / (yb - ya))
-            g[inside] = k
+                    inside ^= ((ya > py) != (yb > py)) & (px < xa + (py - ya) * (xb - xa) / (yb - ya))
+            g[tuple(i[inside] for i in box)] = k
         return g
 
     def snapshot(self, f, kind):
@@ -126,6 +130,18 @@ class Expect:
                 low = np.minimum(1.0, R.g[:, :, 3].min(0) / R.gs)
                 return "s", np.where(g >= 0, idx_seq(1 - low[gg]), VOID)
         G = R.grid
+        if view == "atoms" and cap.get("kind"):   # a component's own columns, or every component's (all): atom-weighted
+            ix, iy, a, k = self.cols(x, y, G["pitch_nm"])
+            ok = (ix >= 0) & (ix < G["nx"]) & (iy >= 0) & (iy < G["ny"])
+            ix, iy = np.clip(ix, 0, G["nx"] - 1), np.clip(iy, 0, G["ny"] - 1)
+            sv = sw = 0
+            for kd in (R.kinds if cap["kind"] == "all" else [cap["kind"]]):
+                n = R.counts[kd][iy, ix].astype(float)
+                v = self.snapshot(f, kd).reshape(3, G["ny"], G["nx"])[2, iy, ix]
+                sv, sw = sv + np.where(n > 0, np.nan_to_num(v) * n, 0), sw + n
+            with np.errstate(invalid="ignore", divide="ignore"):
+                v = np.where(sw > 0, sv / sw, np.nan)
+            return "m", np.where(ok & (v == v), idx_div(np.nan_to_num(v)), VOID)
         if view == "atoms":
             ix, iy, a, k = self.cols(x, y, G["pitch_nm"])
             ok = (ix >= 0) & (ix < G["nx"]) & (iy >= 0) & (iy < G["ny"])
@@ -149,7 +165,11 @@ class Expect:
             else:
                 iz = np.full(x.shape, cap["layer"])
             ok = (ix >= 0) & (ix < G["vx"]) & (iy >= 0) & (iy < G["vy"]) & (iz >= 0) & (iz < G["nz"])
-            v = vol[np.clip(iz, 0, G["nz"] - 1), np.clip(iy, 0, G["vy"] - 1), np.clip(ix, 0, G["vx"] - 1)]
+            at = (np.clip(iz, 0, G["nz"] - 1), np.clip(iy, 0, G["vy"] - 1), np.clip(ix, 0, G["vx"] - 1))
+            if mode == "material":   # the component of each layer cell, from vol_material.u8
+                vm = np.fromfile(os.path.join(R.d, "vol_material.u8"), np.uint8).reshape(G["nz"], G["vy"], G["vx"])[at].astype(int)
+                return "mat", np.where(ok & (vm != 255), vm, VOID)
+            v = vol[at]
             return "m", np.where(ok & (v == v), idx_div(np.nan_to_num(v)), VOID)
         raise AssertionError(f"no expectation for {view}/{mode}")
 
@@ -160,7 +180,7 @@ class Expect:
         good |= (ent == MID) & (np.abs(px - self.mid).max(1) <= 1)
         if lut:
             L = self.luts[lut]
-            for dk in (-1, 0, 1):
+            for dk in ((0,) if lut == "mat" else (-1, 0, 1)):   # categories: the colour itself
                 k = np.clip(ent + dk, 0, 255)
                 good |= (ent >= 0) & (np.abs(px - L[k]).max(1) <= 1)
         return good
@@ -168,8 +188,8 @@ class Expect:
 
 def isotherm_reach(e):
     """Largest distance from the laser centre (in sigma) of the isotherms the viewer draws."""
-    p, Tc = e["hamr"], e.get("Tc")
-    Ts = ([Tc] if Tc and p["Tmin"] < Tc < p["Tmax"] else []) + [T for T in (600, 500, 400) if p["Tmin"] < T < p["Tmax"] and not (Tc and abs(T - Tc) <= 15)]
+    p, T_f = e["hamr"], freezing_T(e)
+    Ts = ([T_f] if T_f and p["Tmin"] < T_f < p["Tmax"] else []) + [T for T in (600, 500, 400) if p["Tmin"] < T < p["Tmax"] and not (T_f and abs(T - T_f) <= 15)]
     return max((math.sqrt(2 * math.log((p["Tmax"] - p["Tmin"]) / (T - p["Tmin"]))) for T in Ts), default=0)
 
 
@@ -206,7 +226,7 @@ class ViewerPixels(unittest.TestCase):
     def samples(self, cap):
         st, W, H = cap["stride"], cap["W"], cap["H"]
         q, r = np.meshgrid(np.arange(0, W, st), np.arange(0, H, st))
-        px = np.array(cap["px"], int).reshape(-1, 3)
+        px = np.frombuffer(base64.b64decode(cap["px"]), np.uint8).astype(int).reshape(-1, 3)   # RGB bytes, base64
         return q.ravel(), r.ravel(), px
 
     def check_capture(self, R, X, cap):
@@ -219,6 +239,12 @@ class ViewerPixels(unittest.TestCase):
             F = Film(cap, R.e["size_nm"])
             x = F.xy(q, r)[0]
             iz = np.floor((cap["H"] - (r + 0.5)) / cap["H"] * G["nz"]).astype(int)
+            starts = sorted({c["layers"][0] for c in R.e.get("components") or [] if c.get("layers")})
+            if len(starts) > 1:    # the dashed line where each component's layers start, and their names at the right
+                keep = q < q.max() - 70
+                for z in starts[1:]:
+                    keep &= np.abs(r + 0.5 - cap["H"] * (1 - z / G["nz"])) > 3
+                q, r, px = q[keep], r[keep], px[keep]
             ok = np.zeros(len(q), bool)
             for dq, dr in OFFSETS:
                 xx = F.xy(q + dq, r)[0]
@@ -240,6 +266,15 @@ class ViewerPixels(unittest.TestCase):
                 near_laser = np.abs(x - hx) <= reach * p["sigma_x"] + 1
                 near_box = np.abs(x - (hx - p["NPS"])) <= p["box_x"] / 2 + 1
                 keep &= ~(near_laser | near_box)
+        # outside the film (a film centred in a taller lane): the lane's background. Left out: pixels within an atom spacing
+        # of the film's edge, where the atoms on it are drawn as pixels centred on them, half outside the film
+        x, y = F.xy(q, r)
+        edge = 1.5 / F.sx + ((R.gm or {}).get("atom_pitch_nm") or (R.grid or {}).get("atom_pitch_nm") or 0)
+        out = (x < -edge) | (x > F.Lx + edge) | (y < -edge) | (y > F.Ly + edge)
+        near = ~out & ((x < edge) | (x > F.Lx - edge) | (y < edge) | (y > F.Ly - edge))
+        n_out = int((keep & out).sum())
+        bad_out = int((np.abs(px[keep & out] - X.lane).max(1) > 1).sum()) if n_out else 0
+        keep &= ~out & ~near
         q, r, px = q[keep], r[keep], px[keep]
         ok = np.zeros(len(q), bool)
         ents = []
@@ -248,10 +283,12 @@ class ViewerPixels(unittest.TestCase):
             lut, ent = X.colour(cap, x, y)
             ents.append(ent)
             ok |= X.matches(px, lut, ent)
-        if not R.gm and cap["view"] == "grains":   # Voronoi polygons are drawn smoothed: their edges blend two grains
+        if not R.gm and cap["view"] == "grains":   # Voronoi polygons are drawn smoothed: their edges blend two grains, also
+            for dq, dr in ((1, 1), (1, -1), (-1, 1), (-1, -1)):   # in a pixel a slanted edge only clips at a corner
+                ents.append(X.colour(cap, *F.xy(q + dq, r + dr))[1])
             edge = np.any([en != ents[0] for en in ents[1:]], axis=0)
             ok |= edge
-        return len(q), int((~ok).sum())
+        return len(q) + n_out, int((~ok).sum()) + bad_out
 
     def check_field(self, R, X, cap, q, r, px):
         """Stray B_z map: each drawn cell is one image pixel in the colour of its value, and the browser draws the image
@@ -318,19 +355,13 @@ class ViewerPixels(unittest.TestCase):
         missing = int((vis & ~drawn).sum())
         self.assertEqual(missing, 0, f"{missing} of {int(vis.sum())} boundary pixels of grain {g} have no outline")
 
-    def test_scenarios(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name in ("chain", "two-tracks", "continuous"):
-                out = os.path.join(tmp, name)
-                reduce.reduce([os.path.join(SCEN, name)], out, workers=1)
-                self.check_bundle(out)
-
     def test_real_bundles(self):
-        found = [os.path.join(ROOT, "bundles", b) for b in ("h3", "2x11", "h3-scale-window", "h3-scale-full") if os.path.exists(os.path.join(ROOT, "bundles", b, "manifest.json"))]
-        if not found:
-            self.skipTest("real-run bundles in bundles/ (git-ignored) not present")
+        found = real_bundles(self, ("h3", "2x11", "h3-scale-window", "h3-scale-full"))
         for b in found:
             self.check_bundle(b)
+
+
+scenario_tests(ViewerPixels, ("chain", "two-tracks", "continuous", "capped", "capped-grains", "three-layers"))
 
 
 if __name__ == "__main__":

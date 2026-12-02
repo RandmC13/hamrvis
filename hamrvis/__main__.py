@@ -28,6 +28,9 @@ def _run_args(p):
                                                                       "column map is coarsened (default %(default).0f)")
     p.add_argument("--layer-max", type=float, default=red.LAYER_MAX, help="per-layer cells per snapshot before the "
                                                                           "layer grid is coarsened (default %(default).0f)")
+    p.add_argument("--components", nargs="+", metavar="NAME=1,2,3",
+                   help="the magnetic components, each a name and its material numbers, the recording layer first "
+                        "(default: materials of the same heights and core-shell size form one, named by their common stem)")
     p.add_argument("-j", "--workers", type=int, help="parallel snapshot workers (default: CPUs - 1, as far as --mem allows)")
     p.add_argument("--mem", type=float, metavar="GB", help="memory budget for the snapshot workers (default: what is free, "
                                                            "or left of the job's limit)")
@@ -40,7 +43,7 @@ def _opts(a):
     th = {k: getattr(a, k) for k in red.THRESHOLDS if getattr(a, k, None) is not None}
     return dict(precision=a.precision, grain_precision=a.grain_precision, grain_every=a.grain_every,
                 snapshots=not a.no_snapshots, top_max=a.top_max, layer_max=a.layer_max, thresholds=th,
-                every=a.every, volume=not a.no_volume, workers=a.workers,
+                every=a.every, volume=not a.no_volume, workers=a.workers, components=a.components,
                 mem=a.mem * 1e9 if a.mem else None)
 
 
@@ -66,8 +69,8 @@ def main():
     r.add_argument("-o", "--out", required=True, help="bundle directory to write")
     r.add_argument("--layer-factor", type=int, help="per-layer cell size in atomic sites (1 = every atom; default 2, "
                                                      "more for large systems)")
-    r.add_argument("--tf", "--tc", dest="tc", type=float, help="freezing temperature T_f (K) for the write analysis; "
-                                                                 "default: inferred from the on-track grains")
+    r.add_argument("--freezing-temperature", type=float, metavar="K",
+                   help="freezing temperature (K) for the write analysis; default: inferred from the data")
     r.add_argument("--name", help="run name shown in the viewer (default: the runs' common folder name)")
     r.add_argument("--no-jitter", action="store_true", help="skip the transition jitter, curvature and side-track "
                                                             "erasure of HAMR writes (hamrvis jitter can add them later)")
@@ -79,8 +82,8 @@ def main():
                         "its re-analyses (default 0.5; ignored for VAMPIRE runs)")
     auto = "default: set from the write itself, between the |m| floor its hottest grains reach and the cold |m|"
     for k, what in (("decision", "m_z|m| below this in the final direction, from the grain's hot window on = not yet decided"),
-                    ("heated", "lowest |m| in the grain's hot window below this = the grain was melted"),
-                    ("settled", "|final m_z|m|| below this = still disordered at the end"),
+                    ("heated", "lowest |m| in the grain's hot window below this = the laser erased the grain"),
+                    ("settled", "|final m_z|m|| below this = no clear direction at the end (undecided)"),
                     ("full_field", "|B| / peak field at the decision above this = full field, below = reversal")):
         default = auto if red.THRESHOLDS[k] is None else f"default {red.THRESHOLDS[k]}"
         r.add_argument(f"--{k.replace('_', '-')}", type=float, help=f"write analysis: {what} ({default})")
@@ -120,12 +123,13 @@ def main():
             if red.rn.candidates(a.runs):
                 raise SystemExit("a mix of VAMPIRE and MARS/LLB runs: reduce each kind in its own bundle "
                                  "(the bundles hold different kinds of data)")
-            opts = dict(opts, tc=a.tc, jitter=not a.no_jitter, jitter_lag=_jitter_lag(a.jitter_lag), pixel=a.pixel)
+            opts = dict(opts, freezing_T=a.freezing_temperature, jitter=not a.no_jitter,
+                        jitter_lag=_jitter_lag(a.jitter_lag), pixel=a.pixel)
             llb.reduce(a.runs, a.out, name=a.name, opts=opts)
         else:
             opts.update(jitter=not a.no_jitter, jitter_lag=_jitter_lag(a.jitter_lag))
-            red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, Tc=a.tc, workers=a.workers, name=a.name,
-                       layer_factor=a.layer_factor, order=a.order, opts=opts)
+            red.reduce(a.runs, a.out, volume=not a.no_volume, every=a.every, freezing_T=a.freezing_temperature,
+                       workers=a.workers, name=a.name, layer_factor=a.layer_factor, order=a.order, opts=opts)
     elif a.cmd == "verify":
         if a.every < 1:
             raise SystemExit("--every must be 1 or more")

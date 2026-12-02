@@ -1064,7 +1064,7 @@ def _reduce_run(run_dir, sd, rid, opts=None):
         head = llb_head.MarsHead(hamr, {c: np.asarray(trj[c], dtype=np.float64)
                                         for c in llb_head.MarsHead.COLUMNS})
         # the standard write analysis, over the grain series just stored (grains.i16 / .f32 in sd)
-        _red.write_analysis(head, e, lead, sd, opts.get("tc"), opts.get("thresholds"))
+        _red.write_analysis(head, e, lead, sd, opts.get("freezing_T"), opts.get("thresholds"))
     _red.log(f"  {F} frames x {N} cells: {len(keep)} kept, {len(bits)} bits, {len(trj['time'])} trajectory rows")
     return e
 
