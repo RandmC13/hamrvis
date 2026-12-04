@@ -19,7 +19,7 @@ const { chromium } = require("playwright");
       const T = window.HV_TEST, S = T.S, c = document.querySelector("#lane-map > canvas"), r = c.getBoundingClientRect();
       const w = c.clientWidth, h = r.height, V = T.filmScale(w, h);
       return { x0: S.win.x0, x1: S.win.x1, y0: V.y0, y1: V.y1, sx: V.sx, sy: V.sy, w, h, left: r.left + c.clientLeft, top: r.top,
-               ysec: S.ysec, sel: S.sel, dspan: S.dspan, L: T.D[S.stage].e.size_nm, mini: !document.getElementById("overview").hidden,
+               ysec: S.ysec, sel: S.sel, pixel: T.pixelNm(), dspan: S.dspan, L: T.D[S.stage].e.size_nm, mini: !document.getElementById("overview").hidden,
                hint: !!document.getElementById("nav-hint"), fitShown: !document.getElementById("zoom-fit").hidden,
                help: getComputedStyle(document.getElementById("navhelp-pop")).display !== "none" };
     }); };
@@ -48,7 +48,7 @@ const { chromium } = require("playwright");
 
     // shift + drag: zoom to the box drawn
     v = await view();
-    const b0 = [v.left + 0.3 * v.w, v.top + 0.3 * v.h], b1 = [v.left + 0.5 * v.w, v.top + 0.55 * v.h], box = [film(v, ...b0), film(v, ...b1)];
+    const b0 = [v.left + 0.3 * v.w, v.top + 0.3 * v.h], b1 = [v.left + 0.6 * v.w, v.top + 0.5 * v.h], box = [film(v, ...b0), film(v, ...b1)];
     await page.keyboard.down("Shift");
     await page.mouse.move(...b0); await page.mouse.down(); await page.mouse.move(...b1, { steps: 6 }); await page.mouse.up();
     await page.keyboard.up("Shift");

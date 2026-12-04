@@ -41,7 +41,7 @@ async function tryBuf(path) { try { return await getBuf(path); } catch (e) { ret
 // ------------------------------------------------------------------------------------------------ state
 const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", layer: 0, smooth: 1, sel: -1, hov: -1, ysec: 0,
             z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
-            win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, follow: true,
+            win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, laneH: null, follow: true,
             lag: { mode: "inferred", custom: 0, centres: "" },     // freeze lag used to score the write (viewer state only)
             units: "si",                                              // "si" or "industry" (see U)
             comp: null, matLines: false };                            // component selected (null: the run's first with its own analysis); material outlines
@@ -555,11 +555,11 @@ function putImage(ctx, im, w, yTop, yBot, smooth = false) {
 const MIN_FILM_PX = 120;
 const span = () => S.win.x1 - S.win.x0;
 const laneW = () => $("axis-top").clientWidth || 1000;            // width of the lanes (the axis has the same)
-const isDefaultWindow = () => S.win.x0 === 0 && S.win.x1 === S.dspan && S.y0 === 0;
+const isDefaultWindow = () => S.win.x0 === 0 && S.win.x1 === S.dspan && S.y0 === 0 && !S.laneH;
 function fitWindow() {                                            // the view a run opens on: all of it if readable
   S.dspan = Math.min(Lx(), laneW() * Ly() / MIN_FILM_PX);
   S.win = { x0: 0, x1: S.dspan };
-  S.y0 = 0;
+  S.y0 = 0; S.laneH = null;
 }
 // widest window: the whole film in x, or wider (centred, blank at the sides) when the film is too tall for its lane
 const maxSpan = () => Math.max(Lx(), Ly() * laneW() / filmH(laneW()));
@@ -579,19 +579,25 @@ function zoomAt(x, factor, y = null) {
   redraw();
 }
 const resetView = () => { fitWindow(); redraw(); };                         // the opening view
-function wholeFilm() { S.follow = false; const n = maxSpan(); S.win = { x0: (Lx() - n) / 2, x1: (Lx() + n) / 2 }; S.y0 = 0; redraw(); }
-// zoom to a box (film coordinates) at the true aspect ratio: the larger of its width and its height decides
-function zoomBox(xa, xb, ya, yb, h) {
+function wholeFilm() { S.follow = false; S.laneH = null; const n = maxSpan(); S.win = { x0: (Lx() - n) / 2, x1: (Lx() + n) / 2 }; S.y0 = 0; redraw(); }
+// zoom to a box (film coordinates) at the true aspect ratio: the film lanes take the box's shape, so the box fills
+// them; within the height limits of a lane, else the larger of its width and its height decides. The opening view
+// (⌂) and the whole film give the lanes their own height back.
+function zoomBox(xa, xb, ya, yb) {
   S.follow = false;
-  const w = laneW(), cx = (xa + xb) / 2, cy = (ya + yb) / 2, n = Math.max(Math.abs(xb - xa), Math.abs(yb - ya) * w / h);
+  const w = laneW(), bw = Math.abs(xb - xa), bh = Math.abs(yb - ya), cx = (xa + xb) / 2, cy = (ya + yb) / 2;
+  const want = Math.round(w * bh / Math.max(bw, 2 * pixelNm()));
+  const h = S.laneH = Math.max(MIN_FILM_PX / 2, Math.min(Math.max(ownFilmH(w), Math.round(.6 * innerHeight)), want));
+  const n = h === want ? bw : Math.max(bw, bh * w / h);           // y takes the rounding of the height to whole pixels
   setWindow(cx - n / 2, cx + n / 2);
   setY(cy - h / (w / span()) / 2);
   redraw();
 }
-function filmH(w) {
+function ownFilmH(w) {                                           // a film lane's height in the opening view
   const h = Math.round(w * Ly() / S.dspan);
   return Ly() > Lx() ? Math.min(h, Math.round(.6 * innerHeight)) : h;
 }
+const filmH = w => S.laneH || ownFilmH(w);                        // after a zoom box: the box's shape
 function filmScale(w, h) {
   const sx = w / span(), sy = sx, vis = h / sy, fits = Ly() * sy <= h + 1;
   const y0 = fits ? (Ly() - vis) / 2 : Math.max(0, Math.min(Ly() - vis, S.y0));
@@ -1322,7 +1328,7 @@ function buildLanes() {
       if (d0.mode !== "box" || !d0.moved) return;
       const [px, py] = pos(ev), V = filmScale(d0.w, d0.h), fy = q => (d0.h - q) / V.sy + V.y0;
       if (Math.abs(px - d0.px) < 4 && (!L.scroll || Math.abs(py - d0.py) < 4)) return;   // too small to mean a box
-      if (L.scroll) zoomBox(XI(d0.px, d0.w), XI(px, d0.w), fy(d0.py), fy(py), filmH(laneW()));
+      if (L.scroll) zoomBox(XI(d0.px, d0.w), XI(px, d0.w), fy(d0.py), fy(py));
       else { S.follow = false; setWindow(Math.min(XI(d0.px, d0.w), XI(px, d0.w)), Math.max(XI(d0.px, d0.w), XI(px, d0.w))); }
     };
     L.canvas.addEventListener("pointerup", endDrag);
@@ -1565,6 +1571,8 @@ function drawSt() {
   sec.hidden = !(d.g && d.nF > 1 && d.e.hamr);
   if (sec.hidden) return;
   const c = $("st"), rows = stRows(d), left = 44, top = 16, bot = 20;
+  c.hidden = !rows.length;
+  if (!rows.length) { $("st-meta").textContent = "no erased grains (lowest |m| never below the erase threshold): tick all grains to see every grain"; return; }   // e.g. a cap held ordered by exchange
   const rowH = Math.min(8, 520 / rows.length), H = top + bot + rowH * rows.length;
   const { ctx, w, h } = fit(c, H), pw = w - left - 4;
   const key = `${S.stage}|${cur().comp}|${S.stAll}|${S.colour}|${rows.length}|${document.documentElement.dataset.theme || ""}`;
@@ -2295,6 +2303,6 @@ async function main() {
   await setStage(S.M.byId[want] ? want : any.id);
   window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (S.M.byId[h] && h !== S.stage) setStage(h); });
 }
-window.HV_TEST = { MAT_COLOURS, scoreGrains, scoreOf, lagOf, applyLag, S, D, REC, LUT, grainAt, cellParts, stageFacts, drawInspector, timeText,
+window.HV_TEST = { MAT_COLOURS, pixelNm, scoreGrains, scoreOf, lagOf, applyLag, S, D, REC, LUT, grainAt, cellParts, stageFacts, drawInspector, timeText,
                    filmTip, drawAll, seek, nearestSnap, smoothed, filmScale, filmH, laneW, lanes: () => LANES };   // read back by the tests
 main();

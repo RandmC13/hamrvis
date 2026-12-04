@@ -297,7 +297,9 @@ Controls that do not apply to the run or its data are hidden or greyed out.
 Every lane shows the same x range of the film, and the film lanes (Film, Stray B_z) always show it at its true aspect
 ratio: one nm is as long in y as in x. Scroll on a lane to zoom about the pointer (a trackpad pinch does the same),
 drag to pan, shift + drag to zoom to the box drawn, double-click to zoom in; on the film lanes these work in x and y
-together, on the others in x. The − + buttons zoom about the middle of the view and ⌂ (or 0) goes back to the view the run
+together, on the others in x. A box on a film lane shows exactly what it holds: the film lanes take its shape (up to
+60 % of the window's height, or their own height if that is more; a taller box is fitted by its height), and 0 or F
+gives them their own height back. The − + buttons zoom about the middle of the view and ⌂ (or 0) goes back to the view the run
 opened on. That view holds the whole film unless the film is too long to read at full width or taller than its lane;
 then a ↔ button (or F) shows the whole film, smaller, centred in the lane with the lane's background around it. A film too flat to read at full width opens on its first part; a film
 taller than its lane shows part of its height, with a scroll bar at the right edge and its y range under the lane.

@@ -40,7 +40,8 @@ class ViewerNavigation(unittest.TestCase):
         for name, s in S.items():
             with self.subTest(scenario=scenario, step=name):
                 self.assertAlmostEqual(s["sx"], s["sy"], delta=1e-9 * s["sx"], msg="x and y scales differ")
-                self.assertAlmostEqual(s["h"], o["h"], delta=0.5 if name != "whole-centred" else 1e9, msg="the lane changed height")
+                self.assertAlmostEqual(s["h"], o["h"], delta=0.5 if name not in ("whole-centred", "box", "dblclick") else 1e9,
+                                       msg="the lane changed height")   # a box gives the lane its shape until 0 or F
         self.assertTrue(o["hint"], "no navigation hint on first view")
         self.assertFalse(o["help"], "the controls list shows without hovering ?")
         self.assertTrue(S["help-hover"]["help"], "hovering ? does not show the controls")
@@ -62,10 +63,12 @@ class ViewerNavigation(unittest.TestCase):
         b = S["box"]
         (xa, ya), (xb, yb) = b["box"]
         self.assertLessEqual(b["x0"], min(xa, xb) + 1e-6); self.assertGreaterEqual(b["x1"], max(xa, xb) - 1e-6)
-        self.assertLessEqual(b["y0"], min(ya, yb) + 1e-6); self.assertGreaterEqual(b["y1"], max(ya, yb) - 1e-6)
+        self.assertLessEqual(b["y0"], min(ya, yb) + 1 / b["sy"]); self.assertGreaterEqual(b["y1"], max(ya, yb) - 1 / b["sy"])
         self.assertLess(b["x1"] - b["x0"], d["x1"] - d["x0"], "the box did not zoom in")
-        self.assertTrue(abs(b["x1"] - b["x0"] - abs(xb - xa)) < 1e-6 or abs(b["y1"] - b["y0"] - abs(yb - ya)) < 1e-6 or b["y0"] <= 0 or b["y1"] >= Ly,
-                        "the box does not fill the view in x or y")
+        # the film lanes take the box's shape, so the box fills the view in x and y (lane heights are whole pixels)
+        self.assertAlmostEqual(b["x1"] - b["x0"], max(abs(xb - xa), 2 * b["pixel"]), delta=1e-6 * abs(xb - xa),
+                               msg="the box does not fill the view in x")   # nor narrower than two pixels of the data
+        self.assertAlmostEqual(b["y1"] - b["y0"], abs(yb - ya), delta=1 / b["sy"], msg="the box does not fill the view in y")
 
         c = S["dblclick"]
         self.assertAlmostEqual(c["x1"] - c["x0"], c["span0"] / 2, delta=1e-6 * c["span0"])
@@ -73,6 +76,7 @@ class ViewerNavigation(unittest.TestCase):
 
         for k in ("key-0", "section", "click"):
             self.assertEqual((S[k]["x0"], S[k]["x1"]), (0, o["dspan"]), f"{k}: not the opening view")
+            self.assertEqual(S[k]["h"], o["h"], f"{k}: the film lane does not have its own height back")
         f = S["key-f"]
         self.assertLessEqual(f["x0"], 1e-9); self.assertGreaterEqual(f["x1"], Lx - 1e-9)
         self.assertLessEqual(f["y0"], 1e-9); self.assertGreaterEqual(f["y1"], Ly - 1e-9)

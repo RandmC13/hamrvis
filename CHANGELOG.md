@@ -9,6 +9,18 @@ Added:
   before writing it counts from its log's first to last time stamp, and the total reads "at least"). Reduce a run
   again to see it.
 
+Changed:
+
+- Shift + drag zooms to exactly the box drawn: the film lanes take the box's shape (still at the true aspect ratio), up
+  to a lane height of 60 % of the window or the lane's own, whichever is larger; a box beyond that is fitted by its
+  larger side as before. 0 (⌂) and F give the lanes their own height back; scrolling keeps the shape the box gave.
+
+Fixed:
+
+- A component never erased (a cap held ordered by exchange) left the space–time panel with no grains, and the error
+  stopped the redraw: the grain inspector kept the previous component's plots. The panel now says that no grain was
+  erased and offers all grains.
+
 ## 1.2.0 (2026-11-30)
 
 Added:
