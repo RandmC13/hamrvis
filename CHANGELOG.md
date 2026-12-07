@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 (unreleased)
+## 1.3.0 (2026-12-07)
 
 This release takes in the per-track write analysis, transition jitter and MARS/LLB support contributed by Ewan
 Rannala. The write analysis is a new model: a run reduced again gets different write-analysis numbers (categories,

@@ -17,7 +17,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) · [Preparing VAMPI
 hamrvis needs Python 3.8 or newer and numpy 1.17 or newer; nothing else. The viewer runs in any current browser.
 
 ```bash
-pip install "git+https://github.com/RandmC13/hamrvis.git@hamrvis-v1.2.1"   # a release
+pip install "git+https://github.com/RandmC13/hamrvis.git@hamrvis-v1.3.0"   # a release
 # or from a clone:
 git clone https://github.com/RandmC13/hamrvis.git && cd hamrvis && pip install .
 ```
