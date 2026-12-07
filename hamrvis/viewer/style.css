@@ -120,7 +120,6 @@ button, select, input { font: inherit; color: inherit; }
 .lane-opt { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-weight: 400; font-size: 12px; color: var(--muted); cursor: pointer; }
 .lane canvas { display: block; width: 100%; box-sizing: border-box; border: solid var(--lane); border-width: 0 8px; background: var(--lane); border-radius: 3px; }   /* inner margin, the same on every lane and axis */
 .note { grid-column: 2; display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 12px; color: var(--muted); padding: 3px 2px 0; min-height: 1.4em; }
-p.note { display: block; }   /* a paragraph of notes reads as text, not as the lanes' row of items */
 .axis { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); }
 .axis canvas { display: block; width: 100%; box-sizing: border-box; border: solid transparent; border-width: 0 8px; height: 22px; grid-column: 2; }
 .axis span { font-size: 12px; color: var(--muted); padding-top: 3px; }
@@ -277,6 +276,10 @@ details.how b { color: var(--ink); font-weight: 600; }
 .formula sub { font-size: 70%; }
 #inspector .facts dd { white-space: nowrap; }   /* values on one line; the labels wrap instead */
 .jit-src { color: var(--muted); font-size: 13px; margin: 4px 0 10px; }
+.factrow, .fig p.factrow { max-width: none; } .factrow { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0 10px; font-size: 13px; color: var(--muted); }
+.factrow b { color: var(--ink); font-weight: 600; } .factrow .hint { font-style: italic; }
+details.fold summary { cursor: pointer; } details.fold summary h3 { display: inline; }
+#analysis > .fig, .figs + .figs { margin-top: 18px; }   /* chart groups and the components table apart */
 .stat b .ok { color: var(--ok); font-size: 60%; } .stat b .bad { color: var(--bad); font-size: 60%; }
 /* Terms and metrics: term on the left, its description beside it, both left-aligned */
 details.terms h4 { margin: 14px 0 4px; font-size: 13px; font-weight: 650; color: var(--ink); }

@@ -145,6 +145,12 @@ Viewer:
   down-track profile with the window's own-write bit cells beneath as a constant spatial reference; the
   *How each transition is found* whole-track chart draws the written bit cells at the stored lag (VAMPIRE films and
   MARS/LLB).
+- The write analysis is laid out as data: the jitter figures are a row of values with short labels (their
+  definitions are in *Terms and metrics*), the explanations (write windows, where the jitter numbers come from, the
+  re-read, the components table) are in *How these are worked out*, the decision-plot axes sit under *Decision
+  positions*, *Decision temperature vs track offset* and *Score against lag* share a row, and *How each transition is
+  found* is folded until opened (clicking a transition opens it). The components table gives the number of grains
+  behind each delay.
 
 Fixed:
 

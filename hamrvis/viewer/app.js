@@ -2005,7 +2005,6 @@ function drawAnalysis() {
   const sub = x => `<sub>${x}</sub>`;
   const P = d.part, many = comps(e).length > 1;
   sec.innerHTML = subHtml(`<h2>Write analysis${many && P ? `: ${P.own ? P.label : `${comps(e)[0].name} (the recording layer; ${P.label} has no analysis of its own)`}` : ""}${d.views.length > 1 ? ` · ${windowText(d, e)}` : ""}</h2>
-    ${d.views.length > 1 ? `<p class="note">This run writes ${d.views.length} tracks in separate write windows; one analysis per window (its own T_f, freeze lag, decisions and jitter) — the others are in the write-window control above.</p>` : ""}
     ${olderBundle(S.M) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "an older hamrvis"} (bundle format ${S.M.version || 1}), before the write analysis of hamrvis ${ANALYSIS_MODEL} (per-track write windows, hot windows, |m| levels from the
       write): its write numbers may differ. Reduce the run again, or run <code>hamrvis jitter</code> on the bundle, for
       current numbers.</p>` : ""}
@@ -2024,21 +2023,21 @@ function drawAnalysis() {
       ${opt("centres", "from bit centres", ` <input type="text" id="lag-centres" value="${S.lag.centres}" placeholder="x of bit 1, 2, … (nm)" aria-label="bit centre positions (nm)">`)}
       <span class="lagnow">in use: ${fmt(L.lag, 2)} nm</span>
     </div>
-    <div class="axctl" role="group" aria-label="Decision-plot axes">
-      <b>Axes</b>
-      <span class="axrow">behind laser (nm) ${axNum("ax-xlo", axS.x.auto ? 0 : axS.x.lo, axS.x.auto, "x minimum (nm)")} – ${axNum("ax-xhi", axS.x.auto ? axR.xmax : axS.x.hi, axS.x.auto, "x maximum (nm)")}
-        <label class="axauto"><input type="checkbox" id="ax-xauto" ${axS.x.auto ? "checked" : ""}> auto</label></span>
-      <span class="axrow">off track centre (nm) ${axNum("ax-ylo", axS.y.auto ? -axR.ymax : axS.y.lo, axS.y.auto, "y minimum (nm)")} – ${axNum("ax-yhi", axS.y.auto ? axR.ymax : axS.y.hi, axS.y.auto, "y maximum (nm)")}
-        <label class="axauto"><input type="checkbox" id="ax-yauto" ${axS.y.auto ? "checked" : ""}> auto</label></span>
-      <button id="ax-reset" type="button">reset axes</button>
-    </div>
     <div class="figs">
       <div class="fig wide"><h3>Decision positions</h3><svg id="scatter" role="img" aria-label="Decision positions"></svg>
-        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span>${swGood(switchFit(d)) ? `<span><i class="line" style="border-top-color:var(--bad)"></i>T_sw (50 % switched, at the lag in use)</span>` : ""}<span><i class="line"></i>T_f ${U.temp(F.T)} isotherm</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${U.temp(e.jitter.measured_lag.T_write_K)} isotherm (where the transitions lie)</span>` : ""}</div></div>
-      <div class="fig wide"><h3>Decision temperature vs track offset</h3><svg id="tdy" role="img" aria-label="Decision temperature vs distance from the track centre"></svg>
-        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span><span><i class="line"></i>T_f ${U.temp(F.T)}</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${U.temp(e.jitter.measured_lag.T_write_K)} (where the transitions lie)</span>` : ""}<span><i class="line" style="border-top-style:dashed;border-top-color:var(--muted)"></i>track edge TW/2</span><span>grains that did not cool back above the settled limit never decide, so they are not here</span></div></div>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span>${swGood(switchFit(d)) ? `<span><i class="line" style="border-top-color:var(--bad)"></i>T_sw (50 % switched, at the lag in use)</span>` : ""}<span><i class="line"></i>T_f ${U.temp(F.T)} isotherm</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${U.temp(e.jitter.measured_lag.T_write_K)} isotherm (where the transitions lie)</span>` : ""}</div>
+        <div class="axctl" role="group" aria-label="Decision-plot axes">
+          <b>Axes</b>
+          <span class="axrow">behind laser (nm) ${axNum("ax-xlo", axS.x.auto ? 0 : axS.x.lo, axS.x.auto, "x minimum (nm)")} – ${axNum("ax-xhi", axS.x.auto ? axR.xmax : axS.x.hi, axS.x.auto, "x maximum (nm)")}
+            <label class="axauto"><input type="checkbox" id="ax-xauto" ${axS.x.auto ? "checked" : ""}> auto</label></span>
+          <span class="axrow">off track centre (nm) ${axNum("ax-ylo", axS.y.auto ? -axR.ymax : axS.y.lo, axS.y.auto, "y minimum (nm)")} – ${axNum("ax-yhi", axS.y.auto ? axR.ymax : axS.y.hi, axS.y.auto, "y maximum (nm)")}
+            <label class="axauto"><input type="checkbox" id="ax-yauto" ${axS.y.auto ? "checked" : ""}> auto</label></span>
+          <button id="ax-reset" type="button">reset axes</button>
+        </div></div>
       ${ft && ft.n ? `<div class="fig wide"><h3>Freezing temperature</h3><svg id="freet" role="img" aria-label="Freezing temperature distribution"></svg>
         <div class="figkey"><span><i class="dist"></i>f(T_dec), settled on-track grains</span><span><i class="line solid"></i>P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw) fitted at the lag in use${swGood(switchFit(d)) ? "" : " (dotted: a poor description)"}</span><span><i style="background:var(--ok)"></i>share switched to intended per 10 K (faint: under 5 grains)</span><span><i class="line"></i>T_f ${U.temp(F.T)}</span></div></div>` : ""}
+      <div class="fig"><h3>Decision temperature vs track offset</h3><svg id="tdy" role="img" aria-label="Decision temperature vs distance from the track centre"></svg>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span><span><i class="line"></i>T_f ${U.temp(F.T)}</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${U.temp(e.jitter.measured_lag.T_write_K)} (where the transitions lie)</span>` : ""}<span><i class="line" style="border-top-style:dashed;border-top-color:var(--muted)"></i>track edge TW/2</span></div></div>
       <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Erased grains matching their intended bit against the freeze lag"></svg>
         <div class="figkey"><span><i class="line solid"></i>lag in use</span><span><i class="line"></i>${given ? "from the given freezing T" : "inferred from T<sub>f</sub>"}</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>measured from the transitions (± error)</span>` : ""}</div></div>
       <div class="fig"><h3>Outcome by head field at decision</h3><div class="tablewrap"><table>
@@ -2049,6 +2048,7 @@ function drawAnalysis() {
     ${jitterBlock(e, L)}
     ${componentTable(e)}
     <details class="how"><summary>How these are worked out</summary><ul>
+      ${d.views.length > 1 ? `<li><b>Write windows</b>: this run writes ${d.views.length} tracks in separate write windows, each analysed on its own (its own T${sub("f")}, freeze lag, decisions and jitter); the write-window control above switches between them.</li>` : ""}
       <li><b>Bit cells</b>: bit b of a track covers ${p.lead ? `${fmt(p.lead)} nm + ` : ""}b·BL − lag(dy) ≤ x &lt; ${p.lead ? `${fmt(p.lead)} nm + ` : ""}(b + 1)·BL − lag(dy), lag(dy) = √(lag² − (σ${sub("x")}/σ${sub("y")})² dy²): curved like the T${sub("f")} isotherm (dy: distance from the track centre)${p.lead ? "; hamr:lead-in-length before the first bit" : ""}.</li>
       <li><b>Freeze lag</b>: the distance behind the laser centre at which the track centre cools to the freezing temperature,
         <div class="formula">lag = σ${sub("x")} √( 2 ln[ (T${sub("max")} − T${sub("min")}) / (T${sub("f")} − T${sub("min")}) ] )</div></li>
@@ -2064,17 +2064,19 @@ function drawAnalysis() {
         <b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction, counting from the start of the hot window on (an erased grain that never fell below it decides at its lowest |m|).
         ${th.auto ? `Both levels come from this write: ${fmt(100 * (th.heated - th.auto.floor) / (th.auto.cold - th.auto.floor), 0)} % and ${fmt(100 * (th.decision - th.auto.floor) / (th.auto.cold - th.auto.floor), 0)} % of the way from the |m| floor the hottest grains reach (${th.auto.floor}; above 0 when a layer of higher Curie temperature stays ordered) to the cold |m| (${th.auto.cold}).` : ""}`
       : `<li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Erased</b>: |m| fell below ${th.heated} and the grain lost its direction, so the laser erased its previous state.`}
-        <b>Undecided</b>: |final m${sub("z")}| &lt; ${th.settled}. <b>Reversal</b>: |B| &lt; ${th.full_field} B${sub("peak")}.</li>
+        <b>Undecided</b>: |final m${sub("z")}| &lt; ${th.settled}; such a grain never decides, so the decision charts leave it out. <b>Reversal</b>: |B| &lt; ${th.full_field} B${sub("peak")}.</li>
       <li><b>Head field</b> is the field at the head at the decision moment, so a grain decided outside the field box counts by it too.</li>
       ${e.jitter ? `<li><b>Jitter</b> (<code>hamrvis jitter</code>): each transition's detected position is the centre x${sub("0")} of the fit
         m(x) = B + A erf((x − x${sub("0")}) / (√2 w)) to the cross-track mean m${sub("z")} of the on-track pixels (|y − track centre| ≤ TW/2) at the last frame,
-        between the middles of the runs either side; intended position b·BL − lag. Jitter = std of detected − intended; their mean is the offset.</li>
+        between the middles of the runs either side; intended position b·BL − lag. Jitter = std of detected − intended; their mean is the offset. ${jitterSource(e.jitter)}</li>
       <li><b>Side-track erasure</b>: for grains ordered (|m${sub("z")}| ≥ ${th.settled}) before the laser came near them and at the end, erased = 1 − mean(sign before × sign after)
         in each |dy| bin: 0 kept, about 1 randomised or rewritten. Written = mean(sign after × intended). Half-widths: where each falls through 0.5.</li>` : ""}
       ${many ? `<li><b>Components</b>: the magnetic materials of the same heights (and core–shell size) form one component; each has its own grain series
         (grain:material-magnetisation) and is analysed as above with its own |m| levels, freezing T and lag. VAMPIRE's laser has no z dependence, so every component of a grain
         sees the same temperature: their differences come from the materials. <b>Order lost</b>: the laser temperature at the grain centre where the stretch of |m| below its erased level that holds its lowest |m| began.
-        <b>Parallel</b>: a component's final m${sub("z")} has the sign of its grain's recording layer (both settled). <b>Delay</b>: how long after the recording layer it was decided.</li>` : ""}
+        <b>Parallel</b>: a component's final m${sub("z")} has the sign of its grain's recording layer (both settled). <b>Delay</b>: how long after the recording layer it was decided (negative: before), median over the grains where both are decided.
+        The table gives medians over each component's grains; its ✓ counts erased grains written as intended at the recording layer's lag (the bits are the same for every component).</li>` : ""}
+      ${e.jitter && (e.jitter.reanalyses || []).length ? `<li><b>Re-read</b>: the track's profile at the end of a later adjacent write. No write to the track happens then, so it has no lag, jitter or transitions (those shown are the write's): it shows what the adjacent write did to the profile.</li>` : ""}
     </ul></details>
     ${termsBlock(e)}
 `);
@@ -2095,6 +2097,7 @@ function drawAnalysis() {
   $("ax-ylo").onchange = () => axApply("y"); $("ax-yhi").onchange = () => axApply("y");
   $("ax-xauto").onchange = ev => axAuto("x", ev.target.checked); $("ax-yauto").onchange = ev => axAuto("y", ev.target.checked);
   $("ax-reset").onclick = () => { S.ax.x = { auto: true, lo: null, hi: null }; S.ax.y = { auto: true, lo: null, hi: null }; drawAnalysis(); };
+  const how = $("jit-how"); if (how) how.ontoggle = () => { S.jitHow = how.open; if (how.open) drawJitterFit(d); };   // drawn at full width once open
   sec.querySelectorAll('input[name="ram"]').forEach(r => r.onchange = () => { S.reSel = +r.value; drawReanalysis(d); });
   drawLagScan(d, L.lag);
   drawScatter(d, an);
@@ -2119,17 +2122,12 @@ function componentTable(e) {
   const rows = C.map(c => { const s = c.summary;
     return `<tr><td>${c.name}</td><td class="num">${n(c)}</td><td class="num">${U.temp(s.freezing.T)}</td><td class="num">${fmt(s.freeze_lag_nm, 2)} nm</td>
       <td class="num">${U.temp(s.T_lost_median)}</td><td class="num">${fmt(s.minM_median, 3)}</td>
-      <td class="num">${s.parallel ? `${s.parallel.n} / ${s.parallel.of}` : "–"}</td><td class="num">${s.delay_ps_median != null ? `${fmt(s.delay_ps_median, 2)} ps (${fmt(s.delay_nm_median, 2)} nm)` : "–"}</td>
+      <td class="num">${s.parallel ? `${s.parallel.n} / ${s.parallel.of}` : "–"}</td><td class="num">${s.delay_ps_median != null ? `${fmt(s.delay_ps_median, 2)} ps (${fmt(s.delay_nm_median, 2)} nm)${s.delay_n != null ? ` · ${s.delay_n} grain${s.delay_n === 1 ? "" : "s"}` : ""}` : "–"}</td>
       <td class="num">${s.written ? `${s.correct} / ${s.written}` : "–"}</td></tr>`; }).join("");
-  const follow = C.slice(1).filter(c => c.summary.parallel && c.summary.parallel.of).map(c => { const s = c.summary;
-    return `${c.name} ends parallel to the recording layer in ${s.parallel.n} of ${s.parallel.of} grains` +
-      (s.delay_ps_median != null ? ` and is decided a median ${fmt(Math.abs(s.delay_ps_median), 2)} ps ${s.delay_ps_median < 0 ? "before" : "after"} it` +
-        (s.delay_n != null ? ` (${s.delay_n} grain${s.delay_n === 1 ? "" : "s"} where both are decided)` : "") : ""); });
   return `<div class="fig"><h3>Components</h3><div class="tablewrap"><table>
     <thead><tr><th>Component</th><th class="num">${mk("Erased grains", "i")}</th><th class="num">${mk("Freezing T", "i")}</th><th class="num"><span title="the lag this component's own freezing T would give; every component is scored at the recording layer's">${mk("Own lag", "i")}</span></th>
       <th class="num">${mk("Order lost at", "i")}</th><th class="num">${mk("Lowest |m|", "r")}</th><th class="num">${mk("Parallel", "i")}</th><th class="num">${mk("Delay", "i")}</th><th class="num">${mk("✓", "i")}</th></tr></thead>
-    <tbody>${rows}</tbody></table></div>
-    <p class="note">Medians over the component's grains; ✓: erased grains written as intended, at the recording layer's lag (the bits are the same for every component). ${follow.join("; ")}${follow.length ? "." : ""}</p></div>`;
+    <tbody>${rows}</tbody></table></div></div>`;
 }
 // share of erased grains matching their bit at each lag from 0 to 3 bits (or twice the inferred lag)
 function drawLagScan(d, now) {
@@ -2361,6 +2359,13 @@ function svgPath(points, toX, toY) {
   return d;
 }
 
+// Where the jitter numbers come from, for "How these are worked out".
+function jitterSource(result) {
+  if (!result) return "";
+  const notes = [result.note, (result.summary || {}).note].filter(Boolean).map(n => ` ${n}${/[.!?]$/.test(n) ? "" : "."}`).join("");
+  return `These numbers are from <code>${result.computed_by || "hamrvis jitter"}</code> (hamrvis ${result.hamrvis_version}${result.date ? `, ${result.date}` : ""}).${notes}`;
+}
+
 // The section's HTML: where the numbers come from, the headline stats, and the empty charts drawJitter() fills.
 // lagInUse is lagOf(run): the viewer's freeze lag, which may differ from the one the results were computed at.
 function jitterBlock(run, lagInUse) {
@@ -2376,29 +2381,28 @@ function jitterBlock(run, lagInUse) {
     : "given with --lag";
   const lagNote = Math.abs((lagInUse.lag || 0) - result.lag_nm) > 0.005
     ? ` The lag in use above (${fmt(lagInUse.lag, 2)} nm) differs: these numbers are at ${fmt(result.lag_nm, 2)} nm (hamrvis jitter --lag changes it).` : "";
-  const source = `<p class="jit-src">From <code>${result.computed_by || "hamrvis jitter"}</code>
-    (hamrvis ${result.hamrvis_version}${result.date ? `, ${result.date}` : ""}), at freeze lag ${fmt(result.lag_nm, 2)} nm (${lagDescription})${result.skip_first ? `, first ${result.skip_first} transition(s) of each track left out` : ""}.${lagNote}</p>`;
+  const source = `<p class="factrow"><span><b>At freeze lag</b> ${fmt(result.lag_nm, 2)} nm (${lagDescription})</span>${result.skip_first ? `<span><b>Left out</b> first ${result.skip_first} transition(s) of each track</span>` : ""}</p>${lagNote ? `<p class="warn">${lagNote.trim()}</p>` : ""}`;
 
   const stat = (value, label) => `<div class="stat"><b>${value}</b><span>${label}</span></div>`;
   const stats = [];
   if (measured) stats.push(stat(`${U.temp(measured.T_write_K)} ± ${fmt(measured.T_write_err_K, 0)} ${U.tempUnit()}`,
-    `write temperature T<sub>write</sub>: the transitions lie on this isotherm (measured lag ${fmt(measured.lag_nm, 2)} ± ${fmt(measured.err_nm, 2)} nm against ${fmt(measured.T_f_lag_nm, 2)} nm at T<sub>f</sub> ${fmt(measured.T_f, 0)} K)`));
+    `write temperature T<sub>write</sub> · lag ${fmt(measured.lag_nm, 2)} ± ${fmt(measured.err_nm, 2)} nm (T<sub>f</sub>: ${fmt(measured.T_f_lag_nm, 2)} nm)`));
   stats.push(stat(summary.jitter_nm != null ? `${fmt(summary.jitter_nm, 2)} nm` : "–",
-    `jitter: σ of the transition positions about their mean${summary.relative_uncertainty != null ? ` (± ${fmt(100 * summary.relative_uncertainty, 0)} %)` : ""} · ${summary.detected ?? 0} of ${summary.transitions ?? 0} transitions`));
+    `jitter${summary.relative_uncertainty != null ? ` (± ${fmt(100 * summary.relative_uncertainty, 0)} %)` : ""} · ${summary.detected ?? 0} of ${summary.transitions ?? 0} transitions`));
   if (thermal) {
     const difference = thermal.difference_pct != null   // green within 25 % of the prediction
       ? ` <span class="${Math.abs(thermal.difference_pct) <= 25 ? "ok" : "bad"}">(measured ${withSign(thermal.difference_pct, 0)} %)</span>` : "";
     stats.push(stat(`${fmt(thermal.predicted_nm, 2)} nm${difference}`,
-      `thermal model σ<sub>T</sub>/|dT/dx| = ${fmt(thermal.sigma_T_K, 1)} K / ${fmt(thermal.gradient_K_per_nm, 2)} K/nm (σ<sub>T</sub> of ${thermal.n} grains' T<sub>dec</sub>, gradient at ${fmt(thermal.at_K, 0)} K)`));
+      `thermal model σ<sub>T</sub>/|dT/dx| · ${fmt(thermal.sigma_T_K, 1)} K / ${fmt(thermal.gradient_K_per_nm, 2)} K/nm, ${thermal.n} grains`));
   }
   if (result.lag_source !== "measured")              // at the measured lag the mean position is 0 by construction
     stats.push(stat(summary.offset_nm != null ? `${withSign(summary.offset_nm, 2)} nm` : "–",
-      "mean position − intended: how far the transitions sit from the bit boundaries of this lag (not jitter)"));
+      "mean position − intended"));
   stats.push(stat(nm(erasure.erased_beyond_edge_nm),
-    `erasure past the track edge (erased to |dy| ${nm(erasure.erase_half_width_nm, 1)}; edge ${fmt(hamr.TW / 2, 1)} nm)`));
+    `erased past the track edge · to |dy| ${nm(erasure.erase_half_width_nm, 1)}, edge ${fmt(hamr.TW / 2, 1)} nm`));
   const adjacent = erasure.adjacent_track;
   stats.push(stat(adjacent && adjacent.erased != null ? fmt(adjacent.erased, 2) : "–",
-    `erased in the adjacent track (TW/2 &lt; |dy| ≤ 3TW/2, ${adjacent ? adjacent.n : 0} grains)${erasure.not_passed ? ` · ${erasure.not_passed} grains the laser had not passed left out` : ""}`));
+    `erased in the adjacent track · ${adjacent ? adjacent.n : 0} grains${erasure.not_passed ? ` (${erasure.not_passed} not yet passed left out)` : ""}`));
 
   const hasTransitions = (result.transitions || []).length > 0;
   const residualChart = hasTransitions ? `<div class="fig"><h3>Transitions: detected − intended</h3>
@@ -2413,12 +2417,12 @@ function jitterBlock(run, lagInUse) {
       <svg id="jit-curv" role="img" aria-label="Mean transition position against the distance from the track centre"></svg>
       <div class="figkey"><span><i style="background:var(--ink)"></i>measured: mean position in each band of dy, relative to the whole track's (± standard error)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>parabola fit</span><span><i class="line"></i>model: the T<sub>f</sub> isotherm</span></div></div></div>` : "";
   const detectedBy = summary.detector === "erf" ? "centre of the erf fit" : "centre of the change between the end levels (dotted)";
-  const fitCharts = (result.profiles || []).length && hasTransitions ? `<div class="figs"><div class="fig wide"><h3>How each transition is found</h3>
+  const fitCharts = (result.profiles || []).length && hasTransitions ? `<div class="figs"><details class="fig wide fold" id="jit-how" ${S.jitHow ? "open" : ""}><summary><h3>How each transition is found</h3></summary>
       <svg id="jit-prof" role="img" aria-label="Cross-track mean mz along the track with the transitions"></svg>
       <div class="figkey"><span><i class="line solid"></i>mean m<sub>z</sub> across the on-track pixels, last frame</span><span><i class="line solid"></i>top ticks: intended transitions (grey: left out)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>bottom ticks: detected</span><span><i style="background:var(--ok)"></i>bit cell, written +</span><span><i style="background:var(--bad)"></i>written − (at the stored lag ${fmt(result.lag_nm, 2)} nm)</span><span><i class="band"></i>fit window of the selected transition</span></div>
       <svg id="jit-fit" role="img" aria-label="The selected transition's profile and fitted erf"></svg>
       <div class="figkey"><span><i style="background:var(--muted)"></i>mean m<sub>z</sub> of each pixel column</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>detected: ${detectedBy}</span><span><i class="line solid" style="border-top-color:var(--muted)"></i>erf fit B + A erf((x − x<sub>0</sub>)/(√2 w)), for its width</span><span><i class="line"></i>intended: the curved boundary b·BL − lag(dy) averaged across the track</span></div>
-      <p class="jit-src" id="jit-fit-note"></p></div></div>` : "";
+      <p class="factrow" id="jit-fit-note"></p></details></div>` : "";
   const rams = Array.isArray(result.reanalyses) ? result.reanalyses : [];
   const reanalysis = (rams.length && (result.profiles || []).length) ? `<div class="figs"><div class="fig wide">
       <h3>The track's profile, re-read after a later adjacent write</h3>
@@ -2429,14 +2433,11 @@ function jitterBlock(run, lagInUse) {
       </div>
       <svg id="jit-ram" role="img" aria-label="The track's down-track magnetisation in the selected state"></svg>
       <div class="figkey"><span><i class="line solid"></i>selected state: down-track mean m<sub>z</sub> (own write at the last frame of its sweep; a re-read at the later sweep's end)</span><span><i class="line" style="border-top-style:dashed"></i>other state, for comparison</span><span><i style="background:var(--ok)"></i>bit cell, written +</span><span><i style="background:var(--bad)"></i>written − (the own-write cells, at the stored lag ${fmt(result.lag_nm, 2)} nm)</span></div>
-      <p class="jit-src">A re-read carries the profile only: no write to the track happens on that frame, so there is no lag, jitter or transitions there — those above are the write's. It exists to be looked at: the degradation the adjacent write did to the profile.</p>
     </div></div>` : "";
 
   return `<h3>Jitter and side-track erasure</h3>
     ${source}
-    ${result.note ? `<p class="jit-src">${result.note}</p>` : ""}
     <div class="stats">${stats.join("\n")}</div>
-    ${summary.note ? `<p class="jit-src">${summary.note}</p>` : ""}
     <div class="figs">${residualChart}${erasureChart}</div>
     ${curvatureChart}
     ${followChart(result)}
@@ -2596,7 +2597,7 @@ function drawJitter(loaded) {
         t.left_out ? ["left out", t.left_out] : null])));
       dot.addEventListener("mouseleave", hideTip);
       dot.style.cursor = "pointer";
-      dot.addEventListener("click", () => { S.jitSel = transitions.indexOf(t); drawJitterFit(loaded); });
+      dot.addEventListener("click", () => { S.jitSel = transitions.indexOf(t); const how = $("jit-how"); if (how) how.open = true; drawJitterFit(loaded); });
     }
   }
 
@@ -2837,12 +2838,15 @@ function drawJitterFit(loaded) {
   const detectedOnRight = selected.x_detected == null || selected.x_detected >= selected.x_intended;   // labels point apart
   markX(selected.x_intended, css("--ink"), "5 3", "intended", !detectedOnRight);
   if (selected.x_detected != null) markX(selected.x_detected, css("--focus"), "", "detected", detectedOnRight);
-  $("jit-fit-note").innerHTML =
-    `track ${selected.track + 1}, bit ${selected.bit} → ${selected.bit + 1} (${selected.direction > 0 ? "↓ to ↑" : "↑ to ↓"}), runs ${selected.run_before} | ${selected.run_after} bits; window ${fmt(windowStart, 1)}–${fmt(windowEnd, 1)} nm` +
-    (selected.levels ? `; end levels ${fmt(selected.levels[0], 2)} → ${fmt(selected.levels[1], 2)}, centre of the change ${fmt(selected.x_centroid, 2)} nm` : "") +
-    (selected.amplitude != null ? `; erf fit: x0 ${fmt(selected.x_erf ?? selected.x_detected, 2)} nm, width w ${fmt(selected.width, 2)} nm, rms ${fmt(selected.rms, 2)}` : "") +
-    (selected.residual != null ? `; detected − intended ${fmt(selected.residual, 2)} nm` : "") +
-    (selected.left_out ? `; <b>left out: ${selected.left_out}</b>` : "") + ". Click a point in the residual chart or a place on the track to choose another.";
+  const fact = (label, value) => `<span><b>${label}</b> ${value}</span>`;
+  $("jit-fit-note").innerHTML = subHtml([
+    fact("Transition", `track ${selected.track + 1}, bit ${selected.bit} → ${selected.bit + 1} (${selected.direction > 0 ? "↓ to ↑" : "↑ to ↓"})`),
+    fact("Runs", `${selected.run_before} | ${selected.run_after} bits`), fact("Window", `${fmt(windowStart, 1)}–${fmt(windowEnd, 1)} nm`),
+    selected.levels ? fact("End levels", `${fmt(selected.levels[0], 2)} → ${fmt(selected.levels[1], 2)}`) + fact("Centre of the change", `${fmt(selected.x_centroid, 2)} nm`) : "",
+    selected.amplitude != null ? fact("erf fit", `x<sub>0</sub> ${fmt(selected.x_erf ?? selected.x_detected, 2)} nm, w ${fmt(selected.width, 2)} nm, rms ${fmt(selected.rms, 2)}`) : "",
+    selected.residual != null ? fact("Detected − intended", `${fmt(selected.residual, 2)} nm`) : "",
+    selected.left_out ? fact("Left out", selected.left_out) : "",
+    `<span class="hint">click a point in the residual chart or a place on the track for another</span>`].join(""));
 }
 const normCdf = x => {                                          // Phi(x), Abramowitz-Stegun 26.2.17, error < 1e-7
   const p = 0.3275911, s = x < 0 ? -1 : 1, a = Math.abs(x) / Math.SQRT2, t = 1 / (1 + p * a);
