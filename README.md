@@ -3,7 +3,8 @@
 **VAMPIRE heat-assisted magnetic recording (HAMR) simulation visualiser.**
 
 [VAMPIRE](https://vampire.york.ac.uk/) writes gigabytes of numbers. hamrvis turns a folder of finished runs into an
-interactive page in the browser.
+interactive page in the browser. It also reads HAMR writes of MARS, a coarse-grained LLB code
+([user guide](docs/user-guide.md#marsllb-runs)).
 
 ![The hamrvis viewer showing a HAMR write on a small example film](docs/viewer.png)
 
@@ -112,7 +113,7 @@ your run folders, so check Run details before sharing.
 
 | Tab | Shown for | Views |
 | --- | --- | --- |
-| **Write** | `sim:program = hamr-simulation` | Bits, film, laser and field overlays, space–time diagram, per-grain life stories, write analysis |
+| **Write** | `sim:program = hamr-simulation`, or a MARS/LLB run folder | Bits, film, laser and field overlays, space–time diagram, per-grain life stories, write analysis per track: outcomes, freezing temperature, transition jitter, side-track erasure |
 | **Monte Carlo** | Monte Carlo integrators | Grain and atom views, against Monte Carlo steps |
 | **Read-back** | Dipole field output | Stray-field map, field section, read-back waveform |
 | Other | Any other VAMPIRE run | Whatever it wrote: grain and atom views, time line, run details |
@@ -130,8 +131,8 @@ hamrvis separates what VAMPIRE recorded from what it works out itself:
 - `hamrvis verify my-bundle`, run where the raw files are, checks every array and number of the bundle against them
   with a separate reader that shares no code with the rest of hamrvis. Run details shows its result. It is optional:
   a bundle that was not verified shows nothing about it.
-- The write analysis is hamrvis's own interpretation, including the freezing temperature, the freeze lag and which
-  grains count as written correctly. [docs/how-it-works.md](docs/how-it-works.md) gives the definitions.
+- The write analysis is hamrvis's own interpretation, including the freezing temperature, the freeze lag, which
+  grains count as written correctly, and the transition jitter and side-track erasure. [docs/how-it-works.md](docs/how-it-works.md) gives the definitions.
 
 ## Documentation
 
