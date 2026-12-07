@@ -33,6 +33,8 @@ import numpy as np
 
 from hamrvis import export, inspect, reduce, runs, serve, vampire as vp
 from hamrvis.verify import check
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_viewer_smoke import windows  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "fixture-run")
@@ -396,7 +398,7 @@ class Bundles(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
         cls.man = {}
-        for name in ("chain", "write-only", "split-write", "rewrite", "llg-relax"):
+        for name in ("chain", "write-only", "split-write", "rewrite", "llg-relax", "two-tracks"):
             reduce.reduce([os.path.join(SCEN, name)], os.path.join(cls.tmp, name), workers=1)
             cls.man[name] = json.load(open(os.path.join(cls.tmp, name, "manifest.json")))
 
@@ -425,11 +427,15 @@ class Bundles(unittest.TestCase):
                 manifests.append(json.load(open(mp, encoding="utf-8")))
         n = 0
         for man in manifests:
-            for e in man.get("runs") or man["stages"].values():
-                if e.get("analysis"):
-                    self.assertEqual(viewer_scores(e, e["freeze_lag_nm"]), [[a["bit"], a["intended"], a["correct"]] for a in e["analysis"]["grains"]])
+            if (man.get("version") or 1) < 3:      # reduced before the per-window analysis (straight bit cells): not comparable
+                continue
+            for e0 in man.get("runs") or man["stages"].values():
+                for key, e in windows(e0) if e0.get("analysis") else []:   # each write window, as the viewer shows it
+                    with self.subTest(run=key):
+                        self.assertEqual(viewer_scores(e, e["freeze_lag_nm"]),
+                                         [[a["bit"], a["intended"], a["correct"]] for a in e["analysis"]["grains"]])
                     n += 1
-        self.assertGreaterEqual(n, 5)
+        self.assertGreaterEqual(n, 7)
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_viewer_rescores_at_another_lag(self):

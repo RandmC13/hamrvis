@@ -8,8 +8,10 @@ const { chromium } = require("playwright");
   for (const run of runs) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.on("pageerror", e => errors.push(`${run}: ${e.message}`));
-    await page.goto(`${url}#${run}`);
-    await page.waitForFunction(r => window.HV_TEST && window.HV_TEST.D[r] && window.HV_TEST.S.stage === r && window.HV_TEST.lanes().length > 0, run, { timeout: 30000 });
+    const [rid, wv] = run.split("@");                           // <run>@<i>: write window i of the run
+    await page.goto(`${url}#${rid}`);
+    await page.waitForFunction(r => window.HV_TEST && window.HV_TEST.D[r] && window.HV_TEST.S.stage === r && window.HV_TEST.lanes().length > 0, rid, { timeout: 30000 });
+    if (wv) await page.selectOption("#wv", wv);
     await page.waitForTimeout(300);
     out[run] = await page.evaluate(run => {
       const T = window.HV_TEST, d = T.D[run], e = d.e, strip = h => String(h).replace(/<sup class="src"[^>]*>[^<]*<\/sup>/g, "").replace(/<[^>]+>/g, "").trim(), res = {};
@@ -25,14 +27,14 @@ const { chromium } = require("playwright");
           insp[g] = [...document.querySelectorAll("#inspector dl.facts dt")].map(dt => [strip(dt.innerHTML), strip(dt.nextElementSibling.innerHTML)]);
         }
         res[mode] = {
-          lag: T.lagOf(e).lag, frame: T.S.f,
+          lag: T.lagOf(T.viewE(d)).lag, frame: T.S.f,
           cells: T.cellParts(d).map(c => [c.t, c.b, c.want, c.parts]),
           facts: T.stageFacts(run).filter(Boolean).map(([k, v]) => [strip(k), strip(v)]),
           hover: pts.map(([x, y]) => [x, y, T.grainAt(x, y)]), inspector: insp,
         };
       }
       return res;
-    }, run);
+    }, rid);
     await page.close();
   }
   await browser.close();

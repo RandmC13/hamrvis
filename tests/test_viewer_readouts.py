@@ -15,7 +15,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run as tests.<module>
-from test_viewer_smoke import HERE, Expected, curved_lag, have_playwright, real_bundles, scenario_tests, serve, track_centre
+from test_viewer_smoke import HERE, Expected, curved_lag, have_playwright, real_bundles, scenario_tests, serve, track_centre, windows
 from hamrvis.verify.reference import Head
 
 CAT = {"full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not erased",
@@ -156,6 +156,9 @@ class Run:
         e, p = self.e, self.e["hamr"]
         seq, n, res = p["sequence"], p["bits_per_track"], []
         for a, x, y in zip(e["analysis"]["grains"], e["grains"]["x"], e["grains"]["y"]):
+            if e.get("track") is not None and a["track"] != e["track"]:   # a write window addresses its own track only
+                res.append((None, 0, False))
+                continue
             b = math.floor((x + curved_lag(p, lag, y - track_centre(p, a["track"]))) / p["BL"])
             k = a["track"] * n + b
             want = int(np.sign((seq[k] if 0 <= b < n and k < len(seq) else 0) * p["field_uz"]))
@@ -176,23 +179,25 @@ class ViewerReadouts(unittest.TestCase):
         runs = M.get("runs") or [dict(e, id=k) for k, e in M["stages"].items()]
         view, url = serve(bundle)
         try:
-            r = subprocess.run(["node", "viewer_readouts.js", url] + [e["id"] for e in runs], cwd=HERE, capture_output=True, text=True)
+            r = subprocess.run(["node", "viewer_readouts.js", url] + [k for e in runs for k, _ in windows(e)], cwd=HERE,
+                               capture_output=True, text=True)
         finally:
             view.kill()
             view.wait()
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
         byid = {e["id"]: e for e in runs}
-        for e in runs:
+        for e0 in runs:
             if not M.get("runs"):   # version 1: read compares with write
-                e.setdefault("ref", "write" if e["id"] == "read" and "write" in byid else None)
-            R = Run(bundle, e)
-            v = got[e["id"]]
-            bad = []
-            self.check_frames(R, byid, v, bad)
-            self.check_charts(R, v, bad)
-            with self.subTest(bundle=os.path.basename(bundle), run=e["id"]):
-                self.assertEqual(bad[:12], [], f"{len(bad)} readouts differ")
+                e0.setdefault("ref", "write" if e0["id"] == "read" and "write" in byid else None)
+            for key, e in windows(e0):
+                R = Run(bundle, e)
+                v = got[key]
+                bad = []
+                self.check_frames(R, byid, v, bad)
+                self.check_charts(R, v, bad)
+                with self.subTest(bundle=os.path.basename(bundle), run=key):
+                    self.assertEqual(bad[:12], [], f"{len(bad)} readouts differ")
         return len(runs)
 
     # ---------------------------------------------------------------- printed values

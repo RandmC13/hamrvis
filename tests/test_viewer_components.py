@@ -11,7 +11,7 @@ import unittest
 
 import numpy as np
 
-from test_viewer_smoke import HERE, SCEN, have_playwright, reduce, serve
+from test_viewer_smoke import HERE, SCEN, have_playwright, reduce, serve, windows
 
 
 def num(s):
@@ -31,15 +31,7 @@ class ViewerComponents(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
-    def test_three_layers(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = os.path.join(tmp, "b")
-            reduce.reduce([os.path.join(SCEN, "three-layers")], out, workers=1)
-            e = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
-            got = self.read(out)
-            nG = len(e["grains"]["id"])
-            series = [np.fromfile(os.path.join(out, "write", "grains.i16" if k == 0 else c["series"]), np.int16).reshape(-1, nG, 4)[-1] / 32767
-                      for k, c in enumerate(e["components"])]
+    def check_parts(self, e, got, series):
         C, CA = e["components"], e["grains"]["component_atoms"]
         self.assertEqual([(k, t) for k, t, _ in got["buttons"]], [("whole", "Whole grain"), ("0", "FePt"), ("1", "soft"), ("2", "cap")])
         self.assertEqual([k for k, _, on in got["buttons"] if on], ["0"])                 # the recording layer first
@@ -55,7 +47,7 @@ class ViewerComponents(unittest.TestCase):
                     v = sum(w * m[g, :3] * m[g, 3] for w, m in zip(W, series)) / sum(W)
                     want_mz = v[2]
                 else:
-                    self.assertTrue(P["heading"].endswith(": " + C[k]["name"]), P["heading"])
+                    self.assertTrue(P["heading"].split(" · ")[0].endswith(": " + C[k]["name"]), P["heading"])   # then the window
                     want_mz = series[k][g, 2] * series[k][g, 3]
                 self.assertTrue(P["score"].startswith(f"{s['correct']} / {s['written']}"), (P["score"], s))
                 self.assertAlmostEqual(P["lag"], e["freeze_lag_nm"], places=9)     # the bits stay where the recording layer has them
@@ -74,6 +66,21 @@ class ViewerComponents(unittest.TestCase):
                 self.assertEqual([r[0] for r in P["table"]], [c["name"] for c in C])
                 self.assertEqual(P["table"][1][6], f"{s['parallel']['n']} / {s['parallel']['of']}" if k else P["table"][1][6])
                 self.assertEqual([c for c in P["curves"] if c.startswith("M_z ")], [f"M_z {c['name']}" for c in C])
+
+    def test_three_layers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "b")
+            reduce.reduce([os.path.join(SCEN, "three-layers")], out, workers=1)
+            e0 = json.load(open(os.path.join(out, "manifest.json")))["runs"][0]
+            views = [(key, e, self.read(out, key)) for key, e in windows(e0)]     # every write window, as the viewer shows it
+            nG = len(e0["grains"]["id"])
+            series = [np.fromfile(os.path.join(out, "write", "grains.i16" if k == 0 else c["series"]), np.int16).reshape(-1, nG, 4)[-1] / 32767
+                      for k, c in enumerate(e0["components"])]
+        self.assertGreater(len(views), 1)
+        for key, e, got in views:
+            with self.subTest(window=key):
+                self.check_parts(e, got, series)
+        got = views[-1][2]
         # material outlines: ink across the section where the soft layer starts (layer 3) and where the cap starts (layer 4)
         L = got["lines"]
         H, nz, extra = L["H"], L["nz"], np.array(L["rows"])

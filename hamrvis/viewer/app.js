@@ -3550,6 +3550,6 @@ async function main() {
   await setStage(S.M.byId[want] ? want : any.id);
   window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (S.M.byId[h] && h !== S.stage) setStage(h); });
 }
-window.HV_TEST = { MAT_COLOURS, pixelNm, scoreGrains, scoreOf, lagOf, applyLag, S, D, REC, LUT, grainAt, cellParts, stageFacts, drawInspector, timeText,
+window.HV_TEST = { MAT_COLOURS, pixelNm, scoreGrains, scoreOf, lagOf, viewE, applyLag, S, D, REC, LUT, grainAt, cellParts, stageFacts, drawInspector, timeText,
                    filmTip, drawAll, seek, nearestSnap, smoothed, filmScale, filmH, laneW, lanes: () => LANES };   // read back by the tests
 main();

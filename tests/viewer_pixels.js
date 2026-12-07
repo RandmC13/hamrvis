@@ -10,8 +10,10 @@ const STRIDE = 2;
   for (const run of runs) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
     page.on("pageerror", e => errors.push(`${run}: ${e.message}`));
-    await page.goto(`${url}#${run}`);
-    await page.waitForFunction(r => window.HV_TEST && window.HV_TEST.D[r] && window.HV_TEST.S.stage === r && window.HV_TEST.lanes().length > 0, run, { timeout: 30000 });
+    const [rid, wv] = run.split("@");                           // <run>@<i>: write window i of the run
+    await page.goto(`${url}#${rid}`);
+    await page.waitForFunction(r => window.HV_TEST && window.HV_TEST.D[r] && window.HV_TEST.S.stage === r && window.HV_TEST.lanes().length > 0, rid, { timeout: 30000 });
+    if (wv) await page.selectOption("#wv", wv);
     await page.mouse.move(0, 999);
     await page.waitForTimeout(300);
     out[run] = await page.evaluate(async ([run, STRIDE]) => {
@@ -88,7 +90,7 @@ const STRIDE = 2;
         S.sel = -1;
       }
       return res;
-    }, [run, STRIDE]);
+    }, [rid, STRIDE]);
     await page.close();
   }
   await browser.close();

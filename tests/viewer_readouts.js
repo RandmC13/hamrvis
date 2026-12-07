@@ -9,8 +9,10 @@ const { chromium } = require("playwright");
   for (const run of runs) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.on("pageerror", e => errors.push(`${run}: ${e.message}`));
-    await page.goto(`${url}#${run}`);
-    await page.waitForFunction(r => window.HV_TEST && window.HV_TEST.D[r] && window.HV_TEST.S.stage === r && window.HV_TEST.lanes().length > 0, run, { timeout: 30000 });
+    const [rid, wv] = run.split("@");                           // <run>@<i>: write window i of the run
+    await page.goto(`${url}#${rid}`);
+    await page.waitForFunction(r => window.HV_TEST && window.HV_TEST.D[r] && window.HV_TEST.S.stage === r && window.HV_TEST.lanes().length > 0, rid, { timeout: 30000 });
+    if (wv) await page.selectOption("#wv", wv);
     await page.waitForTimeout(300);
     out[run] = await page.evaluate(async run => {
       const T = window.HV_TEST, S = T.S, d = T.D[run], e = d.e, res = { frames: [], story: [] };
@@ -60,7 +62,7 @@ const { chromium } = require("playwright");
       res.scrub = T.REC.scrub || null;
       res.st = document.getElementById("st-panel").hidden ? null : T.REC.st;
       res.lagscan = e.analysis ? T.REC.lagscan : null;
-      res.lag = d.an0 ? T.lagOf(e).lag : null;
+      res.lag = d.an0 ? T.lagOf(T.viewE(d)).lag : null;
       if (d.g && nF > 1) {   // life stories of a few grains: around their hottest moment, and the whole run
         const an = d.an, pick = an ? an.map((a, g) => [a, g]).filter(([a]) => a.decision_step != null).slice(0, 3).map(([, g]) => g) : [0, 1].filter(g => g < d.nG);
         for (const g of pick) for (const all of [false, true]) {
@@ -73,7 +75,7 @@ const { chromium } = require("playwright");
         S.storyAll = false; S.sel = -1;
       }
       return res;
-    }, run);
+    }, rid);
     await page.close();
   }
   await browser.close();

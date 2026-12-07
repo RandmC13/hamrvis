@@ -21,7 +21,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run as tests.<module>
 from test_viewer_readouts import Run, erased
-from test_viewer_smoke import HERE, freezing_T, have_playwright, real_bundles, scenario_tests, serve
+from test_viewer_smoke import HERE, freezing_T, have_playwright, real_bundles, scenario_tests, serve, windows
 
 OFFSETS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))     # screen pixels around the sampled one
 VOID, MID = -1, -2                                       # expected colour: no data, or the neutral colour
@@ -201,25 +201,26 @@ class ViewerPixels(unittest.TestCase):
         runs = M.get("runs") or [dict(e, id=k, ref="write" if k == "read" and "write" in M["stages"] else None) for k, e in M["stages"].items()]
         view, url = serve(bundle)
         try:
-            r = subprocess.run(["node", "viewer_pixels.js", url] + [e["id"] for e in runs], cwd=HERE, capture_output=True, text=True)
+            r = subprocess.run(["node", "viewer_pixels.js", url] + [k for e in runs for k, _ in windows(e)], cwd=HERE,
+                               capture_output=True, text=True)
         finally:
             view.kill()
             view.wait()
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
-        Rs = {e["id"]: Run(bundle, e) for e in runs}
+        Rs = {e["id"]: Run(bundle, windows(e)[0][1]) for e in runs}     # a read-back compares with its write as opened
         n = 0
-        for e in runs:
-            R, v = Rs[e["id"]], got[e["id"]]
+        for e, (key, ew) in ((e, w) for e in runs for w in windows(e)):
+            R, v = Run(bundle, ew), got[key]
             X = Expect(R, Rs.get(e.get("ref")), v["luts"])
             for cap in v["captures"]:
-                with self.subTest(bundle=os.path.basename(bundle), run=e["id"], lane=cap["lane"], view=cap["view"], colour=cap.get("colour"), frame=cap["f"]):
+                with self.subTest(bundle=os.path.basename(bundle), run=key, lane=cap["lane"], view=cap["view"], colour=cap.get("colour"), frame=cap["f"]):
                     checked, bad = self.check_capture(R, X, cap)
                     self.assertGreater(checked, 1000, "too few pixels left to check")
                     self.assertLessEqual(bad, 0, f"{bad} of {checked} pixels do not hold the data under them")
                     n += checked
             if v.get("outline"):
-                with self.subTest(bundle=os.path.basename(bundle), run=e["id"], check="outline"):
+                with self.subTest(bundle=os.path.basename(bundle), run=key, check="outline"):
                     self.check_outline(R, v["outline"])
         return n
 

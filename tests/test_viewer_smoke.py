@@ -30,9 +30,27 @@ def curved_lag(p, lag, dy):
 
 
 def track_centre(p, t):
-    """The head's y on track t, as the viewer's trackCentre (vampire.Hamr.track_y)."""
-    w = p.get("written", p["bits_per_track"])
-    return p["TW"] * (t * w // max(p["bits_per_track"], 1) + 0.5) + p["pad"]
+    """The centre line of track t by position, as the viewer's trackCentre (vampire.Hamr.track_centre)."""
+    return p["TW"] * (t + 0.5) + p["pad"]
+
+
+def windows(e):
+    """A write run as the viewer shows each of its write windows (app.js windowView): the run's entry with one window's
+    block laid over it, so that analysis, freezing, freeze_lag_nm and the components' rows are that window's. A write
+    of one window is its own only window. Returns [(viewer run id, entry)]: "<run>@<i>" selects window i."""
+    A = e.get("analysis")
+    if not isinstance(A, list):
+        return [(e["id"], e)]
+    out = []
+    for i, w in enumerate(A):
+        v = dict(e, **w)
+        if isinstance(e.get("jitter"), list):
+            v["jitter"] = e["jitter"][i]
+        if e.get("components") and w.get("components"):
+            v["components"] = [dict(c, **(w["components"][k] if k < len(w["components"]) else {}))
+                               for k, c in enumerate(e["components"])]
+        out.append((f"{e['id']}@{i}", v))
+    return out
 
 
 @unittest.skipUnless(have_playwright() or os.environ.get("HAMRVIS_REQUIRE_VIEWER_TEST"), "needs node and Playwright")
@@ -206,6 +224,8 @@ class Expected:
     def grains_ok(self, lag):
         p, ok, n = self.p, 0, 0
         for a, x, y in zip(self.e["analysis"]["grains"], self.e["grains"]["x"], self.e["grains"]["y"]):
+            if self.e.get("track") is not None and a["track"] != self.e["track"]:   # a write window addresses its own track only
+                continue
             b = math.floor((x + curved_lag(p, lag, y - track_centre(p, a["track"]))) / p["BL"])
             k = a["track"] * p["bits_per_track"] + b
             want = int(np.sign((p["sequence"][k] if 0 <= b < p["bits_per_track"] and k < len(p["sequence"]) else 0) * p["field_uz"]))
@@ -222,27 +242,27 @@ class ViewerFidelity(unittest.TestCase):
     def check_bundle(self, bundle):
         M = json.load(open(os.path.join(bundle, "manifest.json"), encoding="utf-8"))
         runs = M.get("runs") or [dict(e, id=k) for k, e in M["stages"].items()]
-        writes = [e for e in runs if e.get("analysis") and e.get("grain_series")]
+        writes = [w for e in runs if e.get("analysis") and e.get("grain_series") for w in windows(e)]
         view, url = serve(bundle)
         try:
-            r = subprocess.run(["node", "viewer_fidelity.js", url] + [e["id"] for e in writes], cwd=HERE, capture_output=True, text=True)
+            r = subprocess.run(["node", "viewer_fidelity.js", url] + [k for k, _ in writes], cwd=HERE, capture_output=True, text=True)
         finally:
             view.kill()
             view.wait()
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
-        for e in writes:
+        for key, e in writes:
             X = Expected(bundle, e)
             for mode, lag in (("inferred", e["freeze_lag_nm"]), ("none", 0.0)):
-                with self.subTest(bundle=os.path.basename(bundle), run=e["id"], lag=mode):
-                    v = got[e["id"]][mode]
+                with self.subTest(bundle=os.path.basename(bundle), run=key, lag=mode):
+                    v = got[key][mode]
                     self.assertEqual(v["lag"], lag)
                     cells = X.cells(lag)
                     self.assertEqual([[t, b, w, {int(k): c for k, c in parts}] for t, b, w, parts in v["cells"]], cells)
                     facts = dict(v["facts"])
                     ok, n = X.grains_ok(lag)
-                    self.assertEqual(facts["grains correct at end"], f"{ok} / {n} ({100 * ok / n:.0f} %)")
-                    self.assertEqual(facts["freezing T"], f"{freezing_T(e):.0f} K")   # new bundles and 1.1.0 ones (Tc)
+                    self.assertEqual(facts["grains correct at end"], f"{ok} / {n} ({100 * ok / n:.0f} %)" if n else "0 / 0 (– %)")
+                    self.assertEqual(facts["freezing Tf"], f"{freezing_T(e):.0f} K")   # new bundles and 1.1.0 ones (Tc)
                     bok, bn = X.bits_ok(cells)
                     if bn:
                         self.assertEqual(facts["bits correct at end"], f"{bok} / {bn}")
