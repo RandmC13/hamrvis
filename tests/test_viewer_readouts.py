@@ -15,7 +15,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # also when run as tests.<module>
-from test_viewer_smoke import HERE, Expected, have_playwright, real_bundles, scenario_tests, serve
+from test_viewer_smoke import HERE, Expected, curved_lag, have_playwright, real_bundles, scenario_tests, serve, track_centre
 from hamrvis.verify.reference import Head
 
 CAT = {"full-field": "full field", "reversal": "field reversal", "zero-field": "field off", "unheated": "not erased",
@@ -152,11 +152,11 @@ class Run:
         return self._cells[1]
 
     def scores(self, lag):
-        """Per grain (bit, intended, correct) at a freeze lag: bit floor((x + lag) / BL) of its track."""
+        """Per grain (bit, intended, correct) at a freeze lag: bit floor((x + lag(dy)) / BL) of its track."""
         e, p = self.e, self.e["hamr"]
         seq, n, res = p["sequence"], p["bits_per_track"], []
-        for a, x in zip(e["analysis"]["grains"], e["grains"]["x"]):
-            b = math.floor((x + lag) / p["BL"])
+        for a, x, y in zip(e["analysis"]["grains"], e["grains"]["x"], e["grains"]["y"]):
+            b = math.floor((x + curved_lag(p, lag, y - track_centre(p, a["track"]))) / p["BL"])
             k = a["track"] * n + b
             want = int(np.sign((seq[k] if 0 <= b < n and k < len(seq) else 0) * p["field_uz"]))
             ok = a["category"] not in ("unheated", "undecided", "empty") and want != 0 and np.sign(a["final"]) == want
@@ -278,7 +278,7 @@ class ViewerReadouts(unittest.TestCase):
         if view == "cells" and sc is not None:
             p = e["hamr"]
             t = min(p["n_tracks"] - 1, max(0, math.floor((y - p["pad"]) / p["TW"])))
-            b = math.floor((x + lag) / p["BL"])
+            b = math.floor((x + curved_lag(p, lag, y - (p["pad"] + (t + .5) * p["TW"]))) / p["BL"])
             if 0 <= b < p["bits_per_track"]:
                 _, _, w, parts = R.cells(lag)[t * p["bits_per_track"] + b]
                 m = sum(c * R.mz(f, k) for k, c in parts.items()) / sum(parts.values()) if parts else 0.0

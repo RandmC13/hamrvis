@@ -120,12 +120,16 @@ button, select, input { font: inherit; color: inherit; }
 .lane-opt { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-weight: 400; font-size: 12px; color: var(--muted); cursor: pointer; }
 .lane canvas { display: block; width: 100%; box-sizing: border-box; border: solid var(--lane); border-width: 0 8px; background: var(--lane); border-radius: 3px; }   /* inner margin, the same on every lane and axis */
 .note { grid-column: 2; display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 12px; color: var(--muted); padding: 3px 2px 0; min-height: 1.4em; }
-.axis { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); }
+.axis { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr) auto; }
 .axis canvas { display: block; width: 100%; box-sizing: border-box; border: solid transparent; border-width: 0 8px; height: 22px; grid-column: 2; }
 .axis span { font-size: 12px; color: var(--muted); padding-top: 3px; }
 .axis .zoom { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2px; }
 .axis .zoom button { margin-left: 1px; width: 15px; height: 17px; padding: 0; line-height: 1; font-size: 12px; color: var(--ink); background: transparent; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
 .axis .zoom button:first-of-type { margin-left: 4px; }
+.axis .xrange { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding: 1px 6px 0 0; font-size: 11px; }
+.axis .xrange .rg { display: flex; align-items: center; gap: 1px; }
+.axis .xrange .rg small { color: var(--muted); margin-right: 1px; }
+.axis .xrange input { width: 58px; height: 17px; margin: 0 1px 0 2px; padding: 0 4px; font: 500 11px var(--font); color: var(--ink); background: transparent; border: 1px solid var(--rule); border-radius: 3px; }
 /* the whole film at its true shape, while not all of it is in view: a thumbnail under the Film lane's title (in the
    empty gutter, so it covers nothing), shown larger over the film while hovered or focused */
 .ovw { position: relative; margin-top: 8px; font-weight: 400; width: max-content; }
@@ -171,9 +175,13 @@ button, select, input { font: inherit; color: inherit; }
 .legend-mini i.box { border: 2px solid var(--up); }
 .legend-mini b { color: var(--ink); font-weight: 600; }
 .legend-mini svg { margin-right: 6px; vertical-align: middle; color: var(--ink); }
-.figkey { display: flex; gap: 16px; font-size: 12.5px; color: var(--muted); padding-top: 6px; }
+.figkey { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--muted); padding-top: 6px; }
 .figkey i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
 .figkey i.line { width: 16px; height: 0; border-radius: 0; border-top: 2px dashed var(--ink); vertical-align: 3px; }
+.figkey i.dist { border-radius: 0; background: var(--ink); opacity: .4; }
+.figkey i.band { border-radius: 0; background: var(--focus); opacity: .45; }
+.figkey i.hollow { box-sizing: border-box; border: 1.5px solid var(--muted); }
+.figkey i.line.solid { border-top-style: solid; }
 .detail-facts { max-width: 760px; margin-bottom: 14px; }
 .detail-facts .facts dd { text-align: left; }
 .detail-facts h3 { margin: 14px 0 0; font-size: 15px; font-weight: 650; }
@@ -259,6 +267,11 @@ th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }   /* h
 .lagctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; font-size: 13px; }
 .lagctl input[type=number] { width: 6em; } .lagctl input[type=text] { width: 16em; }
 .lagctl .lagnow { color: var(--muted); }
+.axctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; font-size: 13px; }
+.axctl .axrow { display: inline-flex; align-items: center; gap: 4px; }
+.axctl input[type=number] { width: 4.4em; } .axctl input:disabled { opacity: .5; }
+.axctl .axauto { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; }
+.axctl button { font-size: 12px; }
 .how { margin: 18px 0 14px; font-size: 13px; color: var(--muted); max-width: 100ch; }
 details.how summary { cursor: pointer; color: var(--ink); font-weight: 600; }
 details.how ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; }
@@ -267,5 +280,23 @@ details.how b { color: var(--ink); font-weight: 600; }
 .formula sub { font-size: 70%; }
 .figkey i.line.solid { border-top-style: solid; }
 #inspector .facts dd { white-space: nowrap; }   /* values on one line; the labels wrap instead */
+.jit-src { color: var(--muted); font-size: 13px; margin: 4px 0 10px; }
+.stat b .ok { color: var(--ok); font-size: 60%; } .stat b .bad { color: var(--bad); font-size: 60%; }
+/* Terms and metrics: term on the left, its description beside it, both left-aligned */
+details.terms h4 { margin: 14px 0 4px; font-size: 13px; font-weight: 650; color: var(--ink); }
+details.terms dl { display: grid; grid-template-columns: minmax(8em, max-content) minmax(0, 72ch); gap: 6px 18px; margin: 0; }
+details.terms dt { color: var(--ink); font-weight: 600; }
+details.terms dd { margin: 0; color: var(--muted); text-align: left; line-height: 1.45; }
+/* input values too long for the parameter grid (hamr:bit-sequence): full width below it, wrapped */
+.params-long { font-size: 13px; margin-top: 10px; }
+.params-long div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--rule); }
+.params-long span:first-child { color: var(--muted); }
+.params-long span:last-child { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.params span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+.stats.compact { margin: 2px 0 8px; } .stats.compact .stat b { font-size: 20px; }
+#scatter circle.sel, #tdy circle.sel { stroke: var(--ink); stroke-width: 2.4; stroke-opacity: 1; }
+#jit-follow-detail .follow-head { display: flex; gap: 12px; align-items: baseline; margin: 10px 0 4px; }
+#jit-follow-detail .follow-head button { margin-left: auto; }
+#jit-follow-detail .follow-table tbody tr:hover { background: var(--lane); }
 /* the grain inspector's components: the one selected stands out */
 table.mini.comps tr.on td { font-weight: 600; }

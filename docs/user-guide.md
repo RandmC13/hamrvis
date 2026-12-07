@@ -146,9 +146,12 @@ All are optional; the defaults suit most runs.
 | `--layer-factor N` | 2, more for large systems | Layer cell size in atomic sites; 1 stores every atom (one site per layer can be empty in non-cubic lattices, so 1 can leave holes) |
 | `--top-max P` | 4000000 | Pixels per snapshot before the atom-column map is coarsened |
 | `--layer-max C` | 2500000 | Cells per snapshot before the layer grid is coarsened |
-| `--freezing-temperature K` | inferred from the data | Freezing temperature T_f for the write analysis (the temperature at which a grain's direction is set under this head, not the Curie temperature); sets the freeze lag through the laser profile |
-| `--decision X` | 0.05 | Write analysis: m_z/\|m\| below this in the final direction counts as not yet decided |
-| `--heated X` | 0.1 | \|m\| below this at some point (and a lost direction) means the laser erased the grain |
+| `--freezing-temperature K` | inferred from the on-track grains | Freezing temperature T_f for the write analysis (the temperature at which a grain's direction is set under this head, not the Curie temperature); sets the freeze lag through the laser profile |
+| `--no-jitter` | jitter computed | Skip the transition jitter, curvature and side-track erasure of HAMR writes (see [jitter](#jitter-transition-jitter-and-side-track-erasure)); `hamrvis jitter` can add them later |
+| `--jitter-lag measured\|tf\|NM` | `measured` | Freeze lag for those results: the isotherm the transitions lie on, the T_f lag, or a lag in nm |
+| `--pixel NM` | 0.5 | Pixel-mesh pitch (nm): the mesh a granular (MARS/LLB) run is read on — its per-write-window analysis and its re-reads of the earlier-written tracks; ignored for VAMPIRE runs |
+| `--decision X` | from the write | Write analysis: m_z/\|m\| below this in the final direction, from the grain's hot window on, counts as not yet decided |
+| `--heated X` | from the write | Lowest \|m\| in the grain's hot window below this means the laser erased the grain. By default both are set between the \|m\| floor the hottest grains reach (above 0 with a layer of higher Curie temperature) and the cold \|m\|, for each write window and each component |
 | `--settled X` | 0.3 | \|final m_z/\|m\|\| below this means no clear direction at the end (undecided) |
 | `--full-field X` | 0.4 | \|B\| / peak field at the decision above this is "full field", below it "field reversal" |
 | `-j`, `--workers N` | CPUs − 1, limited by memory | Parallel snapshot workers |
@@ -225,6 +228,61 @@ bundle and shown under Run details.
 Exit status: 0 if everything agrees, 1 if anything differs, 2 if it cannot check (not a bundle, an unknown `--run`, or
 the run directories are not where they were: a bundle copied away from its runs cannot be verified). It reads every
 snapshot again with a simpler reader, so it takes longer than the reduce: about 285 s against 45 s for the 8.7M-atom write.
+
+## jitter: transition jitter and side-track erasure
+
+```bash
+hamrvis jitter <bundle> [--run ID ...] [--lag NM] [--skip-first N] [--detector centroid|erf] [--bin NM]
+               [--json FILE] [--no-store]
+```
+
+`hamrvis reduce` already does this for every HAMR write, at the measured lag, as its last step (unless
+`--no-jitter`). Run `hamrvis jitter` to add the results to a bundle reduced before that, or to redo them with other
+options (another lag, detector, bands or bins). It reads the bundle only (no raw files, no reduce), for every HAMR
+write in it. It reports:
+
+- **Jitter**: the standard deviation, over the track's transitions, of the detected minus the intended position, with
+  its statistical uncertainty. Each transition is detected as a reader would: an erf fit to the mean m_z across the
+  on-track part of the track (|y − track centre| ≤ TW/2) at the last frame. The intended position is the bit boundary
+  b·BL − lag. The mean of the residuals is printed apart as the offset, with the mean by the run length before and
+  after each transition.
+- **Transition curvature**: each transition located again in bands across the track; how far the track edges lead
+  the centre (the bow) and the radius at the centre, against the T_f isotherm's.
+- **Thermal model**: σ_T / |dT/dx|, the spread σ_T of the grains' decision temperatures divided by the laser's
+  along-track gradient at the freeze lag, and how far the measured jitter is from it (in %).
+- **Field following**: down to what temperature cooling grains still follow a reversal of the head field. At every
+  reversal, each erased on-track grain in the field box that is past its peak temperature and has a direction against
+  the new field (|m_z|m|| at least the write analysis's decision level) is a test; it follows if it has a direction
+  along the new field on the last frame before the field next reverses or turns off (that frame only: as long as the
+  run of same-polarity bits after the reversal), and a grain still disordered then is left out. P(follows | T) is
+  fitted with Φ((T − T_fw)/σ): T_fw, the field-freezing temperature (high is good), σ (small is good), the 10 % point,
+  the share still following below T_fw − 3σ (late writes), and the coldest grain that followed. T_fw should sit near
+  T_write. In the viewer, click a bar of *Field following while cooling* to see the tests behind it: each grain's
+  m_z|m| through its field period (signed so the new field is up) and a table of them; click one to select the grain.
+- **Side-track erasure**: for grains that were ordered before the laser came near them, the share whose sign was lost
+  (erased = 1 − mean of sign before × sign after) in bins of distance from the track centre; the half-width where that
+  falls through 0.5, how far it reaches past the track edge, and the erased share in the adjacent track's band
+  (TW/2 to 3TW/2). The written share (agreement with the intended bit) is given beside it.
+
+A bundle reduced with hamrvis 1.0.0 or earlier took its freezing temperature T_f over all grains; jitter first brings
+it to the on-track T_f and rescores its grains (it says so), unless T_f was given with `--tf` or `--lag` is given.
+The result is stored in the bundle and shown at the end of the viewer's Write analysis.
+[how-it-works.md](how-it-works.md#jitter-and-side-track-erasure) gives every definition;
+[jitter-explained.md](jitter-explained.md) walks through the methods step by step, with figures.
+
+| Option | Effect |
+|---|---|
+| `--run ID ...` | These runs only |
+| `--lag NM` | Freeze lag for the intended positions (default: from T_f); the bundle's T_f is then left as it is |
+| `--lag measured` | Fit the lag of the isotherm the transitions actually lie on (from their mean position across the track) and report the write temperature T_write it implies; everything lag-dependent is then taken at it, and the viewer's freeze-lag control offers it |
+| `--skip-first N` | Leave out the first N transitions of each track (the turn-on transient) |
+| `--detector centroid\|erf` | Transition position: the centre of the change in the window (default), or the centre of an erf fit |
+| `--slices N` | Bands across the track for the transition curvature (default 6; 0 for none) |
+| `--bin NM` | Bin width in \|dy\| of the erasure profile (default TW / 4) |
+| `--json FILE` | Also write the result as JSON |
+| `--no-store` | Change nothing in the bundle |
+
+Exit status: 0, or 2 if there is no bundle or no HAMR write with a write analysis in it.
 
 ## view: the viewer
 
@@ -305,7 +363,11 @@ then a ↔ button (or F) shows the whole film, smaller, centred in the lane with
 taller than its lane shows part of its height, with a scroll bar at the right edge and its y range under the lane.
 While not all of the film is in view, a thumbnail of the whole film appears under the Film lane's title, at the
 film's true shape. Hover over it (or focus it with Tab) to show it larger beside it, with its grains, the head and a
-box around the part in view: click or drag on it to move there. For a write, *follow head* keeps the head in view (any zoom or pan turns it off). The section line (the
+box around the part in view: click or drag on it to move there. The axis also carries number fields — the window's x0 and x1 (nm) and
+the film's shown y range: they read out the current view and, entered and committed (Enter, or leaving the field), set
+it: x0–x1 sets the window exactly (clamped to the film), a y range zooms to that band (at the true aspect ratio, the
+larger of the two sides decides), so two runs' film views can be put on the same range to compare them (an
+`x0 >= x1` or `y0 >= y1` pair is ignored). For a write, *follow head* keeps the head in view (any zoom or pan turns it off). The section line (the
 dashed line on the film) moves when you click the film, or drag from the line itself. A short hint over the film says
 how to move about until you first zoom or pan; afterwards, hover the **?** beside the Film lane's title for the same
 list. Hovering any lane draws one crosshair through all of them with its x.
@@ -401,15 +463,64 @@ or grain that differs most from the pixel before it, so a short event stays visi
 
 ### Write analysis
 
-For writes: erased grains written as intended (grains outside the bits are not counted), the freezing
-temperature (inferred, or given with `--freezing-temperature`), the freeze lag and the head field. The **freeze lag** control rescores everything
-in the viewer only (the bundle is unchanged): *inferred* (or *from the given freezing T*), *none*, *custom* (a number in nm) or *from
+For writes that write **several tracks** (one track per write window, the usual case for multi-track MARS/LLB and
+for VAMPIRE writes that sweep more than one track), the analysis is per **write window**: a *Write window* control
+in the toolbar with one entry per window (*Track k, t0–t1 ns*) selects which window's T_f, lag, grain outcomes and
+jitter are shown; each window has its own T_f, freeze lag, categories, score and *Jitter and side-track erasure*.
+For a granular (MARS/LLB) write the per-window jitter is read on the `--pixel` mesh and its freeze lag is the
+**transition lag**: the transition search is run at the track's own T_f lag, and the centre-line lag is shifted by
+the mean of (detected − intended) on the pixel profile, so like VAMPIRE the window is read at the lag whose
+isotherm the transitions sit on (the window's *How each transition is found* chart shows the pixel profile, with
+each transition's erf fit and the window's written bit cells beneath at the stored lag). Near the boundary between two tracks a wide laser can heat one grain from two different windows; such a grain keeps
+a separate decision (frame, T_dec, field, direction, intended bit) for each, and the grain panel and its life story
+list every window's decision for it. A write of a single track shows the section as before, with one analysis.
+For each window: erased grains written as intended (grains outside the bits are not counted), the freezing
+temperature T_f (inferred from the on-track, settled grains of that window, or given with `--freezing-temperature`), the
+freeze lag and the head field. For a film of several components, each component with its own grain series has its own
+analysis per window too (its own |m| levels and T_f, scored against the recording layer's bits). The **freeze lag** control rescores everything
+in the viewer only (the bundle is unchanged): *measured* (the isotherm the transitions lie on; the default when the
+bundle has one), *inferred* (or *from the given freezing T*), *none*, *custom* (a number in nm) or *from
 bit centres* (the x of bit 1, 2, ... as measured elsewhere, in nm); *in use* shows the value. Charts: *Decision
-positions* (where each grain froze relative to the laser, ✓ / ✗, with the freezing isotherm; click a point to select
-that grain), *Score against lag* (the score for every lag, the one in use and the inferred one marked), and *Outcome by
+positions* (where each grain froze relative to the laser, ✓ / ✗, hollow if off the track, with the dashed T_f
+isotherm; click a point to select that grain). Grains are scored against bit cells that curve like the T_f isotherm
+(off the track centre grains cool through T_f nearer the laser); the *Bit cells* overlay draws them so, *Score against lag* (the score for every lag, the one in use and the inferred one marked), and *Outcome by
 head field at decision* (full field, field reversal, field off). *How these are worked out* (collapsed) states the
 rules. A bundle reduced before hamrvis 0.9.1 shows a warning that its outcomes come from the older analysis: reduce it
-again.
+again. *Terms and metrics* (collapsed) explains every symbol and number of the section: T_dec, T_f, the freeze lag,
+σ_T, T_sw, σ_sw, |dT/dx| and, with jitter results, the jitter and erasure metrics. After `hamrvis jitter` has been run on the bundle, *Jitter and side-track erasure* follows: the jitter, the
+offset, the erased half-width and the adjacent track's erased share, a chart of every transition's detected − intended
+position (hover for its runs, fit and why it was left out; click to select it; the shaded band is the mean ± 1σ, so
+about a third of the counted points lie outside it), a chart of the erased and written
+share against y − track centre (upwards, as on the film), *Transition shape across the track* (the mean position in
+each band with the parabola fit and the isotherm), and *How each transition is found*: the mean m_z across the on-track pixels along
+the whole track with the intended (top) and detected (bottom) transitions marked, the written bit cells of the
+window's track beneath (green written `+`, red written `−`, at the stored lag), and below it the selected
+transition's fit window with each pixel column, the fitted erf and the intended and detected positions. Click on the
+track to select the nearest transition. A write window whose track was written earlier also gets
+*[the re-read after a later adjacent write](#the-earlier-written-track-re-read-after-a-later-adjacent-write)* here.
+
+### The earlier-written track, re-read after a later adjacent write
+
+A multi-track write is analysed **per track write**: each window's analysis above is that track's write — its own
+T_f, lag, transitions and jitter. A track written **earlier** can be degraded by a later adjacent write, so after
+`hamrvis jitter` each such window carries *The track's profile, re-read after a later adjacent write* at the end of
+its *Jitter and side-track erasure*. The **state** selector picks *own write* (the window's own down-track profile
+at the last frame of its sweep) or one of the re-reads (*after track k wrote*, at the end of that later sweep — the
+last trajectory row on that track, read at the nearest grain-series frame for MARS/LLB; the later window's last
+frame for VAMPIRE), and the chart draws the selected state's down-track profile (the other states drawn dashed for
+comparison) with the own write's bit cells beneath at the stored lag, as a constant spatial reference.
+
+A re-read is **profile only**: no write to the track happens on that frame, so there is no lag there, no jitter, no
+transitions and no T_dec — those are all the write's. It exists to be looked at: the degradation the adjacent write
+did to the profile, against the own-write shape. For a three-track write in order [t1, t0, t2] the middle track t1
+is re-read after track 0's write and after track 2's write; the last-written and non-adjacent tracks' windows have
+none. **Both** VAMPIRE and MARS/LLB writes get the re-reads, on the same kind of data (the film grain map / the
+pixel mesh).
+
+The 1.1.x *Spatial analysis by set* section retires with this: its own-write profile and its re-reads now live
+here. A bundle reduced by 1.1.x still shows the old section until it is refreshed — `hamrvis jitter <bundle>`
+refreshes it in place (the stored numbers are recomputed, the grain data is not touched), and the old section is
+replaced by this one.
 
 With several components the analysis is the selected component's (Whole grain, or one without a series of its own,
 shows the recording layer's, and the heading says so). Every component is scored against the same bit cells, at the

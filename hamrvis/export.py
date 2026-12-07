@@ -27,7 +27,8 @@ def export(bundle, out, grain_step=4, snap_step=1, volume=True, limit_mb=15.5, e
     for st, e in bundle_runs(man):
         sd = os.path.join(bundle, st)
         for name in ("output.f32", "output.f64", "top_count.u8", "vol_count.u8", "min_m.u8", "grain_map.i16", "dipole.f32",
-                     "dipole_atoms.u16", "vol_material.u8") + tuple(f"{c['dir']}_count.u8" for c in (e.get("components") or [])[1:]) \
+                     "dipole_atoms.u16", "vol_material.u8", "traj.f32") \
+                + tuple(f"{c['dir']}_count.u8" for c in (e.get("components") or [])[1:]) \
                 + ("cap_count.u8",):          # cap_count.u8: a 1.1 bundle's cap
             p = os.path.join(sd, name)
             if os.path.exists(p) and (volume or name not in ("vol_count.u8", "vol_material.u8")):

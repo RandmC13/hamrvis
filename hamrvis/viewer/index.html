@@ -37,6 +37,7 @@
   <label class="ctl" id="w-ctl" hidden>Reader width <input id="rw" type="range" min="1" max="40" value="10"><output id="w-out"></output></label>
   <label class="ctl" id="cells-ctl"><input type="checkbox" id="cells"> Bit cells</label>
   <label class="ctl" id="pol-ctl" hidden><input type="checkbox" id="pol"> Bit polarity</label>
+  <label class="ctl" id="wv-ctl" hidden title="Which write window (track) the analysis below shows">Write window <select id="wv"></select></label>
 </div>
 
 <main class="work">
@@ -53,7 +54,7 @@
       </div>
     </div>
     <div class="lanes" id="lanes-top"><div class="xhair" hidden><span></span></div></div>
-    <div class="axis"><span class="zoom">x (nm)<button id="zoom-out" aria-label="Zoom out" title="Zoom out (−); or scroll on a lane">−</button><button id="zoom-in" aria-label="Zoom in" title="Zoom in (+); or scroll on a lane">+</button><button id="zoom-fit" aria-label="Show the whole film" title="The whole film, smaller than in the opening view (F); shown when the opening view does not hold all of it">↔</button><button id="zoom-reset" aria-label="Reset the view" title="Back to the opening view (0)">⌂</button></span><canvas id="axis-top" aria-hidden="true"></canvas></div>
+    <div class="axis"><span class="zoom">x (nm)<button id="zoom-out" aria-label="Zoom out" title="Zoom out (−); or scroll on a lane">−</button><button id="zoom-in" aria-label="Zoom in" title="Zoom in (+); or scroll on a lane">+</button><button id="zoom-fit" aria-label="Show the whole film" title="The whole film, smaller than in the opening view (F); shown when the opening view does not hold all of it">↔</button><button id="zoom-reset" aria-label="Reset the view" title="Back to the opening view (0)">⌂</button></span><canvas id="axis-top" aria-hidden="true"></canvas><span class="xrange" title="Set the window exactly: enter the edges in nm and press Enter, for putting two runs' film views on the same range. x: the film window; y: the part of the film shown when it is taller than its lane."><span class="rg"><small>x</small><input id="win-x0" type="number" step="any" aria-label="window x0 (nm)"><span>–</span><input id="win-x1" type="number" step="any" aria-label="window x1 (nm)"></span><span class="rg"><small>y</small><input id="win-y0" type="number" step="any" aria-label="window y0 (nm)"><span>–</span><input id="win-y1" type="number" step="any" aria-label="window y1 (nm)"></span></span></div>
     <div class="transport" id="transport">
       <div class="play">
         <button class="step" id="to-start" aria-label="Go to start" title="Start">⏮</button>
@@ -80,6 +81,7 @@
 </main>
 
 <section class="section" id="analysis" hidden></section>
+<section class="section" id="sets" hidden></section>
 <section class="section" id="details"></section>
 <div id="tip" hidden></div>
 <script src="app.js"></script>
