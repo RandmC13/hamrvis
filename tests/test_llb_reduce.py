@@ -7,13 +7,15 @@ The synthetic run is not a physically consistent HAMR write (one track, +/- fiel
 the writer), so these tests assert the bundle's structure and provenance, not the physics: the
 real run's numbers are checked by the end-to-end reduce in the acceptance tests.
 """
+import contextlib
+import io
 import json
 import os
 import tempfile
 import unittest
 
 import numpy as np
-from hamrvis import llb
+from hamrvis import inspect, llb
 from tests.test_llb import make_run
 
 
@@ -46,6 +48,15 @@ class LlbBundle(unittest.TestCase):
         self.assertEqual(llb.run_dirs([os.path.join(self.tmp.name, "empty")]), [])  # no runs
         with self.assertRaises(SystemExit):
             llb.run_dirs([os.path.join(self.tmp.name, "nope")])
+
+    def test_inspect(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            inspect.inspect([os.path.dirname(self.run)])
+        text = out.getvalue()
+        self.assertIn("Run_000: media GranularMedia_HAMR, 3 cells", text)
+        self.assertIn("track 0 (writer_y 40.00 nm)", text)
+        self.assertEqual(text.count("frame   1:"), 1)            # two frames: each listed once
 
     def test_manifest(self):
         man = self.reduce()

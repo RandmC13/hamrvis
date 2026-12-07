@@ -67,7 +67,6 @@ in the standard head model's bit_x0 (VAMPIRE's is 0, so the standard 0-based for
 unchanged).
 """
 import glob
-import gzip
 import json
 import math
 import os
@@ -610,18 +609,6 @@ def _keep_indices(F, every):
     return keep
 
 
-def _write_manifest(out, manifest):
-    tmp = os.path.join(out, "manifest.json.tmp")
-    with open(tmp, "w") as f:
-        json.dump(manifest, f, separators=(",", ":"))
-    os.replace(tmp, os.path.join(out, "manifest.json"))
-
-
-def _write_gz(path, arr):
-    with gzip.open(path, "wb", compresslevel=6) as f:
-        f.write(np.ascontiguousarray(arr).tobytes())
-
-
 def _prepare_out(out):
     """Prepare out for a new bundle. An earlier bundle's run folders and manifest are removed
     (no files of an earlier reduction stay behind); any other non-empty directory is refused."""
@@ -668,13 +655,109 @@ def _reduce_run(run_dir, sd, rid, opts=None):
     opts = d
     _red.log("  reading the MARS/LLB files")
     r = read_run(run_dir)
-    frames, cells, trj = r["frames"], r["cells"], r["trajectory"]
+    frames, cells, trj, cfg = r["frames"], r["cells"], r["trajectory"], r["cfg"]
     F, N, _ = frames["m"].shape
-    media = r["media"]
+    verts, pos, thick = _film_frame(r)
 
-    # film coordinates: the run's SystemMin (the frame writer_trajectory.dat is written in) at
-    # the origin, the extent the cells' bounding box (a grain pokes a bit past the media box)
-    self_ = r["self"]
+    # .Cells and .Elements list the cells alike; everything is kept in CellID order, so a grain
+    # series row i is the grain of CellID id[i] and the manifest's grains are in the same order
+    cids = r["elements"]["cell_ids"]
+    assert np.array_equal(np.sort(cids), np.arange(N)), "anchor CellIDs are not a permutation of 0..N-1"
+    assert np.array_equal(cells["cell_ids"], cids, equal_nan=True), ".Cells and .Elements list the cells differently"
+    order = np.argsort(cids)
+
+    t_dt, frame_end, keep, lead, gbits = _grain_series(r, sd, opts, order)
+    tcols = _trajectory(run_dir, trj)
+    g = _bit_grid(run_dir, cfg, trj, sd, tcols)
+    inp, units = _input_keys(cfg)
+
+    llb = dict(traj=dict(file="traj.f32", columns=tcols, rows=int(len(trj["time"]))))
+    if g["bits"]:
+        llb.update(bits=g["bits"], bits_per_track=int(g["B_bits"]),
+                   bit_length_nm=round(float(g["BL_def"]), 4),
+                   tracks=g["tracks_llb"], bit_sign=g["bit_sign"], write_order=g["to"] or sorted(g["tracks_all"]))
+        if g["est_tracks"]:
+            llb["swept_tracks"], llb["estimated_tracks"] = sorted(g["by_track"]), g["est_tracks"]
+        if g["sequence"]:
+            llb["sequence"] = g["sequence"]
+            llb["sequence_check"] = ("storage:data-sequence in input.cfg, "
+                                      f"{g['mism']}/{g['checked']} rows disagree with the writer_trajectory.dat bit_value")
+    if opts["grain_T"]:
+        llb["grain_T"] = "grain_T.f32"
+
+    size_nm = [round(float(max(v[:, 0].max() for v in verts)), 3),
+               round(float(max(v[:, 1].max() for v in verts)), 3), round(float(thick), 3)]
+    hamr, head_check, hamr_notes = _head_model(cfg, trj, g, t_dt, size_nm, thick, lead) if g["B_bits"] \
+        else (None, None, [])
+
+    x0_bit, BL_def = g["x0_bit"], g["BL_def"]
+    if frames["time"] is not None:
+        frame_note = ("each frame records its time on its first line (the writer_trajectory.dat rows carry the same "
+                      "times row for row), so a frame's head and field are the recorded row at that time")
+    else:
+        t0 = frame_end[0] - t_dt
+        frame_note = (f"frames carry no timestamp: frame k is bounded to one {t_dt * 1e9:g} ns output interval of the "
+                      f"run, [{t0 * 1e9:g} + {t_dt * 1e9:g} * k, ...], the state recorded at the interval's end; a "
+                      f"frame's head and field are the writer_trajectory.dat row at that time")
+    media = r["media"]
+    e = dict(id=rid, type="llb", title="Write",
+             source=os.path.abspath(run_dir), segments=[os.path.abspath(run_dir)],
+             input=inp, input_units=units, monte_carlo=False,
+             dt=float(t_dt),
+             size_nm=size_nm,
+             n_atoms=N, magnetic_types=[0],
+             grains=dict(id=[int(c) for c in cids[order]],
+                         x=np.round(pos[order][:, 0], 3).tolist(),
+                         y=np.round(pos[order][:, 1], 3).tolist(),
+                         atoms=[1] * N,
+                         outline=[[[round(float(a), 3), round(float(b), 3)] for a, b in p]
+                                   for p in (verts[i] for i in order)]),
+             grain_series=dict(frames=len(keep), lead=["time", "temperature"],
+                               **({"dtype": "f32"} if gbits == 32 else {})),
+             llb=llb,
+             hamr=hamr, head_check=head_check,
+             source_files={f: [os.path.getsize(os.path.join(run_dir, f)),
+                               int(os.path.getmtime(os.path.join(run_dir, f)))]
+                           for f in ("input.cfg", "writer_trajectory.dat", f"{media}.Cells", f"{media}.Elements",
+                                     f"{media}.TinyElements.meta")
+                           if os.path.isfile(os.path.join(run_dir, f))},
+             notes=["MARS/LLB run: a grain is one cell with a uniform spin (no atomistic in-plane discretisation); "
+                    "the film is drawn from the cells' exact polygons (grains.outline) and row i of a frame holds the "
+                    "cell of CellID i",
+                    frame_note,
+                    f"film coordinates are the run's system frame with its origin at (0, 0) (the .Self's SystemMin, "
+                    f"the cells' bounding box when that is absent), so all x, y are >= 0; the bit grid's per-track "
+                    f"origin (the hamr dict's bit_x0, which the standard 0-based bit formulae subtract) is {x0_bit:g} "
+                    f"nm (storage:padding-x past the system origin; MARS shifts the whole bit grid by the full "
+                    f"padding, not padding-x/2) and bit b covers [{x0_bit:g} + b BL, {x0_bit:g} + (b + 1) BL) with "
+                    f"BL = {BL_def:g} nm"
+                    "the head model (e['hamr']), write analysis, T_f and transitions (e['analysis'], Tc) are the "
+                    "standard hamrvis pipeline run on the RECORDED head (llb_head.MarsHead over traj.f32, stored "
+                    "beside the grains): head positions and field read off the writer trajectory (one row per "
+                    "output frame), temperature the gaussian laser at the recorded laser centre (a pooled fit of "
+                    "the run's own per-grain temperatures: same spot width and peak, no lag); e['head_check'] "
+                    "records input.cfg values against the record"])
+    if g["est_tracks"]:
+        e["notes"].append(f"partial run: the writer has only written tracks {sorted(g['by_track'])} so far "
+                          f"(of {len(g['tracks_all'])}), and {F} frames are recorded up to {frame_end[-1] * 1e9:4g} ns; the "
+                          f"writer/laser/field and temperature overlays are the recorded data, tracks "
+                          f"{g['est_tracks']} have their y and bit centres estimated from input.cfg, and the write "
+                          f"analysis is provisional while the run has not finished")
+    e["notes"].extend(hamr_notes)
+    if hamr is not None:
+        head = llb_head.MarsHead(hamr, {c: np.asarray(trj[c], dtype=np.float64)
+                                        for c in llb_head.MarsHead.COLUMNS})
+        # the standard write analysis, over the grain series just stored (grains.i16 / .f32 in sd)
+        _red.write_analysis(head, e, lead, sd, opts.get("freezing_T"), opts.get("thresholds"))
+    _red.log(f"  {F} frames x {N} cells: {len(keep)} kept, {len(g['bits'])} bits, {len(trj['time'])} trajectory rows")
+    return e
+
+
+def _film_frame(r):
+    """Film coordinates: the run's SystemMin (the frame writer_trajectory.dat is written in) at the origin, the extent
+    the cells' bounding box (a grain pokes a bit past the media box). Shifts the trajectory's positions into that
+    frame in place; returns (cell polygons, cell centres, film thickness) in it."""
+    cells, trj, self_ = r["cells"], r["trajectory"], r["self"]
     if isinstance(self_.get("SystemMin"), tuple) and len(self_["SystemMin"]) == 2:
         x0, y0 = float(self_["SystemMin"][0]), float(self_["SystemMin"][1])
     else:                                     # no construction record: the cells' bounding box
@@ -690,14 +773,14 @@ def _reduce_run(run_dir, sd, rid, opts=None):
     for col, o in (("writer_x", x0), ("writer_y", y0), ("laser_center_x", x0), ("laser_center_y", y0),
                    ("field_center_x", x0), ("field_center_y", y0)):
         trj[col] = trj[col] - o
+    return verts, pos, thick
 
-    # .Cells and .Elements list the cells alike; everything is kept in CellID order, so a grain
-    # series row i is the grain of CellID id[i] and the manifest's grains are in the same order
-    cids = r["elements"]["cell_ids"]
-    assert np.array_equal(np.sort(cids), np.arange(N)), "anchor CellIDs are not a permutation of 0..N-1"
-    assert np.array_equal(cells["cell_ids"], cids, equal_nan=True), ".Cells and .Elements list the cells differently"
-    order = np.argsort(cids)
 
+def _grain_series(r, sd, opts, order):
+    """Store the grain series (grains.i16 / .f32, grain_lead.f64) and the per-grain temperature (grain_T.f32) under
+    sd; returns (frame interval s, frame end times, kept frames, lead, grain precision)."""
+    frames = r["frames"]
+    F = frames["m"].shape[0]
     # frame times: recorded on the frame's first line (TinyElements format 1) or one output
     # interval of the trajectory when the legacy frames carry no timestamp
     times = frames["time"]
@@ -732,38 +815,49 @@ def _reduce_run(run_dir, sd, rid, opts=None):
     # per-grain temperature [frames, grains] (the same kept frames as the grain series)
     if opts["grain_T"]:
         np.ascontiguousarray(Tg.astype(np.float32)).tofile(os.path.join(sd, "grain_T.f32"))
+    return t_dt, frame_end, keep, lead, gbits
 
-    # the recorded writer trajectory as a fixed-column array (t s, positions nm, field T): the
-    # columns the head model (llb_head.MarsHead) reads, kept for the viewer's recorded overlays
+
+def _trajectory(run_dir, trj):
+    """Check the writer trajectory's columns and add field_abs; returns the columns stored in traj.f32: the recorded
+    writer trajectory as a fixed-column array (t s, positions nm, field T), the columns the head model
+    (llb_head.MarsHead) reads, kept for the viewer's recorded overlays."""
     need = ["time", "writer_x", "writer_y", "laser_center_x", "laser_center_y",
             "field_center_x", "field_center_y", "track", "bit_id", "bit_value",
             "field_x", "field_y", "field_z"]
     missing = [c for c in need if c not in trj.get("columns", [])]
     if missing:
         raise SystemExit(f"{run_dir}: writer_trajectory.dat lacks column(s) {missing}; has {trj['columns']}")
-    habs = np.sqrt(trj["field_x"] ** 2 + trj["field_y"] ** 2 + trj["field_z"] ** 2)
-    trj["field_abs"] = habs
-    tcols = ["time", "writer_x", "writer_y", "laser_center_x", "laser_center_y",
-             "field_center_x", "field_center_y", "track", "field_abs", "field_z"]
+    trj["field_abs"] = np.sqrt(trj["field_x"] ** 2 + trj["field_y"] ** 2 + trj["field_z"] ** 2)
+    return ["time", "writer_x", "writer_y", "laser_center_x", "laser_center_y",
+            "field_center_x", "field_center_y", "track", "field_abs", "field_z"]
 
-    # the written bits. The intended sequence is storage:data-sequence in input.cfg, one
-    # B-bit stretch per track, stretch t is track t's (the sequence is track-number ordered,
-    # not write ordered; the trajectory's bit_value matches
-    # it row for row, which is checked and noted). The field is the writer's fixed unit vector,
-    # on while a track is written, so its sign is the written value's sign (bit 0 with the +z
-    # field, bit 1 with the -z); bit b of a track is the cell [x0 + b*BL, x0 + (b+1)*BL) with
-    # x0 = storage:padding-x, the distance MARS starts every track's bit grid past the system
-    # origin (the film's (0, 0)) -- the whole padding (the first bit's left edge is the origin
-    # + padding-x). The BL pitch is input.cfg's 25400/storage:bits-per-inch when it names it;
-    # writer turn-on rows are reported against the origin in head_check as the writer's offset.
-    cfg = r["cfg"]
-    def cfgs(section, key):
-        try:
-            return cfg[section][key][0]
-        except (KeyError, TypeError):
-            return None
-    sequence = re.sub(r"[^01]", "", (cfgs("storage", "data-sequence") or "").replace('"', ""))
-    v = cfgs("storage", "bits-per-track")
+
+def _cfg_str(cfg, section, key):
+    """The text at cfg[section][key], None when absent."""
+    try:
+        return cfg[section][key][0]
+    except (KeyError, TypeError):
+        return None
+
+
+def _bit_grid(run_dir, cfg, trj, sd, tcols):
+    """The written bits and the tracks, by track number; stores traj.f32 (the head record, in the film coordinates
+    the bits and cells are stored in). Returns a dict of the grid and what the head model needs of it.
+
+    The intended sequence is storage:data-sequence in input.cfg, one
+    B-bit stretch per track, stretch t is track t's (the sequence is track-number ordered,
+    not write ordered; the trajectory's bit_value matches
+    it row for row, which is checked and noted). The field is the writer's fixed unit vector,
+    on while a track is written, so its sign is the written value's sign (bit 0 with the +z
+    field, bit 1 with the -z); bit b of a track is the cell [x0 + b*BL, x0 + (b+1)*BL) with
+    x0 = storage:padding-x, the distance MARS starts every track's bit grid past the system
+    origin (the film's (0, 0)) -- the whole padding (the first bit's left edge is the origin
+    + padding-x). The BL pitch is input.cfg's 25400/storage:bits-per-inch when it names it;
+    writer turn-on rows are reported against the origin in head_check as the writer's offset."""
+    habs = trj["field_abs"]
+    sequence = re.sub(r"[^01]", "", (_cfg_str(cfg, "storage", "data-sequence") or "").replace('"', ""))
+    v = _cfg_str(cfg, "storage", "bits-per-track")
     try:
         B_bits = int(float(v))
     except (TypeError, ValueError):
@@ -784,14 +878,11 @@ def _reduce_run(run_dir, sd, rid, opts=None):
     # MARS's own default), and a track not yet swept is estimated entirely: y = padding-y +
     # (t+0.5)*TW from input.cfg. Track t's sequence stretch is t*B_bits either way.
     def sfloat(key):
-        try:
-            return float(cfgs("storage", key))
-        except (TypeError, ValueError):
-            return None
+        return cfg_float(cfg, "storage", key)
     TW_nm = 25400.0 / sfloat("tracks-per-inch") if sfloat("tracks-per-inch") else None
     BL_nm = 25400.0 / sfloat("bits-per-inch") if sfloat("bits-per-inch") else None
     pad_y = sfloat("padding-y") or 0.0
-    to, to_raw = [], cfgs("storage", "track-order")
+    to, to_raw = [], _cfg_str(cfg, "storage", "track-order")
     if to_raw:
         try:
             to = [int(v) for v in re.split(r"[,\s]+", to_raw.strip()) if v]
@@ -888,8 +979,14 @@ def _reduce_run(run_dir, sd, rid, opts=None):
                              x0=round(x0_bit + b * BL_def, 3), x1=round(x0_bit + (b + 1) * BL_def, 3)))
     bit_sign = [int(np.median(sign_of[k])) if k in sign_of and sign_of[k] else (1 if k == 0 else -1)
                 for k in (0, 1)]
+    return dict(sequence=sequence, B_bits=B_bits, by_track=by_track, TW_nm=TW_nm, BL_nm=BL_nm, pad_y=pad_y, to=to,
+                ntr=ntr, tracks_all=tracks_all, BL_def=BL_def, pad_x_cfg=pad_x_cfg, x0_bit=x0_bit,
+                est_tracks=est_tracks, bits=bits, tracks_llb=tracks_llb, origin_off=origin_off, mism=mism,
+                checked=checked, bit_sign=bit_sign)
 
-    # input.cfg as the manifest's input dict, plus the aliases the viewer's generic facts read
+
+def _input_keys(cfg):
+    """input.cfg as the manifest's input dict and input units, plus the aliases the viewer's generic facts read."""
     inp, units = {}, {}
     for s, dd in cfg.items():
         for k, (v, u) in dd.items():
@@ -901,172 +998,103 @@ def _reduce_run(run_dir, sd, rid, opts=None):
     if cfg.get("env", {}).get("temperature"):
         inp["sim:temperature"] = cfg["env"]["temperature"][0]
     inp["sim:program"] = "MARS (LLB)"
+    return inp, units
 
-    llb = dict(traj=dict(file="traj.f32", columns=tcols, rows=int(len(trj["time"]))))
-    if bits:
-        llb.update(bits=bits, bits_per_track=int(B_bits),
-                   bit_length_nm=round(float(BL_def), 4),
-                   tracks=tracks_llb, bit_sign=bit_sign, write_order=to or sorted(tracks_all))
-        if est_tracks:
-            llb["swept_tracks"], llb["estimated_tracks"] = sorted(by_track), est_tracks
-        if sequence:
-            llb["sequence"] = sequence
-            llb["sequence_check"] = ("storage:data-sequence in input.cfg, "
-                                      f"{mism}/{checked} rows disagree with the writer_trajectory.dat bit_value")
-    if opts["grain_T"]:
-        llb["grain_T"] = "grain_T.f32"
 
-    # the standard head model (e["hamr"]): input.cfg plays the VAMPIRE input's part (laser and
-    # field geometry, temperatures, speed, bits) and the recorded trajectory provides the head
-    # positions and field the model would otherwise march; llb_head.MarsHead serves the shared
-    # write analysis and transition stage from the record.
+def _head_model(cfg, trj, g, t_dt, size_nm, thick, lead):
+    """The standard head model (e["hamr"]), its head_check and notes: input.cfg plays the VAMPIRE input's part (laser
+    and field geometry, temperatures, speed, bits) and the recorded trajectory provides the head positions and field
+    the model would otherwise march; llb_head.MarsHead serves the shared write analysis and transition stage from
+    the record."""
+    habs, by_track, B_bits, TW_nm, BL_def = trj["field_abs"], g["by_track"], g["B_bits"], g["TW_nm"], g["BL_def"]
+    sequence, tracks_all, ntr, x0_bit, pad_y = g["sequence"], g["tracks_all"], g["ntr"], g["x0_bit"], g["pad_y"]
+    checked, mism, pad_x_cfg, origin_off, BL_nm = g["checked"], g["mism"], g["pad_x_cfg"], g["origin_off"], g["BL_nm"]
+    hamr_notes = []
     TMin = float(cfg_float(cfg, "sim", "environment-temperature", 300.0))
-    size_nm = [round(float(max(v[:, 0].max() for v in verts)), 3),
-               round(float(max(v[:, 1].max() for v in verts)), 3), round(float(thick), 3)]
-    hamr, head_check, hamr_notes = None, None, []
-    if B_bits:
-        def wf(key, dflt=None):
-            a = cfg_float(cfg, "writer", key)
-            return dflt if a is None else a
 
-        amp = float(wf("desired-amplitude", float(habs.max()) if habs.size else 1.0))
-        raw_u = (cfg.get("writer", {}).get("unit-vector", (None,)) or (None,))[0]
-        uv = [float(n) for n in re.findall(r"[-+]?\d*\.?\d+", raw_u)] if raw_u else (0.0, 0.0, 1.0)
-        if len(uv) > 2 and sum(c * c for c in uv) > 0:
-            field_uz = uv[2] / math.sqrt(sum(c * c for c in uv))
-        else:
-            field_uz = 1.0
-        Tmax = float(wf("peak-temperature", TMin + 450.0))
-        v_head = float(wf("vx", 22.0))
-        step_nm = v_head * 1e9 * t_dt
-        swt = float(cfg_float(cfg, "writer", "switching-time", 1e-10))
-        fwhm_x, fwhm_y = float(wf("spot-fwhm-x", 40.0)), float(wf("spot-fwhm-y", 40.0))
-        box_x, box_y = float(wf("rect-width", 100.0)), float(wf("rect-height", 100.0))
-        tcol = np.asarray(trj["track"])
-        rows_on = np.where(habs > 1e-12)[0]
-        starts = {tt: int(np.where(tcol == tt)[0][0]) for tt in by_track}
-        pre = [by_track[tt][0] - starts[tt] for tt in by_track]
-        nt_rec = int(round(np.median([len(r) for r in by_track.values()]))) if by_track else int(len(trj["time"]))
-        nps_rec = float(np.median(trj["writer_x"][rows_on] - trj["field_center_x"][rows_on])) if len(rows_on) else None
-        sp = []
-        for tt in sorted(by_track):
-            rt = np.where(tcol == tt)[0]
-            if len(rt) > 2:
-                sp.append(np.diff(trj["writer_x"][rt]) / np.diff(trj["time"][rt]) * 1e-9)    # writer x in nm, time in s -> m/s
-        speed_rec = float(np.median(np.concatenate(sp))) if sp else None
-        twy = {tt: float(np.median(trj["writer_y"][rows])) for tt, rows in by_track.items()}
-        tw_rec = float(np.median(np.diff(sorted(twy.values())))) if len(twy) > 1 else None
-        TW_h = float(TW_nm if TW_nm else (tw_rec or 15.0))
-        pad_rec = float(np.median([y_t - (tt + 0.5) * TW_nm for tt, y_t in twy.items()])) if (TW_nm and twy) else float(pad_y)
-        seqp = [1 if int(b) == 0 else -1 for b in sequence] if sequence else []
-        seqp += [0] * (B_bits * len(tracks_all) - len(seqp))
-        hamr = dict(dt=float(t_dt), eq=0, Tmin=TMin, Tmax=Tmax, Hmin=0.0, Hmax=amp, Hpeak=amp,
-                    field_uz=round(field_uz, 6),
-                    rise=max(1, int(round(swt / t_dt))), fall=max(1, int(round(swt / t_dt))),
-                    Lx=size_nm[0], Ly=size_nm[1], Lz=float(thick), v=v_head,
-                    BL=float(BL_def), TW=TW_h, pad=round(pad_rec, 4), NPS=float(wf("nps", 35.0)),
-                    fwhm_x=fwhm_x, fwhm_y=fwhm_y, box_x=box_x, box_y=box_y,
-                    sigma_x=round(fwhm_x / math.sqrt(8.0 * math.log(2.0)), 4),
-                    sigma_y=round(fwhm_y / math.sqrt(8.0 * math.log(2.0)), 4),
-                    step_nm=round(step_nm, 4), nb=max(1, int(round(BL_def / step_nm))),
-                    ne=int(np.median(pre)) if pre else 0, nt=nt_rec, bits_per_track=int(B_bits),
-                    written=int(B_bits), written_source="input.cfg storage: (MARS)",
-                    n_tracks=int(ntr or len(tracks_all)), laser_steps=int(len(trj["time"])),
-                    bit_x0=[round(x0_bit, 4)] * int(ntr or len(tracks_all)),
-                    sequence=seqp)
-        head_check = dict()
-        if checked:
-            head_check["data sequence"] = dict(rows=int(checked), mism=int(mism))
-        head_check["bit origin"] = dict(cfg_padding_x_nm=float(pad_x_cfg) if pad_x_cfg is not None else None,
-                                        origin_nm=round(x0_bit, 4),
-                                        writer_turnon_offset_nm=(round(float(np.median(origin_off)), 4)
-                                                                  if origin_off else None),
-                                        max_track_spread_nm=(round(float(max(map(abs, origin_off))), 4)
-                                                             if origin_off else 0.0))
-        if BL_nm:
-            head_check["bit length"] = dict(cfg_nm=round(float(BL_nm), 4), fitted_nm=round(float(BL_def), 4))
-        if TW_nm and tw_rec:
-            head_check["track pitch"] = dict(cfg_nm=round(float(TW_nm), 4), recorded_nm=round(tw_rec, 4))
-        head_check["track padding y"] = dict(cfg_nm=float(pad_y), recorded_nm=round(pad_rec, 4))
-        if speed_rec is not None:
-            head_check["writer speed"] = dict(cfg_m_s=v_head, recorded_m_s=round(speed_rec, 4))
-        head_check["peak temperature"] = dict(cfg_K=Tmax, recorded_K=round(float(lead[:, 1].max()), 2))
-        if len(rows_on):
-            head_check["field amplitude"] = dict(cfg_T=amp, recorded_T=round(float(np.median(habs[rows_on])), 4),
-                                                 rows=int(len(rows_on)))
-            head_check["field z unit vector"] = dict(cfg=round(field_uz, 6),
-                                                     recorded=round(float(np.median(trj["field_z"][rows_on] / habs[rows_on])), 6))
-            head_check["field behind laser (NPS)"] = dict(cfg_nm=float(wf("nps", 0.0)), recorded_nm=round(nps_rec, 4))
-            if abs(float(np.median(habs[rows_on])) - amp) / amp > 2e-3:
-                hamr_notes.append(f"the median |field| on field-on rows is {float(np.median(habs[rows_on])):.4f} T but "
-                                  f"input.cfg desired-amplitude is {amp:g} T")
-            if abs(float(np.median(trj["field_z"][rows_on] / habs[rows_on])) - field_uz) > 2e-3:
-                hamr_notes.append(f"the applied field's z unit vector is "
-                                  f"{float(np.median(trj['field_z'][rows_on] / habs[rows_on])):.4f}, input.cfg "
-                                  f"unit-vector gives {field_uz:.4f}")
-        if checked and mism:
-            hamr_notes.append(f"{mism} of {checked} field-on rows have a bit_value that does not match "
-                              "storage:data-sequence in input.cfg")
+    def wf(key, dflt=None):
+        a = cfg_float(cfg, "writer", key)
+        return dflt if a is None else a
 
-    if times is not None:
-        frame_note = ("each frame records its time on its first line (the writer_trajectory.dat rows carry the same "
-                      "times row for row), so a frame's head and field are the recorded row at that time")
+    amp = float(wf("desired-amplitude", float(habs.max()) if habs.size else 1.0))
+    raw_u = (cfg.get("writer", {}).get("unit-vector", (None,)) or (None,))[0]
+    uv = [float(n) for n in re.findall(r"[-+]?\d*\.?\d+", raw_u)] if raw_u else (0.0, 0.0, 1.0)
+    if len(uv) > 2 and sum(c * c for c in uv) > 0:
+        field_uz = uv[2] / math.sqrt(sum(c * c for c in uv))
     else:
-        t0 = frame_end[0] - t_dt
-        frame_note = (f"frames carry no timestamp: frame k is bounded to one {t_dt * 1e9:g} ns output interval of the "
-                      f"run, [{t0 * 1e9:g} + {t_dt * 1e9:g} * k, ...], the state recorded at the interval's end; a "
-                      f"frame's head and field are the writer_trajectory.dat row at that time")
-    e = dict(id=rid, type="llb", title="Write",
-             source=os.path.abspath(run_dir), segments=[os.path.abspath(run_dir)],
-             input=inp, input_units=units, monte_carlo=False,
-             dt=float(t_dt),
-             size_nm=size_nm,
-             n_atoms=N, magnetic_types=[0],
-             grains=dict(id=[int(c) for c in cids[order]],
-                         x=np.round(pos[order][:, 0], 3).tolist(),
-                         y=np.round(pos[order][:, 1], 3).tolist(),
-                         atoms=[1] * N,
-                         outline=[[[round(float(a), 3), round(float(b), 3)] for a, b in p]
-                                   for p in (verts[i] for i in order)]),
-             grain_series=dict(frames=len(keep), lead=["time", "temperature"],
-                               **({"dtype": "f32"} if gbits == 32 else {})),
-             llb=llb,
-             hamr=hamr, head_check=head_check,
-             source_files={f: [os.path.getsize(os.path.join(run_dir, f)),
-                               int(os.path.getmtime(os.path.join(run_dir, f)))]
-                           for f in ("input.cfg", "writer_trajectory.dat", f"{media}.Cells", f"{media}.Elements",
-                                     f"{media}.TinyElements.meta")
-                           if os.path.isfile(os.path.join(run_dir, f))},
-             notes=["MARS/LLB run: a grain is one cell with a uniform spin (no atomistic in-plane discretisation); "
-                    "the film is drawn from the cells' exact polygons (grains.outline) and row i of a frame holds the "
-                    "cell of CellID i",
-                    frame_note,
-                    f"film coordinates are the run's system frame with its origin at (0, 0) (the .Self's SystemMin, "
-                    f"the cells' bounding box when that is absent), so all x, y are >= 0; the bit grid's per-track "
-                    f"origin (the hamr dict's bit_x0, which the standard 0-based bit formulae subtract) is {x0_bit:g} "
-                    f"nm (storage:padding-x past the system origin; MARS shifts the whole bit grid by the full "
-                    f"padding, not padding-x/2) and bit b covers [{x0_bit:g} + b BL, {x0_bit:g} + (b + 1) BL) with "
-                    f"BL = {BL_def:g} nm"
-                    "the head model (e['hamr']), write analysis, T_f and transitions (e['analysis'], Tc) are the "
-                    "standard hamrvis pipeline run on the RECORDED head (llb_head.MarsHead over traj.f32, stored "
-                    "beside the grains): head positions and field read off the writer trajectory (one row per "
-                    "output frame), temperature the gaussian laser at the recorded laser centre (a pooled fit of "
-                    "the run's own per-grain temperatures: same spot width and peak, no lag); e['head_check'] "
-                    "records input.cfg values against the record"])
-    if est_tracks:
-        e["notes"].append(f"partial run: the writer has only written tracks {sorted(by_track)} so far "
-                          f"(of {len(tracks_all)}), and {F} frames are recorded up to {frame_end[-1] * 1e9:4g} ns; the "
-                          f"writer/laser/field and temperature overlays are the recorded data, tracks "
-                          f"{est_tracks} have their y and bit centres estimated from input.cfg, and the write "
-                          f"analysis is provisional while the run has not finished")
-    e["notes"].extend(hamr_notes)
-    if hamr is not None:
-        head = llb_head.MarsHead(hamr, {c: np.asarray(trj[c], dtype=np.float64)
-                                        for c in llb_head.MarsHead.COLUMNS})
-        # the standard write analysis, over the grain series just stored (grains.i16 / .f32 in sd)
-        _red.write_analysis(head, e, lead, sd, opts.get("freezing_T"), opts.get("thresholds"))
-    _red.log(f"  {F} frames x {N} cells: {len(keep)} kept, {len(bits)} bits, {len(trj['time'])} trajectory rows")
-    return e
+        field_uz = 1.0
+    Tmax = float(wf("peak-temperature", TMin + 450.0))
+    v_head = float(wf("vx", 22.0))
+    step_nm = v_head * 1e9 * t_dt
+    swt = float(cfg_float(cfg, "writer", "switching-time", 1e-10))
+    fwhm_x, fwhm_y = float(wf("spot-fwhm-x", 40.0)), float(wf("spot-fwhm-y", 40.0))
+    box_x, box_y = float(wf("rect-width", 100.0)), float(wf("rect-height", 100.0))
+    tcol = np.asarray(trj["track"])
+    rows_on = np.where(habs > 1e-12)[0]
+    starts = {tt: int(np.where(tcol == tt)[0][0]) for tt in by_track}
+    pre = [by_track[tt][0] - starts[tt] for tt in by_track]
+    nt_rec = int(round(np.median([len(r) for r in by_track.values()]))) if by_track else int(len(trj["time"]))
+    nps_rec = float(np.median(trj["writer_x"][rows_on] - trj["field_center_x"][rows_on])) if len(rows_on) else None
+    sp = []
+    for tt in sorted(by_track):
+        rt = np.where(tcol == tt)[0]
+        if len(rt) > 2:
+            sp.append(np.diff(trj["writer_x"][rt]) / np.diff(trj["time"][rt]) * 1e-9)    # writer x in nm, time in s -> m/s
+    speed_rec = float(np.median(np.concatenate(sp))) if sp else None
+    twy = {tt: float(np.median(trj["writer_y"][rows])) for tt, rows in by_track.items()}
+    tw_rec = float(np.median(np.diff(sorted(twy.values())))) if len(twy) > 1 else None
+    TW_h = float(TW_nm if TW_nm else (tw_rec or 15.0))
+    pad_rec = float(np.median([y_t - (tt + 0.5) * TW_nm for tt, y_t in twy.items()])) if (TW_nm and twy) else float(pad_y)
+    seqp = [1 if int(b) == 0 else -1 for b in sequence] if sequence else []
+    seqp += [0] * (B_bits * len(tracks_all) - len(seqp))
+    hamr = dict(dt=float(t_dt), eq=0, Tmin=TMin, Tmax=Tmax, Hmin=0.0, Hmax=amp, Hpeak=amp,
+                field_uz=round(field_uz, 6),
+                rise=max(1, int(round(swt / t_dt))), fall=max(1, int(round(swt / t_dt))),
+                Lx=size_nm[0], Ly=size_nm[1], Lz=float(thick), v=v_head,
+                BL=float(BL_def), TW=TW_h, pad=round(pad_rec, 4), NPS=float(wf("nps", 35.0)),
+                fwhm_x=fwhm_x, fwhm_y=fwhm_y, box_x=box_x, box_y=box_y,
+                sigma_x=round(fwhm_x / math.sqrt(8.0 * math.log(2.0)), 4),
+                sigma_y=round(fwhm_y / math.sqrt(8.0 * math.log(2.0)), 4),
+                step_nm=round(step_nm, 4), nb=max(1, int(round(BL_def / step_nm))),
+                ne=int(np.median(pre)) if pre else 0, nt=nt_rec, bits_per_track=int(B_bits),
+                written=int(B_bits), written_source="input.cfg storage: (MARS)",
+                n_tracks=int(ntr or len(tracks_all)), laser_steps=int(len(trj["time"])),
+                bit_x0=[round(x0_bit, 4)] * int(ntr or len(tracks_all)),
+                sequence=seqp)
+    head_check = dict()
+    if checked:
+        head_check["data sequence"] = dict(rows=int(checked), mism=int(mism))
+    head_check["bit origin"] = dict(cfg_padding_x_nm=float(pad_x_cfg) if pad_x_cfg is not None else None,
+                                    origin_nm=round(x0_bit, 4),
+                                    writer_turnon_offset_nm=(round(float(np.median(origin_off)), 4)
+                                                              if origin_off else None),
+                                    max_track_spread_nm=(round(float(max(map(abs, origin_off))), 4)
+                                                         if origin_off else 0.0))
+    if BL_nm:
+        head_check["bit length"] = dict(cfg_nm=round(float(BL_nm), 4), fitted_nm=round(float(BL_def), 4))
+    if TW_nm and tw_rec:
+        head_check["track pitch"] = dict(cfg_nm=round(float(TW_nm), 4), recorded_nm=round(tw_rec, 4))
+    head_check["track padding y"] = dict(cfg_nm=float(pad_y), recorded_nm=round(pad_rec, 4))
+    if speed_rec is not None:
+        head_check["writer speed"] = dict(cfg_m_s=v_head, recorded_m_s=round(speed_rec, 4))
+    head_check["peak temperature"] = dict(cfg_K=Tmax, recorded_K=round(float(lead[:, 1].max()), 2))
+    if len(rows_on):
+        head_check["field amplitude"] = dict(cfg_T=amp, recorded_T=round(float(np.median(habs[rows_on])), 4),
+                                             rows=int(len(rows_on)))
+        head_check["field z unit vector"] = dict(cfg=round(field_uz, 6),
+                                                 recorded=round(float(np.median(trj["field_z"][rows_on] / habs[rows_on])), 6))
+        head_check["field behind laser (NPS)"] = dict(cfg_nm=float(wf("nps", 0.0)), recorded_nm=round(nps_rec, 4))
+        if abs(float(np.median(habs[rows_on])) - amp) / amp > 2e-3:
+            hamr_notes.append(f"the median |field| on field-on rows is {float(np.median(habs[rows_on])):.4f} T but "
+                              f"input.cfg desired-amplitude is {amp:g} T")
+        if abs(float(np.median(trj["field_z"][rows_on] / habs[rows_on])) - field_uz) > 2e-3:
+            hamr_notes.append(f"the applied field's z unit vector is "
+                              f"{float(np.median(trj['field_z'][rows_on] / habs[rows_on])):.4f}, input.cfg "
+                              f"unit-vector gives {field_uz:.4f}")
+    if checked and mism:
+        hamr_notes.append(f"{mism} of {checked} field-on rows have a bit_value that does not match "
+                          "storage:data-sequence in input.cfg")
+    return hamr, head_check, hamr_notes
 
 
 def reduce(paths, out, name=None, opts=None):
@@ -1090,7 +1118,7 @@ def reduce(paths, out, name=None, opts=None):
         sd = os.path.join(out, rid)
         os.makedirs(sd, exist_ok=True)
         manifest["runs"].append(_reduce_run(d, sd, rid, opts))
-        _write_manifest(out, manifest)
+        _red._write_manifest(out, manifest)
     if opts.get("jitter", True):
         _red.jitter_stage(out, manifest, opts.get("jitter_lag", "measured"), pixel=opts.get("pixel"))
     size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(out) for f in fs)
@@ -1098,14 +1126,12 @@ def reduce(paths, out, name=None, opts=None):
 
 
 # ---------------------------------------------------------------------------
-# a quick look at one run
+# a quick look at one run (hamrvis inspect)
 # ---------------------------------------------------------------------------
 
-def main(argv=None):
-    import sys
-    argv = sys.argv[1:] if argv is None else argv
-    assert len(argv) == 1, f"usage: python -m hamrvis.llb <run_dir>"
-    r = read_run(argv[0])
+def report(run_dir):
+    """Print what a MARS/LLB run holds: cells, head, tracks and bits, trajectory and frames."""
+    r = read_run(run_dir)
     frames, cells, elems, traj = r["frames"], r["cells"], r["elements"], r["trajectory"]
     F = frames["m"].shape[0]
     N = len(cells["cell_ids"])
@@ -1169,14 +1195,10 @@ def main(argv=None):
     print(f"  frames: {F} x {N} cells, {dt_s * 1e9:g} ns apart, t {end[0] * 1e9:.2f}..{end[-1] * 1e9:.2f} ns; "
           f"listed cells per frame {frames['listed'].min()}..{frames['listed'].max()}; frame time {clock}")
     mag = np.linalg.norm(frames["m"], axis=2)
-    for k in (0, F // 2, F - 1):
+    for k in sorted({0, F // 2, F - 1}):
         te, j = end[k], int(np.argmin(np.abs(t - end[k])))
         bit = f", bit {int(traj['bit_id'][j])}={int(traj['bit_value'][j])}" if on[j] else " (field off)"
         print(f"    frame {k:3d}: |m| {mag[k].min():.4f}..{mag[k].max():.4f}, "
               f"T {frames['T'][k].min():.1f}..{frames['T'][k].max():.1f} K, "
               f"field on {int((np.abs(frames['H_appl'][k]).max(axis=1) > 1e-9).sum())} cells"
               f" | head @ t {te*1e9:.2f} ns: x {traj['writer_x'][j]:.1f} nm, track {int(traj['track'][j])}{bit}")
-
-
-if __name__ == "__main__":
-    main()

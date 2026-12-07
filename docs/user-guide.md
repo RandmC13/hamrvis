@@ -636,6 +636,29 @@ Tested on real runs including 1 track of 33 bits with binary file-per-node snaps
 `hamr:active-window` snapshots, and 2 tracks of 11 bits with field-free edge bits, text snapshots and a film cut by a
 geometry file (1.6M atoms).
 
+### MARS/LLB runs
+
+hamrvis also reduces HAMR writes of MARS, a coarse-grained LLB code. A MARS run folder holds `input.cfg`,
+`writer_trajectory.dat`, the media's `.Cells` and `.Elements` and its `<media>_<k>.TinyElements` snapshots (the
+named-chunk format, or format 1 with a `<media>.TinyElements.meta` sidecar). `inspect` and `reduce` recognise such
+folders, given directly or as subfolders; `inspect` prints each run's cells, head, tracks and bits, trajectory and
+frames. A bundle holds either MARS or VAMPIRE runs: reduce each kind into its own bundle. A MARS reduce that is
+interrupted starts again from the beginning. What differs from a VAMPIRE write:
+- a grain is one cell with a uniform spin: there are no atoms, so no atom views and no snapshots; the film is drawn
+  from the cells' exact polygons;
+- the head is the recorded one: positions and field come from `writer_trajectory.dat`, the temperature is the
+  Gaussian laser at the recorded laser centre; the bundle's `head_check` compares the `input.cfg` values with the
+  record;
+- the bits follow `input.cfg`'s `storage:` keys (`data-sequence`, `bits-per-track`, `bits-per-inch`,
+  `tracks-per-inch`, `padding-x`, `padding-y`, `track-order`); each track's bit grid starts `storage:padding-x` past the
+  run's `SystemMin`, the film's origin;
+- the write analysis and jitter are the same as for VAMPIRE, per write window, with the jitter read on the `--pixel`
+  mesh (see [Write analysis](#write-analysis));
+- a run still in progress gets the tracks not yet written estimated from `input.cfg`, and a note says so.
+
+`--grain-precision`, `--grain-every`, the analysis thresholds, `--freezing-temperature`, `--no-jitter`, `--jitter-lag`,
+`--pixel` and `--name` apply; the snapshot and volume options do not.
+
 ## How much is kept
 
 Everything VAMPIRE writes per grain (`grain.txt`, every frame) and per run (`output`) is kept at full time resolution.

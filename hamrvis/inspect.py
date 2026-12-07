@@ -192,9 +192,18 @@ def run_report(r, opts):
 
 def inspect(paths, order=None, opts=None):
     opts = opts or {}
+    from . import llb
+    mars = llb.run_dirs(paths)
+    for d in mars:
+        llb.report(d)
+        print()
     found = rn.find(paths, order)
+    if mars and found:
+        print("MARS/LLB and VAMPIRE runs: reduce each kind into its own bundle\n")
+    if mars and not found:
+        return
     if not found:
-        raise SystemExit(f"no VAMPIRE runs in {paths}")
+        raise SystemExit(f"no VAMPIRE or MARS/LLB runs in {paths}")
     print(f"{len(found)} run(s), in tab order ({'as given by --order' if order else 'log start time, then name'}):\n")
     total, secs = 0, 0.0
     for r in found:

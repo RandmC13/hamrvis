@@ -56,7 +56,9 @@ Added:
 - `hamrvis jitter --lag measured`: fits the lag of the isotherm the transitions lie on and reports the write
   temperature T_write; the viewer offers it in the freeze-lag control and marks it in Score against lag and Decision
   positions. Transition windows scan ±1 bit when the lag is far off.
-- `hamrvis view` binds an interface with `--host` (default 127.0.0.1: local only; 0.0.0.0   makes the viewer reachable at the machine's IP, with no authentication). With 0.0.0.0 the printed URL is the machine's IP, so a colleague can type it.- `hamrvis reduce` reduces a MARS (LLB) run folder alongside VAMPIRE runs into the standard bundle the viewer
+- `hamrvis view` binds an interface with `--host` (default 127.0.0.1: local only; 0.0.0.0 makes the viewer reachable at the machine's IP, with no authentication). With 0.0.0.0 the printed URL is the machine's IP, so a colleague can type it.
+- `hamrvis inspect` summarises MARS (LLB) run folders: cells, head, tracks and bits, trajectory and frames.
+- `hamrvis reduce` reduces a MARS (LLB) run folder (in a bundle of its own) into the standard bundle the viewer
   already reads: a grain is one cell with a uniform spin, the film is drawn from the cells' exact polygons and the
   head/field come from the recorded writer trajectory (the standard head model + write analysis, T_f and transition
   jitter run unchanged on the record). Film coordinates are the run's SystemMin frame (every position shifted by the
