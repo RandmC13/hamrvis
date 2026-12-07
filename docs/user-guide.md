@@ -363,11 +363,7 @@ then a ↔ button (or F) shows the whole film, smaller, centred in the lane with
 taller than its lane shows part of its height, with a scroll bar at the right edge and its y range under the lane.
 While not all of the film is in view, a thumbnail of the whole film appears under the Film lane's title, at the
 film's true shape. Hover over it (or focus it with Tab) to show it larger beside it, with its grains, the head and a
-box around the part in view: click or drag on it to move there. The axis also carries number fields — the window's x0 and x1 (nm) and
-the film's shown y range: they read out the current view and, entered and committed (Enter, or leaving the field), set
-it: x0–x1 sets the window exactly (clamped to the film), a y range zooms to that band (at the true aspect ratio, the
-larger of the two sides decides), so two runs' film views can be put on the same range to compare them (an
-`x0 >= x1` or `y0 >= y1` pair is ignored). For a write, *follow head* keeps the head in view (any zoom or pan turns it off). The section line (the
+box around the part in view: click or drag on it to move there. For a write, *follow head* keeps the head in view (any zoom or pan turns it off). The section line (the
 dashed line on the film) moves when you click the film, or drag from the line itself. A short hint over the film says
 how to move about until you first zoom or pan; afterwards, hover the **?** beside the Film lane's title for the same
 list. Hovering any lane draws one crosshair through all of them with its x.
@@ -516,11 +512,6 @@ did to the profile, against the own-write shape. For a three-track write in orde
 is re-read after track 0's write and after track 2's write; the last-written and non-adjacent tracks' windows have
 none. **Both** VAMPIRE and MARS/LLB writes get the re-reads, on the same kind of data (the film grain map / the
 pixel mesh).
-
-The 1.1.x *Spatial analysis by set* section retires with this: its own-write profile and its re-reads now live
-here. A bundle reduced by 1.1.x still shows the old section until it is refreshed — `hamrvis jitter <bundle>`
-refreshes it in place (the stored numbers are recomputed, the grain data is not touched), and the old section is
-replaced by this one.
 
 With several components the analysis is the selected component's (Whole grain, or one without a series of its own,
 shows the recording layer's, and the heading says so). Every component is scored against the same bit cells, at the

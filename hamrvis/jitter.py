@@ -197,7 +197,7 @@ def update_tf(model, run):
     old = red.freezing_of(run)
     source = str(old.get("source") or "")
     if old.get("kind") == "given" or source.startswith("given on the command line") \
-            or source.startswith(red.TF_SOURCES_ON_TRACK):
+            or source.startswith(red.TF_SOURCE):
         return None
     new_tf, n_grains = on_track_tf(model, run)
     lag = model.freeze_lag(new_tf) if new_tf and model.Tmin < new_tf < model.Tmax else 0.0
@@ -1018,7 +1018,7 @@ def _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns,
         gx, gy = np.array(run["grains"]["x"], float), np.array(run["grains"]["y"], float)
         if run.get("type") == "llb" and run["grains"].get("outline"):
             # a MARS film: read it on the pixel mesh like a VAMPIRE film grid -- the track's band as the
-            # area-weighted pixel columns at this window's last frame (the same profile its write set is read)
+            # area-weighted pixel columns at this window's last frame
             pix_pitch = (run.get("pixel") or {}).get("pitch") or 0.5
             pprof, _ = pixel_profile(series, scale, run, pix_pitch)
             w_min = pix_pitch / 4
@@ -1179,9 +1179,7 @@ def llb_reanalyses(bundle_dir, run_id, run, results, pitch=0.5):
     same the per-window analysis reads).
 
     Also written here: the run-level pixel mesh (run["pixel"] = {x0, y0, nx, ny, pitch}: the mesh the reads
-    use), and any legacy per-set spatial analysis of a bundle reduced by 1.1.0/1.1.1 (the run's "sets",
-    <run>/set_profiles.f32) dropped, so a refreshed bundle carries only the per-track-write layout. Returns the
-    pixel-mesh geometry.
+    use). Returns the pixel-mesh geometry.
     """
     hamr, llb = run["hamr"], run["llb"]
     TW = hamr["TW"]
@@ -1230,10 +1228,6 @@ def llb_reanalyses(bundle_dir, run_id, run, results, pitch=0.5):
                         f"(frame {frame}) stored for the viewer")
         if isinstance(results, list):
             r["reanalyses"] = blocks
-    run.pop("sets", None)
-    profile_file = os.path.join(bundle_dir, run_id, "set_profiles.f32")
-    if os.path.exists(profile_file):
-        os.remove(profile_file)
     geometry = dict(x0=round(float(rast["x0"]), 4), y0=round(float(rast["y0"]), 4),
                     nx=int(rast["nx"]), ny=int(rast["ny"]), pitch=round(float(pitch), 4))
     run["pixel"] = geometry
@@ -1267,8 +1261,8 @@ def _print_head(run_id, run, result, tf_change, window=None):
     if measured:
         if measured.get("err_nm") is None:               # the MARS film's transition lag: read, not fitted -- no error
             print(f"  transition lag {measured['lag_nm']:.2f} nm (T_f lag {measured['T_f_lag_nm']:.2f} nm): the "
-                  f"centre-line lag whose intended positions the transitions on the pixel profile sit on, the run's "
-                  f"own write set; they lie on the isotherm of {measured['T_write_K']:.0f} K, the write temperature "
+                  f"centre-line lag whose intended positions the transitions on the pixel profile sit on; "
+                  f"they lie on the isotherm of {measured['T_write_K']:.0f} K, the write temperature "
                   f"(T_f {_f(measured['T_f'], 0)} K)")
         else:
             print(f"  measured lag {measured['lag_nm']:.2f} +/- {measured['err_nm']:.2f} nm (T_f lag "
@@ -1415,8 +1409,7 @@ def main(args):
         run["jitter"] = results[run_id] = result
         if run.get("type") == "llb":
             # the granular write's re-analyses (the re-reads of its tracks after the later adjacent-track
-            # writes), attached to the window results; also rewrites the run's pixel mesh and drops any legacy
-            # per-set analysis (hamrvis/jitter.llb_reanalyses)
+            # writes), attached to the window results; also rewrites the run's pixel mesh (llb_reanalyses)
             pitch = (run.get("pixel") or {}).get("pitch") or 0.5
             llb_reanalyses(args.bundle, run_id, run, result, pitch=pitch)
     if args.json:

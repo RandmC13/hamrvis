@@ -1207,9 +1207,6 @@ def _fit_switch(t, y, t_lo, t_hi):
 
 
 TF_SOURCE = "median grain-centre laser temperature at the decision moment of erased, settled on-track grains"
-# the same population under its earlier name (bundles of the per-track analysis before the merge with 1.2.0)
-TF_SOURCES_ON_TRACK = (TF_SOURCE, "median grain-centre laser temperature at the decision moment of heated, settled "
-                                  "on-track grains")
 TF_GIVEN = "given on the command line (--freezing-temperature)"
 
 

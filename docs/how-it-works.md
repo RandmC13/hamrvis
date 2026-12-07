@@ -996,16 +996,13 @@ storage              the window's jitter result: `reanalyses: [{after, frame, pr
                      non-adjacent tracks carry `reanalyses: []`, a single-window write no key at all
 ```
 
-Stored on the bundle: the `reanalyses` blocks only (the profiles are JSON-serialised in the manifest). No run-level
-set files any more: the 1.1.x `sets`, `<run>/set_profiles.f32` and the `pixel` keys' `weak` / `profile_file` are
-retired — a bundle reduced (or refreshed by `hamrvis jitter`) by this version has no `sets`, no `set_profiles.f32`,
-and its `pixel` is the mesh geometry alone `{x0, y0, nx, ny, pitch}`; the own-write profile is the window's
-`profiles[0]` (already the pixel profile for granular runs). Everything in a re-analysis is interpreted by hamrvis
+Stored on the bundle: the `reanalyses` blocks only (the profiles are JSON-serialised in the manifest); `pixel` is
+the mesh geometry `{x0, y0, nx, ny, pitch}` and the own-write profile is the window's `profiles[0]` (already the
+pixel profile for granular runs). Everything in a re-analysis is interpreted by hamrvis
 (only the grain series and the recorded trajectory are recorded). The same `pixel_profile` and `transition_lag`
 feed the per-window jitter (above, "Granular (MARS/LLB) writes are read on the pixel mesh"): the window and the
 re-analyses of its track read the same mesh — the window at its own last frame, a re-analysis at the later sweep's
-end. The viewer's *Spatial analysis by set* section (the 1.1.x layout) still renders for unrefreshed 1.1.x bundles
-and hides once the window carries `reanalyses`.
+end.
 
 ## 8. Read-back runs (recorded)
 

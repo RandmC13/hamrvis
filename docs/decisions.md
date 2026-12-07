@@ -198,34 +198,23 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   single-window write keeps the old single-block shape, so single-track bundles stay byte-identical. Checked by
   `tests/test_llb_two_track` and `Bundles.test_tf_is_the_on_track_median` / `test_jitter_*` on the two-tracks
   scenario.
-- **The granular (MARS/LLB) write is measured on a pixel mesh; the per-set reading of it (1.1.0–1.1.1) is retired
-  by the per-track-write organisation (1.2.0).** A granular medium carries one spin per grain (VAMPIRE, one cluster
-  of atoms), so a per-grain cross-track average has no sub-grain spatial structure; the film is instead rasterised
-  onto a square pixel mesh (`reduce --pixel`, default 0.5 nm) and each pixel's `m_z m|` is area-weighted over the
-  cells that cover it. 1.1.x then read a write once per **set** — one track at one frame — with a transition lag,
-  jitter and cross-read per set (retired: the per-window analysis carries the lag and jitter, and a cross-read on
-  raw magnetisation is a channel-code property, so it is not computed at all). 1.2.0 keeps the mesh and replaces
-  the sets with the window's `reanalyses` (the track's profile after each later adjacent write, below). "Adjacent" means the tracks sit a track width apart in y (within 2 %); far tracks do not interfere, so a
-  three-track write in order [t1, t0, t2] gives three write sets plus two damage sets on the middle track t1 (t0 and
-  t2 sit on opposite sides of it). Each set's lag is the **transition** one: the standard transition search run on
-  the set's pixel profile at the track's own T_f lag, shifted by the mean of (detected − intended) so the detected
-  transitions lie on their intended positions, with the jitter the std of (detected − intended) re-measured at that
-  lag. The cross-read, retired in 1.2.0 (a threshold on raw magnetisation does not say whether a bit reads: that is
-  only known after the readback signal has passed through the channel code — the user's wording), used the same bit
-  cells as the write analysis (origin − lag + b·BL), calling a bit right / weak / wrong at `weak` (default 0.25). A
-  sweep's end (a trajectory row) is read at the nearest grain-series frame, since a coarse run has fewer grain
-  frames than trajectory rows (the two agree at grain_every 1) — the re-analyses of 1.2.0 read the same sweep ends.
-  The per-set profiles were stored as `<run>/set_profiles.f32`, the mesh geometry under `pixel`; both retired in
-  1.2.0 (`pixel` is the mesh geometry alone, the own-write profile is the window's `profiles[0]`, the re-reads are
-  JSON in the manifest). `hamrvis jitter` on a 1.1.x bundle applies the new layout in place (manifest only) and
-  drops the sets; the viewer keeps the old section as a fallback until that happens.
-- **The granular write's per-window jitter shares the mesh and the lag with its sets.** Since the pixel map exists,
-  the per-write-window jitter of a granular write runs on the *same pixel profile* (the window's frame, its sweep's
-  head reach) instead of a coarse grain-binned column mean, and its lag is the *same transition lag* its track's
-  write set uses — one lag, one jitter, one set of numbers per track. Before (1.1.0), the per-window analysis binned
-  the grains in ≈ TW/8 columns and fitted the isotherm on that coarser profile, so the same track carried two
-  different lags in two views of the same data (Run_001 track 1: 10.75 nm per window vs 8.74 nm per set); the
-  transition-lag method is the one the user validated on the pixel data. VAMPIRE windows keep the grain-map profile
+- **The granular (MARS/LLB) write is measured on a pixel mesh.** A granular medium carries one spin per grain
+  (VAMPIRE, one cluster of atoms), so a per-grain cross-track average has no sub-grain spatial structure; the film is
+  instead rasterised onto a square pixel mesh (`reduce --pixel`, default 0.5 nm) and each pixel's `m_z |m|` is
+  area-weighted over the cells that cover it. A track written earlier is re-read after each later adjacent write
+  (the window's `reanalyses`: the track's profile at the end of that later sweep). "Adjacent" means the tracks sit a
+  track width apart in y (within 2 %); far tracks do not interfere, so a three-track write in order [t1, t0, t2]
+  re-reads the middle track t1 twice (t0 and t2 sit on opposite sides of it). A sweep's end (a trajectory row) is
+  read at the nearest grain-series frame, since a coarse run has fewer grain frames than trajectory rows (the two
+  agree at grain_every 1). There is no cross-read (right / weak / wrong bits): a threshold on raw magnetisation does
+  not say whether a bit reads; that is only known after the readback signal has passed through the channel code.
+  `pixel` in the manifest is the mesh geometry `{x0, y0, nx, ny, pitch}`, the own-write profile is the window's
+  `profiles[0]` and the re-reads are JSON in the manifest.
+- **The granular write's per-window jitter is read on the pixel mesh, at the transition lag.** The per-write-window
+  jitter of a granular write runs on the pixel profile (the window's frame, its sweep's head reach) rather than a
+  coarse grain-binned column mean (grains binned in ≈ TW/8 columns, too coarse to place a transition), and its lag
+  is the transition lag: the centre-line lag shifted so the intended transition positions line up with the
+  transitions detected on that profile, the method validated on the pixel data. VAMPIRE windows keep the grain-map profile
   and the isotherm-fit lag. VAMPIRE runs never take the pixel path, so single-track VAMPIRE bundles stay
   byte-identical.
 - **The write is analysed per track write, regardless of source (1.3.0).** The user's organisation: each track

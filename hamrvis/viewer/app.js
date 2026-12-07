@@ -45,7 +45,7 @@ async function tryBuf(path) { try { return await getBuf(path); } catch (e) { ret
 // ------------------------------------------------------------------------------------------------ state
 const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", layer: 0, smooth: 1, sel: -1, hov: -1, ysec: 0,
             z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
-            win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, laneH: null, follow: true, wv: 0, setSel: 0, reSel: -1,
+            win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, laneH: null, follow: true, wv: 0, reSel: -1,
             lag: { mode: "measured", custom: 0, centres: "" },    // freeze lag used to score the write (viewer state only)
             ax: { x: { auto: true, lo: null, hi: null }, y: { auto: true, lo: null, hi: null } },   // decision-plot axes (null/free = auto-fit)
             curvEqual: false,     // transition-shape chart: equal nm per pixel along and across the track
@@ -284,10 +284,6 @@ async function loadStage(st) {
       d.peakT = new Float32Array(d.nG);
       for (let f = 0; f < d.nF; f++) { const o = f * d.nG; for (let g = 0; g < d.nG; g++) if (d.gT[o + g] > d.peakT[g]) d.peakT[g] = d.gT[o + g]; }
     }
-    if (e.sets && e.pixel) {                                        // the per-set pixel profiles (the stratified spatial analysis)
-      const sp = await tryBuf(`${st}/${e.pixel.profile_file || "set_profiles.f32"}`);
-      if (sp) { d.setProf = new Float32Array(sp); d.setNx = e.pixel.nx; }
-    }
   }
   d.model = e.hamr ? (e.llb ? LlbModel(e) : Model(e.hamr)) : null;
   // one view per write window (each window: the head writing one track). A multi-window run's entry keeps its
@@ -458,12 +454,12 @@ function applyLag() {   // rescore every loaded write and drop what was built fr
   for (const d of Object.values(D)) if (d.an0) useComp(d);
   for (const k in _cells) delete _cells[k];
   _st = null; _stCache.clear();                                   // the space-time image colours against the intended bit
-  syncControls(); drawAnalysis(); drawSets(); drawDetails(); redraw();
+  syncControls(); drawAnalysis(); drawDetails(); redraw();
 }
 function setView(d) {   // switch the run's active write window: rescore at its lag and drop what was built from the old one
   useComp(d);
   _st = null; _stCache.clear();
-  syncControls(); drawAnalysis(); drawSets(); drawDetails(); redraw();
+  syncControls(); drawAnalysis(); drawDetails(); redraw();
 }
 // Pixel geometry along one axis: pixel i spans o + i p to o + (i + 1) p (nm). The reducer puts an atom at x in column
 // rint(x / a) // f (a: atom spacing, f atoms per pixel), so atom grids start half an atom spacing below 0 (aGeo);
@@ -2090,71 +2086,6 @@ function drawAnalysis() {
   drawFreezeT(d);
   e.jitter ? drawJitter(d) : null;
 }
-// The per-set spatial analysis of a granular (MARS/LLB) write as reduced by 1.1.0–1.1.1, kept only as a fallback
-// for those legacy bundles: once a bundle is reduced (or refreshed by `hamrvis jitter`) at the per-track-write
-// model the section is gone — the own-write profile and the re-reads of the earlier-written tracks live in the
-// per-window Write analysis (the *How each transition is found* chart and its re-analysis state selector).
-function drawSets() {
-  const sec = $("sets"); if (!sec) return;
-  const d = cur(), e = d.e;
-  const refreshed = (Array.isArray(e.jitter) ? e.jitter : [e.jitter]).some(r => r && Array.isArray(r.reanalyses));
-  if (!e || !e.sets || !e.pixel || !d.setProf || !e.llb || refreshed) { sec.hidden = true; return; }
-  sec.hidden = false;
-  const N = e.sets.length, p0 = e.hamr;
-  if (S.setSel < 0 || S.setSel >= N) S.setSel = 0;
-  const si = S.setSel, st = e.sets[si], rb = st.readback;
-  const radios = e.sets.map((s2, i) =>
-    `<label><input type="radio" name="set" value="${i}" ${i === si ? "checked" : ""}> ${s2.label}
-     <span class="note">frame ${s2.frame}</span></label>`).join("");
-  sec.innerHTML = `<h2>Spatial analysis by set · granular (MARS/LLB)</h2>
-    <p class="note">Each set reads one track's down-track magnetisation at one frame, on a ${fmt(e.pixel.pitch, 2)} nm pixel mesh
-    (area-weighted m<sub>z</sub>|m|). A <b>write</b> set is the state a track's own write left — the data its T<sub>f</sub>, lag,
-    jitter and cross-read are taken from. A <b>damage</b> set is an earlier-written track read after a later adjacent sweep:
-    what that write did to it. Each set's lag is the transition one (the centre-line lag whose intended transition
-    positions the transitions read on this pixel profile sit on), with the cross-read (right / weak / wrong, weak
-    ${fmt(e.pixel.weak, 2)}) and jitter measured at that lag.</p>
-    <div class="lagctl" role="radiogroup" aria-label="Set">
-      <b>Set</b>${radios}
-    </div>
-    <div class="stats">
-      <div class="stat"><b>${st.Tf_K == null ? "–" : fmt(st.Tf_K, 0) + " K"}</b><span>${mk("freezing T<sub>f</sub> (the track's own write)", "i")}</span></div>
-      <div class="stat"><b>${fmt(st.lag_nm, 2)} nm</b><span>${mk("transition lag", "i")}</span></div>
-      <div class="stat"><b>${st.jitter_nm == null ? "–" : fmt(st.jitter_nm, 2) + " nm"}</b><span>${mk("jitter", "i")}</span></div>
-      <div class="stat"><b>${st.transitions.detected} / ${st.transitions.intended}</b><span>transitions detected / intended</span></div>
-      <div class="stat"><b>${rb.right}R · ${rb.weak}W · ${rb.wrong}X</b><span>cross-read of ${p0.bits_per_track} bits (right / weak / wrong)</span></div>
-    </div>
-    <div class="figs">
-      <div class="fig wide"><h3>Down-track magnetisation · ${st.label}</h3>
-        <svg id="setprof" role="img" aria-label="Down-track pixel magnetisation of the set"></svg>
-        <div class="figkey"><span><i class="line solid"></i>column mean m<sub>z</sub>|m| (${fmt(e.pixel.pitch, 2)} nm pixels)</span>
-          <span><i style="background:var(--ok)"></i>bit cell, written +</span><span><i style="background:var(--bad)"></i>written −</span>
-          <span>bit cells at the transition lag ${fmt(st.lag_nm, 2)} nm</span></div></div>
-      <div class="fig wide"><h3>Decision temperature T<sub>dec</sub> in the laser-offset plane · ${st.label}</h3>
-        <svg id="setdec" role="img" aria-label="Decision temperature vs the laser-offset at each grain's decision"></svg>
-        <div class="figkey"><span>x = distance behind the laser centre, y = off the laser centre, at the grain's own decision frame
-          (the track's own write window)</span><span>coloured by T<sub>dec</sub></span><span>○ does not follow its bit at this frame</span></div></div>
-    </div>
-    <details class="how"><summary>How these are worked out</summary><ul>
-      <li><b>Set</b>: the film read once per (track, frame). A <b>write</b> set is the track at the end of its own sweep; a <b>damage</b>
-        set is an earlier-written track adjacent to a later sweep, read at that later sweep's end (two tracks are adjacent when their
-        centres are a track width apart in y, to within 2 %). Only the adjacent earlier-written tracks are kept — tracks a whole track
-        apart do not interfere.</li>
-      <li><b>Transition lag</b>: the standard transition search (the centre of the change on the pixel profile, between the middles of
-        the runs either side) is run at the track's own T<sub>f</sub> lag; the mean of (detected − intended) is how far the transitions
-        sit from their intended positions, and the centre-line lag is shifted by it so the transitions lie on their intended positions.
-        The jitter is the std of (detected − intended) re-measured at that lag.</li>
-      <li><b>Cross-read</b>: bit b of a track is the cell origin − lag + b·BL ≤ x &lt; origin − lag + (b+1)·BL; its value is the mean of the
-        finite pixel columns inside the cell. Right = it has the written bit's sign and |value| ≥ ${fmt(e.pixel.weak, 2)}; weak = the right
-        sign but |value| &lt; ${fmt(e.pixel.weak, 2)}; wrong = the other sign.</li>
-      <li><b>Decision plane</b>: each grain of the track is plotted at the laser centre's offset when it froze — x = laser_x − grain_x and
-        y = grain_y − laser_y at the grain's decision frame — coloured by T<sub>dec</sub>: the grains that sit closer to the laser centre
-        when they decide are hotter, so the points lie on the laser's isotherms. A ring marks a grain that does not follow the bit it was
-        given at this set's frame (rising for a damage set as the adjacent writes go on).</li>
-    </ul></details>`;
-  sec.querySelectorAll('input[name="set"]').forEach(r => r.onchange = () => { S.setSel = +r.value; drawSets(); });
-  drawSetProfile(d, st);
-  drawSetScatter(d, st);
-}
 // The track a write window writes: its centre y, bit-cell origin (film nm; the MARS film origin, 0 for VAMPIRE)
 // and the written polarity of each bit.
 function trackWriteInfo(e, track) {
@@ -2163,113 +2094,6 @@ function trackWriteInfo(e, track) {
   const signs = [];
   for (let b = 0; b < n; b++) { const k = track * n + b; signs.push(seq && k < seq.length ? Math.sign(seq[k] * uz) : 0); }
   return { y: t.y, origin: t.origin_film == null ? 0 : t.origin_film, signs };
-}
-// The track a set reads: its centre y, bit-cell origin (film nm) and the written polarity of each bit.
-function setTrackInfo(d, st) {
-  const e = d.e, t = (e.llb.tracks || []).find(x => x.track === st.track) || {};
-  const n = e.hamr.bits_per_track, seq = e.hamr.sequence, uz = e.hamr.field_uz || 1;
-  const signs = [];
-  for (let b = 0; b < n; b++) { const k = st.track * n + b; signs.push(seq && k < seq.length ? Math.sign(seq[k] * uz) : 0); }
-  return { y: t.y, origin: t.origin_film == null ? 0 : t.origin_film, signs };
-}
-function drawSetProfile(d, st) {
-  const svg = $("setprof"); if (!svg || !d.setProf || !d.setNx) { if (svg) svg.innerHTML = ""; return; }
-  const e = d.e, p = e.pixel, p0 = e.hamr, info = setTrackInfo(d, st);
-  const si = e.sets.indexOf(st), nx = d.setNx, lag = st.lag_nm, BL = p0.BL;
-  const prof = j => d.setProf[si * nx + j], xs = j => p.x0 + (j + 0.5) * p.pitch;
-  const w = svg.clientWidth || 860, h = 220, NS = "http://www.w3.org/2000/svg";
-  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px"; svg.innerHTML = "";
-  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (let k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
-  const L = 44, R = 10, T = 12, B = 38, Lx0 = Math.max(0, p.x0), Lx1 = p.x0 + nx * p.pitch;
-  const sx = v => L + (v - Lx0) / Math.max(1e-9, Lx1 - Lx0) * (w - L - R), sy = v => T + (1 - (v + 1.25) / 2.5) * (h - T - B);
-  const cellY = h - B - 6;
-  for (let b = 0; b < p0.bits_per_track; b++) {
-    if (!info.signs[b]) continue;
-    const a0 = Math.max(Lx0, info.origin - lag + b * BL), a1 = Math.min(Lx1, info.origin - lag + (b + 1) * BL);
-    if (a1 <= a0) continue;
-    el("rect", { x: sx(a0), y: cellY, width: Math.max(0.5, sx(a1) - sx(a0) - 0.6), height: 5,
-      fill: info.signs[b] > 0 ? css("--ok") : css("--bad"), "fill-opacity": .85 });
-  }
-  const dx = [1, 2, 5, 10, 20, 25, 50, 100, 200].find(v => (Lx1 - Lx0) / v <= 9) || 200;
-  for (let v = Math.ceil(Lx0 / dx) * dx; v <= Lx1 + 1e-9; v += dx) {
-    el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") });
-    el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 10.5 }, v);
-  }
-  for (const v of [-1, 0, 1]) {
-    el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: v === 0 ? css("--ink") : css("--rule"), "stroke-opacity": v === 0 ? .5 : 1 });
-    el("text", { x: L - 5, y: sy(v) + 3.5, "text-anchor": "end", fill: css("--muted"), "font-size": 10.5 }, v);
-  }
-  el("text", { x: (L + w - R) / 2, y: h - 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, "x (nm)");
-  el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11,
-    transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "column mean m_z|m|");
-  let seg = [], flush = () => {
-    if (seg.length > 1) el("path", { d: seg.map((q, i) => (i ? "L" : "M") + sx(q[0]).toFixed(1) + " " + sy(q[1]).toFixed(1)).join(""),
-      fill: "none", stroke: css("--focus"), "stroke-width": 1.5 });
-    else if (seg.length === 1) el("circle", { cx: sx(seg[0][0]), cy: sy(seg[0][1]), r: 1.6, fill: css("--focus") });
-    seg = [];
-  };
-  let finite = 0;
-  for (let j = 0; j < nx; j++) { const v = prof(j); if (!isFinite(v)) { flush(); continue; } seg.push([xs(j), v]); finite++; }
-  flush();
-  REC.setprof = { si, nx, finite, lag };
-}
-function drawSetScatter(d, st) {
-  const svg = $("setdec"); if (!svg) return;
-  const e = d.e, p0 = e.hamr, info = setTrackInfo(d, st);
-  const blk = Array.isArray(e.analysis)
-    ? e.analysis.find(bb => bb.track === st.track)
-    : (e.analysis && { analysis: e.analysis });
-  const gl = blk && blk.analysis ? blk.analysis.grains : null;
-  if (!gl) { svg.innerHTML = ""; return; }
-  const gy = e.grains.y;
-  let tmin = Infinity, tmax = -Infinity, maxdx = 0, maxdy = 0;
-  const pts = [];
-  for (let g = 0; g < gl.length; g++) {
-    const a = gl[g]; if (!a || a.T_dec == null || a.lag_dec == null || a.dy == null) continue;
-    if (Math.abs(gy[g] - info.y) > p0.TW / 2) continue;
-    const dx = a.lag_dec, dy = a.dy;               // the recorded offset of the grain from the laser centre at its decision
-    pts.push([dx, dy, a.T_dec, a.intended || 0]);
-    if (a.T_dec < tmin) tmin = a.T_dec; if (a.T_dec > tmax) tmax = a.T_dec;
-    if (dx > maxdx) maxdx = dx; if (Math.abs(dy) > maxdy) maxdy = Math.abs(dy);
-  }
-  const w = svg.clientWidth || 860, h = 300, NS = "http://www.w3.org/2000/svg";
-  svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px"; svg.innerHTML = "";
-  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (let k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
-  if (!pts.length) { el("text", { x: w / 2, y: h / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 12 }, "no decided on-track grains for this track"); return; }
-  const L = 44, R = 14, T = 14, B = 34;
-  const xmax = Math.max(15, Math.ceil(maxdx / 5) * 5), ymax = Math.max(p0.TW / 2, Math.ceil(maxdy / 5) * 5);
-  const sx = v => L + (xmax - v) / xmax * (w - L - R);          // 0 at the right: the laser centre
-  const sy = v => T + (1 - (v + ymax) / (2 * ymax)) * (h - T - B);
-  for (let v = 0; v <= xmax + 1e-9; v += xmax / 5) {
-    el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") });
-    el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 10.5 }, Math.round(v));
-  }
-  const yy = [ymax, ymax / 2, 0, -ymax / 2, -ymax];
-  for (const v of yy) {
-    el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: v === 0 ? css("--ink") : css("--rule"), "stroke-opacity": v === 0 ? .5 : 1 });
-    el("text", { x: L - 5, y: sy(v) + 3.5, "text-anchor": "end", fill: css("--muted"), "font-size": 10.5 }, Math.round(v));
-  }
-  el("text", { x: (L + w - R) / 2, y: h - 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, "x distance behind the laser centre (nm)");
-  el("text", { x: 12, y: (T + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11,
-    transform: `rotate(-90 12 ${(T + h - B) / 2})` }, "y offset from the laser centre (nm)");
-  const hue = v => 240 - (v - tmin) / Math.max(1, tmax - tmin) * 240;   // cold (blue) → hot (red)
-  const canFrame = d.g && d.g.BYTES_PER_ELEMENT && !d.ov && (st.frame || 0) < d.nF;
-  for (const q of pts) {                                                // the points, coloured by T_dec
-    const x = Math.max(0, Math.min(xmax, q[0])), y = Math.max(-ymax, Math.min(ymax, q[1]));
-    el("circle", { cx: sx(x), cy: sy(y), r: 2.4, fill: `hsl(${hue(q[2]) | 0} 70% 50%)`, "fill-opacity": .9 });
-  }
-  let nflip = 0;
-  if (canFrame)                                    // the grains that do not follow their bit at this set's frame, in ring
-    for (let g = 0; g < gl.length; g++) {
-      const a = gl[g]; if (!a || a.T_dec == null || a.lag_dec == null || a.dy == null || !a.intended) continue;
-      if (Math.abs(gy[g] - info.y) > p0.TW / 2) continue;
-      const s = Math.sign(gmz(d, st.frame, g));
-      if (s === 0 || s === Math.sign(a.intended)) continue;
-      const x = Math.max(0, Math.min(xmax, a.lag_dec)), y = Math.max(-ymax, Math.min(ymax, a.dy));
-      el("circle", { cx: sx(x), cy: sy(y), r: 4.4, fill: "none", stroke: "#fff", "stroke-width": 1.3, "stroke-opacity": .9 });
-      nflip++;
-    }
-  REC.setdec = { si: e.sets.indexOf(st), npts: pts.length, tmin, tmax, xmax, ymax, nflip };
 }
 // each component's numbers (scored at the recording layer's lag; its own lag for information), and how the others follow the recording layer
 function componentTable(e) {
@@ -3349,7 +3173,7 @@ function bindControls() {
   $("save-png").onclick = savePng;
   window.addEventListener("resize", () => { if (cur() && isDefaultWindow()) fitWindow(); redraw(); });   // not while the stage is still loading
 }
-function themeChanged() { buildLuts(); _st = null; _stCache.clear(); redraw(); drawAnalysis(); drawSets(); }
+function themeChanged() { buildLuts(); _st = null; _stCache.clear(); redraw(); drawAnalysis(); }
 let _last = 0;
 function togglePlay() {
   S.playing = !S.playing; $("play").textContent = S.playing ? "❚❚" : "▶"; $("play").setAttribute("aria-label", S.playing ? "Pause" : "Play");
@@ -3444,7 +3268,7 @@ async function setStage0(st) {
   showRunSub();
   try { history.replaceState(null, "", "#" + st); } catch (err) { /* sandboxed */ }
   $("wv").innerHTML = d.views.map((v, i) => `<option value="${i}">${v.label}</option>`).join("");   // the run's write windows
-  buildLanes(); syncControls(); drawAnalysis(); drawSets(); drawDetails(); redraw();
+  buildLanes(); syncControls(); drawAnalysis(); drawDetails(); redraw();
 }
 // starting sensor height: with the field computed in probe cells only (dipole:field-cells = probe) some layers hold no
 // field, so the layer with the most cells holding one; otherwise 55 % of the film height
