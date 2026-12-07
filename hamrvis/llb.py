@@ -730,7 +730,7 @@ def _reduce_run(run_dir, sd, rid, opts=None):
                     f"origin (the hamr dict's bit_x0, which the standard 0-based bit formulae subtract) is {x0_bit:g} "
                     f"nm (storage:padding-x past the system origin; MARS shifts the whole bit grid by the full "
                     f"padding, not padding-x/2) and bit b covers [{x0_bit:g} + b BL, {x0_bit:g} + (b + 1) BL) with "
-                    f"BL = {BL_def:g} nm"
+                    f"BL = {BL_def:g} nm; "
                     "the head model (e['hamr']), write analysis, T_f and transitions (e['analysis'], Tc) are the "
                     "standard hamrvis pipeline run on the RECORDED head (llb_head.MarsHead over traj.f32, stored "
                     "beside the grains): head positions and field read off the writer trajectory (one row per "

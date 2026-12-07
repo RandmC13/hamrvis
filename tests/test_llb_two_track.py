@@ -9,12 +9,18 @@ import json
 import math
 import os
 import shutil
+import socket
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
+import urllib.request
 
 import numpy as np
 from hamrvis import llb
 from tests.test_llb import _chunks, _write
+from tests.test_viewer_smoke import HERE, ROOT, have_playwright
 
 
 def make_run(d):
@@ -109,6 +115,37 @@ class LlbTwoTrackBundle(unittest.TestCase):
     def setUp(self):
         self.man = json.load(open(os.path.join(self.out, "manifest.json")))
         self.e = next(e for e in self.man["runs"] if e.get("analysis"))
+
+    @unittest.skipUnless(have_playwright(), "needs node and playwright")
+    def test_viewer_shows_the_head_check(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        view = subprocess.Popen([sys.executable, "-m", "hamrvis", "view", self.out, "-p", str(port), "--no-browser"],
+                                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            url = f"http://127.0.0.1:{port}/"
+            for _ in range(100):
+                try:
+                    urllib.request.urlopen(url)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            r = subprocess.run(["node", "viewer_details.js", url, self.e["id"]], cwd=HERE, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            rows = json.loads(r.stdout)
+        finally:
+            view.terminate()
+            view.wait()
+        self.assertNotIn("head position and field", rows)                 # VAMPIRE's check, not a MARS run's
+        self.assertEqual(rows["bit origin"], "0 nm (storage:padding-x)")
+        head = rows["head record against input.cfg"]
+        self.assertIn("track padding y: input.cfg 25 nm, recorded 25 nm", head)
+        self.assertIn("writer speed: input.cfg 22 m/s, recorded 10 m/s", head)
+        self.assertIn("field behind laser (NPS): input.cfg 0 nm, recorded 35 nm", head)
+
+    def test_note_sentences_are_separated(self):
+        self.assertFalse([n for n in self.e["notes"] if "nmthe" in n])
 
     def test_model_tracks(self):
         self.assertEqual(self.e["hamr"]["n_tracks"], 2)

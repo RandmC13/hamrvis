@@ -2984,7 +2984,18 @@ function drawDetails() {
   // what hamrvis compared while reducing, each as a plain statement of what was compared and what was found
   const checks = [], vt = verifyText(S.M.verify, e.id), bad = (c, n) => c.bad ? `<b>${c.bad} of ${c[n]} differ</b>` : `all ${c[n]} agree`;
   if (vt) checks.push(["raw files (verify)", vt]);
-  if (e.hamr) {
+  if (e.hamr && e.llb && e.head_check) {      // MARS/LLB: the recorded head against input.cfg
+    const hc = e.head_check, ds = hc["data sequence"], bo = hc["bit origin"];
+    const pairs = [["bit length", "cfg_nm", "fitted_nm", "nm", "used"], ["track pitch", "cfg_nm", "recorded_nm", "nm"],
+      ["track padding y", "cfg_nm", "recorded_nm", "nm"], ["writer speed", "cfg_m_s", "recorded_m_s", "m/s"],
+      ["peak temperature", "cfg_K", "recorded_K", "K"], ["field amplitude", "cfg_T", "recorded_T", "T"],
+      ["field z unit vector", "cfg", "recorded", ""], ["field behind laser (NPS)", "cfg_nm", "recorded_nm", "nm"]];
+    if (ds) checks.push(["bits written", `writer_trajectory.dat bit_value against storage:data-sequence: ${ds.mism ? `<b>${ds.mism} of ${ds.rows} field-on rows differ</b>` : `all ${ds.rows} field-on rows agree`}`]);
+    if (bo) checks.push(["bit origin", `${bo.origin_nm} nm (storage:padding-x)` + (bo.writer_turnon_offset_nm == null ? "" :
+      `; the recorded field turns on ${bo.writer_turnon_offset_nm > 0 ? "+" : ""}${bo.writer_turnon_offset_nm} nm from it (median over tracks; tracks within ${bo.max_track_spread_nm} nm)`)]);
+    const g = v => v == null ? "–" : +(+v).toPrecision(6), vs = pairs.filter(([k]) => hc[k]).map(([k, a, b, u, word]) => `${k}: input.cfg ${g(hc[k][a])}${u && " " + u}, ${word || "recorded"} ${g(hc[k][b])}${u && " " + u}`);
+    if (vs.length) checks.push(["head record against input.cfg", vs.join("; ")]);
+  } else if (e.hamr) {
     const hc = e.head_check;
     checks.push(["head position and field", !hc ? "not checked (bundle made before hamrvis checked it)" : !hc.B_applied && !hc.positions ? "nothing to compare: no B_applied column in the output and no head positions in the log"
       : [hc.positions && `hamrvis's head model against the head positions in VAMPIRE's log: ${bad(hc.positions, "lines")} (within ${ex(Math.max(hc.positions.max_dx_nm, hc.positions.max_dy_nm))} nm)`,

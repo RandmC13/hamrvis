@@ -647,8 +647,8 @@ interrupted starts again from the beginning. What differs from a VAMPIRE write:
 - a grain is one cell with a uniform spin: there are no atoms, so no atom views and no snapshots; the film is drawn
   from the cells' exact polygons;
 - the head is the recorded one: positions and field come from `writer_trajectory.dat`, the temperature is the
-  Gaussian laser at the recorded laser centre; the bundle's `head_check` compares the `input.cfg` values with the
-  record;
+  Gaussian laser at the recorded laser centre; *Checks made when reducing* in Run details compares the `input.cfg`
+  values with the record (bit origin, bit length, track pitch and padding, writer speed, peak temperature, field);
 - the bits follow `input.cfg`'s `storage:` keys (`data-sequence`, `bits-per-track`, `bits-per-inch`,
   `tracks-per-inch`, `padding-x`, `padding-y`, `track-order`); each track's bit grid starts `storage:padding-x` past the
   run's `SystemMin`, the film's origin;
