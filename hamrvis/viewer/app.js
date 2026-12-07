@@ -2066,9 +2066,11 @@ function drawAnalysis() {
       : `<li><b>Decided</b>: the frame after m${sub("z")}|m| was last below ${th.decision} in its final direction. <b>Erased</b>: |m| fell below ${th.heated} and the grain lost its direction, so the laser erased its previous state.`}
         <b>Undecided</b>: |final m${sub("z")}| &lt; ${th.settled}; such a grain never decides, so the decision charts leave it out. <b>Reversal</b>: |B| &lt; ${th.full_field} B${sub("peak")}.</li>
       <li><b>Head field</b> is the field at the head at the decision moment, so a grain decided outside the field box counts by it too.</li>
-      ${e.jitter ? `<li><b>Jitter</b> (<code>hamrvis jitter</code>): each transition's detected position is the centre x${sub("0")} of the fit
-        m(x) = B + A erf((x − x${sub("0")}) / (√2 w)) to the cross-track mean m${sub("z")} of the on-track pixels (|y − track centre| ≤ TW/2) at the last frame,
-        between the middles of the runs either side; intended position b·BL − lag. Jitter = std of detected − intended; their mean is the offset. ${jitterSource(e.jitter)}</li>
+      ${e.jitter ? `<li><b>Jitter</b> (<code>hamrvis jitter</code>): each transition is found in the cross-track mean m${sub("z")} of the on-track pixels (|y − track centre| ≤ TW/2) at the last frame,
+        in a window between the middles of the runs either side; ${(e.jitter.summary || {}).detector === "centroid"   // bundles before the centroid detector have no key: erf
+          ? "its detected position is the centre of the change between the window's end levels"
+          : `its detected position is the centre x${sub("0")} of the fit m(x) = B + A erf((x − x${sub("0")}) / (√2 w))`}.
+        Intended position: the bit boundary b·BL − lag(dy), curved like the T${sub("f")} isotherm and averaged across the track as the detection is. Jitter = std of detected − intended; their mean is the mean position (0 at the measured lag). ${jitterSource(e.jitter)}</li>
       <li><b>Side-track erasure</b>: for grains ordered (|m${sub("z")}| ≥ ${th.settled}) before the laser came near them and at the end, erased = 1 − mean(sign before × sign after)
         in each |dy| bin: 0 kept, about 1 randomised or rewritten. Written = mean(sign after × intended). Half-widths: where each falls through 0.5.</li>` : ""}
       ${many ? `<li><b>Components</b>: the magnetic materials of the same heights (and core–shell size) form one component; each has its own grain series
