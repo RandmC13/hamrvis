@@ -16,9 +16,10 @@ Paths such as `hamrvis/reduce.py` are hamrvis's; paths starting with `src/` are 
 2,624 atoms, 9 grains: a Monte Carlo relax, a write and a read-back made with VAMPIRE by `tests/make_scenarios.py`);
 every chain number below can be reproduced with `hamrvis reduce tests/scenarios/chain`. *The large run* is a
 200 × 60 × 20 nm granular FePt film of 8,724,701 atoms and 416 grains (Monte Carlo relax, a write of one 33-bit
-track at 50 m/s, a dipole read), reduced with hamrvis 1.0. *The scale writes* are two later writes of the same system
+track at 50 m/s, a dipole read), reduced with hamrvis 0.9.1. *The scale writes* are two later writes of the same system
 from a new relax, one with `hamr:active-window` snapshots and one with full snapshots, 430 snapshots each. Their
-bundles are not in the repository; their numbers were computed from the bundles while this was written.
+bundles are not in the repository; their numbers were computed from the bundles while this was written, and their
+write-analysis numbers (section 7) by running the current analysis on the grain series the bundles store.
 
 Contents: [1 Overview](#1-from-vampire-files-to-the-screen) · [2 Runs and the input](#2-runs-tabs-and-the-input-file) ·
 [3 Grain shape](#3-grain-shape-and-structure) · [4 Snapshots](#4-spin-snapshots) ·
@@ -476,7 +477,7 @@ The field acts only inside a box around the pole, which trails the laser by NPS 
 ```
 
 *Large run*: the box is 14 × 22 nm, centred 5 nm behind the laser, so it spans 12 nm behind to 2 nm ahead of the
-laser centre. The track centre cools through the freezing temperature 10.33 nm behind the laser (section 7), inside
+laser centre. The track centre cools through the freezing temperature 10.18 nm behind the laser (section 7), inside
 the box, so a grain freezing on the track centre does so under the full field of the bit being written. Off the track
 centre the freezing isotherm is closer to the laser (it is an ellipse).
 
@@ -587,9 +588,10 @@ write is erased right through (floor 0.004): T_f 516.5 → 519.2 K, categories a
 disordered first frame changes nothing; a 0.2 |m| floor moves the levels and the same grains are erased) and
 `Scale.test_auto_levels_follow_the_floor`.
 
-*Large run, grain 0*: it has no direction while the laser passes, and its m_z last sits below 0.05 at 2.871 ns. The
-decision moment is the next frame, 2.872 ns (frame 2871, step 2,872,000), when the laser centre was 9.397 nm ahead
-of it and the laser temperature at its centre was 600.6 K. Final m_z +0.753.
+*Large run, grain 0*: the levels set from the write are *heated* 0.081 and *decision* 0.042 (floor 0.004, cold
+0.773). The grain has no direction while the laser passes, and its m_z last sits below 0.042 at 2.871 ns. The decision
+moment is the next frame, 2.872 ns (frame 2871, step 2,872,000), when the laser centre was 9.397 nm ahead of it and
+the laser temperature at its centre was 600.6 K. Final m_z +0.756.
 
 ### Categories: the head field at the decision
 
@@ -603,15 +605,15 @@ also stored: Bz at the grain (0 outside the box), T at the centre, distance behi
 
 | Category | Large run | ✓ | Scale, window | ✓ | Scale, full | ✓ |
 |---|---|---|---|---|---|---|
-| not erased | 259 | | 262 | | 262 | |
-| full field | 144 | 116 | 146 | 119 | 146 | 120 |
-| field off | 11 | 0 | 6 | 0 | 7 | 0 |
-| undecided | 1 | | 1 | | 0 | |
+| not erased | 261 | | 263 | | 264 | |
+| full field | 142 | 95 | 145 | 100 | 144 | 94 |
+| field off | 10 | 0 | 4 | 1 | 4 | 1 |
+| undecided | 2 | | 3 | | 3 | |
 | no magnetic atoms | 1 | | 1 | | 1 | |
 | field reversal | 0 | | 0 | | 0 | |
 
-"Full field" means the head field, not the field at the grain: in the large run 14 of the 144 full-field grains
-decided outside the box (5 of them ✓). The inspector shows both values and says "(outside the field box)". *chain*:
+"Full field" means the head field, not the field at the grain: in the large run 12 of the 142 full-field grains
+decided outside the box (3 of them ✓). The inspector shows both values and says "(outside the field box)". *chain*:
 grain 1 is full field (head −1.5 T) with 0 T at the grain.
 
 ### Freezing temperature
@@ -635,15 +637,15 @@ window's block instead of at the run level. Bundles of hamrvis 1.1.0 and earlier
 In hamrvis 1.0.0 and earlier the median was taken over every track and every dy. Grains off the track sit in the
 cooler wings of the laser and pulled it down (in a one-track PRBS-7 write: 573.4 K over 818 grains,
 577.0 K over the 432 on-track ones). `hamrvis jitter` brings such a bundle to the on-track T_f (section 7, "Jitter and
-side-track erasure"). The numbers in the table below were measured with the old, all-grains definition.
+side-track erasure").
 
 | | Large run | Scale, window | Scale, full | chain |
 |---|---|---|---|---|
-| T_f (all grains) | 587.9 K | 590.3 K | 592.4 K | 488.9 K |
-| n | 155 | 151 | 153 | 1 |
-| freeze lag | 10.334 nm | 10.202 nm | 10.085 nm | 2.749 nm |
+| T_f | 590.6 K | 591.7 K | 594.1 K | 567.7 K |
+| n | 152 | 149 | 148 | 2 |
+| freeze lag | 10.182 nm | 10.124 nm | 9.989 nm | 2.355 nm |
 
-A T_f from one grain (chain) is a weak estimate, which is why Run details gives the number of grains.
+A T_f from two grains (chain) is a weak estimate, which is why Run details gives the number of grains.
 
 ### Freeze lag and the intended bit
 
@@ -665,10 +667,10 @@ when lead ≥ lag; when it does not, the reduce adds a note with the lead-in tha
 which `hamrvis inspect` reports before a run. (A MARS/LLB run's cells start at its recorded origin `bit_x0` instead
 of the lead-in.)
 
-*Large run, grain 0*: lag = 12.740 · √(2 ln(400 / 287.86)) = 10.334 nm. Grain 0 at x = 126.203 nm:
-b = floor(136.537 / 6) = 22 (bit 23). sequence[22] = −1 and u_z = −1, so intended +z. At its decision the head was on
+*Large run, grain 0*: lag = 12.740 · √(2 ln(400 / 290.64)) = 10.182 nm; 2.092 nm off the track centre,
+lag(dy) = √(10.182² − 2.092²) = 9.965 nm. Grain 0 at x = 126.203 nm: b = floor(136.168 / 6) = 22 (bit 23). sequence[22] = −1 and u_z = −1, so intended +z. At its decision the head was on
 the plateau of bit 22 with B = −2 T, so Bz = +2 T inside the box: full field. Final m_z = +0.753: ✓. Its distance
-behind the laser at the decision, 9.40 nm, is close to the lag; over all erased grains the median is 8.37 nm, since
+behind the laser at the decision, 9.40 nm, is close to the lag; over all erased grains the median is 8.30 nm, since
 grains off the track centre freeze nearer the laser.
 
 ### The score
@@ -681,12 +683,14 @@ left out = erased grains with intended = 0 (outside every bit cell), counted bes
 
 | | Large run | Scale, window | Scale, full | chain |
 |---|---|---|---|---|
-| erased | 156 | 153 | 153 | 5 |
-| left out (outside the bits) | 14 | 10 | 9 | 2 |
-| score | 116 / 142 (81.7 %) | 119 / 143 (83.2 %) | 120 / 144 (83.3 %) | 2 / 3 |
-| score with no lag | 85 / 151 | 87 / 153 | 87 / 153 | 1 / 4 |
+| erased | 154 | 152 | 151 | 5 |
+| left out (outside the bits) | 12 | 5 | 5 | 2 |
+| score | 95 / 142 (66.9 %) | 101 / 147 (68.7 %) | 95 / 146 (65.1 %) | 2 / 3 |
+| score with no lag | 83 / 149 | 84 / 152 | 87 / 151 | 1 / 4 |
 
-In the large run the 14 left out lie in bit 33 (never written) or beyond the 33 bit slots. The two scale writes start
+In the large run the 12 left out lie in bit 33 (never written) or beyond the 33 bit slots. Its track is much wider
+than the hot band (58 nm against an isotherm reaching 10.2 nm from the centre), so the curved cells matter: with
+straight cells at the same lag the score would be 114 / 140 (see Known limits). The two scale writes start
 from the same relaxed state and differ only by thermal noise; their scores and lags agree within that.
 
 ### The lag control, rescoring and the score-against-lag chart
@@ -700,8 +704,9 @@ direction and "correct" change. Options: *measured* (`jitter.measured_lag`, the 
 outcomes, "m_z vs intended", bit cells, bit polarity, the bits lane, the read-back's intended transitions, Save PNG) and
 states the lag and its source.
 
-The chart evaluates 151 lags from 0 to max(3 BL, 2 × inferred lag). *Large run*: highest 117 / 142 at 9.64 nm; the
-inferred 10.33 nm gives 116 / 142. The denominator moves with the lag because cells move over the film's ends. An
+The chart evaluates 151 lags from 0 to max(3 BL, 2 × inferred lag). *Large run*: highest 126 / 142 at 11.68 nm; the
+inferred 10.18 nm gives 95 / 142. Its transitions can be fitted to no isotherm (section 7, "Measured lag"), so it has no
+measured lag and opens at the inferred one. The denominator moves with the lag because cells move over the film's ends. An
 alternating sequence repeats every 2 BL (12 nm here), so the curve does too: a high score cannot tell lag L from
 L + 2 BL. The inferred lag comes from T_f, not from the curve, so it is not affected; a custom or bit-centre lag can
 land on the wrong peak.
@@ -726,10 +731,11 @@ Without a grain map, grains whose centre lies in the cell count, weighted by ato
 borders shifted by the lag, the band in solid lines and, with *Bit polarity*, each cell's outline in the colour of its
 mean (grey below |m_z| 0.05) with ✓ or ✗.
 
-*Large run*: h = 10.334 nm (equal to the lag, as σx = σy). 29 of 31 cells match at the end; 31 rather than 33 because
-cell 1 lies off the film (x −10.33 to −4.33 nm) and cell 33 was never written. At no lag: 23 of 32. Cell 23 holds
-1,405 pixels of several grains (grain 0: 297, grain 25: 231, grain 256: 224, grain 102: 206, ...); mean m_z +0.469,
-intended +z: ✓. *Scale writes*: 31 of 32 each (all 33 bits written; cell 1 off the film); at no lag 23 and 26 of 33.
+*Large run*: h = 10.182 nm (equal to the lag, as σx = σy). 27 of 32 cells match at the end; 32 because cell 33 was
+never written (cell 1 reaches the film off the track centre, where the curved cells start further downstream). At no
+lag: 23 of 32. Cell 23 holds 1,330 pixels of several grains (grain 0: 322, grain 321: 222, grain 256: 178, grain 73:
+135, ...); mean m_z +0.322, intended +z: ✓. *Scale writes* (all 33 bits written): 30 and 29 of 33; at no lag 23 and 26
+of 33.
 
 Checked by `ViewerFidelity`: the page's cell list (every cell's grains and pixel counts) and bit count at the end
 equal a Python recomputation from the bundle at both lags.
@@ -749,7 +755,7 @@ equal a Python recomputation from the bundle at both lags.
 - **Decision positions**: each decided grain in a cell at (distance behind the laser, offset from the track centre),
   ✓ or ✗ (hollow: off the track, |y − track centre| > TW/2, so not in T_f), with the T_f isotherm (dashed)
   x = σx √(2 ln((Tmax − Tmin)/(T_f − Tmin)) − y²/σy²): where the laser model puts T = T_f, so where a typical grain
-  decides. Grains decide a little inside it on average, which is why the median measured distance (8.37 nm in the large
+  decides. Grains decide a little inside it on average, which is why the median measured distance (8.30 nm in the large
   run) is below the lag. With a measured lag it also shows the T_write isotherm (dotted green), where the transitions
   lie, and with a switching curve that fits at the lag in use (R² ≥ 0.2) the T_sw isotherm. The band of median T_dec
   ± 1σ shown before was dropped: its median front was the T_f isotherm itself, and the spread of T_dec is in the
@@ -763,7 +769,7 @@ bundle complete), and `hamrvis jitter <bundle>` runs it on an existing bundle, s
 result is stored under the run's `jitter` key, and the viewer shows it at the end of the Write analysis section. It first
 brings a bundle reduced by hamrvis 1.0.0 or earlier to the on-track T_f: T_f, the lag and every grain's bit, intended
 direction and outcome are recomputed from the stored analysis, as the reducer now does (not when T_f was given with
---freezing-temperature, or with --lag).
+--freezing-temperature, or when --lag gives a lag in nm).
 
 **Transition jitter.** Jitter is the scatter of where the transitions are written, about their mean position. Each
 transition is located as a reader sees it: from the cross-track mean of the track's on-track pixels, not grain by grain.
@@ -851,7 +857,10 @@ then                every lag-dependent result at L: intended positions, windows
                     positions mark it and its isotherm
 ```
 
-The mean position fixes where the transitions sit and the band-to-band shape how they curve, so both enter. Windows
+When the best lag is the first or last one tried, no isotherm fits: there is then no measured lag, and the T_f lag is
+used, with a note. This happens on a track much wider than the hot band, where most bands lie beyond every isotherm's
+reach (the large run and both scale writes: the fit ran to lag 0, T_write = T_max). The mean position fixes where the
+transitions sit and the band-to-band shape how they curve, so both enter. Windows
 first try the intended positions; if fewer than half the transitions are found, the window shift across ±1 bit that
 finds the most is used, so a lag that is off by most of a bit is still recovered. Checked by
 `test_jitter.CurvedTransitions.test_measured_lag_is_the_isotherm_drawn` (transitions drawn on a 6 nm isotherm found
@@ -966,7 +975,7 @@ are counted as not_ordered_before.
 ### The re-analysis of the track written earlier: re-read after each later adjacent write (interpreted)
 
 For **every source**. A multi-track write is analysed per track write: each write window's analysis (Jitter above,
-the per-window grain decisions under *Write runs*) is that track's write — and a track written **earlier** can be
+the per-window grain decisions under *Write windows*) is that track's write — and a track written **earlier** can be
 degraded by a later adjacent-track write, so its window additionally carries a **re-analysis** of itself after each
 such later sweep. A re-analysis is the track's down-track magnetisation profile at the end of that later sweep —
 **and nothing else**: no lag (the lag comes from the write; a re-analysis makes no write measurement), no jitter,
@@ -1116,7 +1125,7 @@ bundle's; the analysis numbers are the bundle's.
 | 2 · page against bundle | what the running page computes and prints (lag, cell list, scores, hover grain over a grid of points, inspector values, clock, tooltips, bits lane, chart series), read back from the page in headless Chromium and compared with values worked out from the bundle and the independent head model | `tests/test_viewer_smoke.py` (ViewerFidelity), `tests/test_viewer_readouts.py` |
 | 3 · pixels | sampled canvas pixels of the film (every view and colour mode), the x–z section and the stray-field map decoded through the colour map against the bundle's value there; a selected grain's outline on its grain-map boundary | `tests/test_viewer_pixels.py` |
 | 4 · known answers | 0 K same-step snapshot = `grain.txt` exactly (`tests/fixture-t0`); a generated large run with a known answer per grain (`tests/make_large.py`); `B_applied` to 1e-12 T | `tests/test_hamrvis.py` |
-| 5 · coverage | the scenarios in `tests/scenarios/` (chain, continuous film, custom names, file per process, LLG relax, rewrite, split write, a write continued on fewer MPI ranks, text snapshots, two tracks, write only), version 1 and 2 bundles, window runs, and real bundles where present | all of the above |
+| 5 · coverage | the scenarios in `tests/scenarios/` (chain, capped and per-grain capped films, continuous film, custom names, file per process, lead-in and a lead-in write split over jobs, LLG relax, rewrite, split write, a write continued on fewer MPI ranks, text snapshots, three layers, two tracks, write only), version 1 and 2 bundles, window runs, and real bundles where present | all of the above |
 
 Levels 2 and 3 run on every scenario and, where the bundles are present, on real runs. At full size the large run's
 scale bundles (relax, write and read each) passed every one of their 48 `hamrvis verify` checks.
@@ -1144,9 +1153,10 @@ VAMPIRE's `B_applied` and logged positions.
 
 ### Known limits
 
-- One lag across the whole track: grains off the track centre freeze closer to the laser (the isotherm is an ellipse)
-  and can take the previous bit's field. A y-dependent lag was tried on the large run and scored worse (97 / 145
-  against 116 / 143 under the analysis of that time), so the uniform lag stays.
+- The bit cells follow the T_f isotherm across the track (lag(dy), section 7), and a grain beyond the isotherm's reach
+  is scored with no lag. On a track much wider than the hot band this is most of the track: the large run scores
+  95 / 142 with curved cells against 114 / 140 with straight ones at the same lag, and no measured lag can be fitted
+  there.
 - A grain's centre temperature is a rough proxy for when it froze: the freezing front needs about 0.4 ns to cross a
   grain at 20 m/s.
 - Grains deciding during a field reversal can go either way. "Full field" refers to the head field at the decision,
@@ -1163,4 +1173,5 @@ VAMPIRE's `B_applied` and logged positions.
 - The time bar places frames by index (section 9); the m_z colour map saturates at |v| = 0.85.
 - `atomistic_dipole_field.txt` (the per-atom read-back field) is not reduced.
 - Bundles are lossy by design: non-magnetic atoms are dropped, pixels hold means, spins are int8. The analysis uses
-  the full-precision `grain.txt`, not the stored arrays.
+  the stored grain series (int16 steps of 1/32767 by default; `--grain-precision 32` keeps `grain.txt`'s values as
+  float32), not the atom grids.
