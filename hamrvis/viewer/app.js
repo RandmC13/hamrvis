@@ -60,16 +60,17 @@ const $ = id => document.getElementById(id);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fmt = (v, d = 1) => (v == null || !isFinite(v)) ? "–" : v.toFixed(d);
 const sgn = v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v);
-// Units of the readouts: SI (K, T, mT) or the units of the recording industry (°C, kOe, Oe, and the recording densities
-// kBPI, kTPI, Tb/in² and the data rate in Gb/s beside the bit length, track pitch and head speed). Only what is shown
-// changes: the bundle, the analysis and the command line stay in SI. Every temperature and field readout goes through U.
+// Units of the readouts: SI (K, T, mT) or the units of the recording industry (kOe, Oe, and the recording densities
+// kBPI, kTPI, Tb/in² and the data rate in Gb/s beside the bit length, track pitch and head speed; temperatures stay in
+// K, as the industry quotes them). Only what is shown changes: the bundle, the analysis and the command line stay in SI.
+// Every temperature and field readout goes through U.
 const IND = () => S.units === "industry";
 const IN_NM = 25.4e6;                                              // nm per inch
 const U = {
-  temp: (K, d = 0) => IND() ? `${fmt(K - 273.15, d)} °C` : `${fmt(K, d)} K`,
-  tempRange: (a, b) => IND() ? `${fmt(a - 273.15, 0)}–${fmt(b - 273.15, 0)} °C` : `${fmt(a, 0)}–${fmt(b, 0)} K`,
-  tempInput: v => IND() ? `${+(+v - 273.15).toFixed(2)} °C` : `${v} K`,       // a temperature as the input file gives it
-  tempUnit: () => IND() ? "°C" : "K",
+  temp: (K, d = 0) => `${fmt(K, d)} K`,
+  tempRange: (a, b) => `${fmt(a, 0)}–${fmt(b, 0)} K`,
+  tempInput: v => `${v} K`,                                        // a temperature as the input file gives it
+  tempUnit: () => "K",
   // head fields: T with 2 decimals, or kOe (1 T = 10 kOe in the gap, where B = μ0 H) with 1
   head: T => IND() ? `${fmt(T * 10, 1)} kOe` : `${fmt(T, 2)} T`,
   headSigned: T => { const v = IND() ? +(T * 10).toFixed(1) : +T.toFixed(2); return `${v === 0 ? "0" : sgn(v)} ${U.headUnit()}`; },
@@ -992,8 +993,7 @@ function drawCells(ctx, sx, sy, h) {
 // laser isotherms drawn on the film and keyed in the legend: freezing T solid, then dashed, dash-dot, dotted with falling T
 function isotherms(d) {
   const p = d.model.p, Tf = freezingOf(viewE(d)).T, dashes = [[10, 4], [6, 3, 1.5, 3], [1.5, 3]];
-  // round values in the units shown: 600, 500, 400 K, or 300, 200, 100 °C
-  const others = (IND() ? [300, 200, 100].map(c => c + 273.15) : [600, 500, 400]).filter(T => T > p.Tmin && T < p.Tmax && Math.abs(T - Tf) > 15);
+  const others = [600, 500, 400].filter(T => T > p.Tmin && T < p.Tmax && Math.abs(T - Tf) > 15);
   return [...(Tf > p.Tmin && Tf < p.Tmax ? [{ T: Tf, w: 2.4, dash: [] }] : []), ...others.map((T, i) => ({ T, w: 1.4, dash: dashes[i] }))];
 }
 // a line over the grain imagery: a wider stroke in the lane colour underneath keeps it readable on red and blue
@@ -2037,9 +2037,9 @@ function drawAnalysis() {
     </div>
     <div class="figs">
       <div class="fig wide"><h3>Decision positions</h3><svg id="scatter" role="img" aria-label="Decision positions"></svg>
-        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span>${swGood(switchFit(d)) ? `<span><i class="line" style="border-top-color:var(--bad)"></i>T_sw (50 % switched, at the lag in use)</span>` : ""}<span><i class="line"></i>T_f ${U.temp(F.T)} isotherm</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${fmt(e.jitter.measured_lag.T_write_K, 0)} K isotherm (where the transitions lie)</span>` : ""}</div></div>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span>${swGood(switchFit(d)) ? `<span><i class="line" style="border-top-color:var(--bad)"></i>T_sw (50 % switched, at the lag in use)</span>` : ""}<span><i class="line"></i>T_f ${U.temp(F.T)} isotherm</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${U.temp(e.jitter.measured_lag.T_write_K)} isotherm (where the transitions lie)</span>` : ""}</div></div>
       <div class="fig wide"><h3>Decision temperature vs track offset</h3><svg id="tdy" role="img" aria-label="Decision temperature vs distance from the track centre"></svg>
-        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span><span><i class="line"></i>T_f ${U.temp(F.T)}</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${fmt(e.jitter.measured_lag.T_write_K, 0)} K (where the transitions lie)</span>` : ""}<span><i class="line" style="border-top-style:dashed;border-top-color:var(--muted)"></i>track edge TW/2</span><span>grains that did not cool back above the settled limit never decide, so they are not here</span></div></div>
+        <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span><span><i class="line"></i>T_f ${U.temp(F.T)}</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${U.temp(e.jitter.measured_lag.T_write_K)} (where the transitions lie)</span>` : ""}<span><i class="line" style="border-top-style:dashed;border-top-color:var(--muted)"></i>track edge TW/2</span><span>grains that did not cool back above the settled limit never decide, so they are not here</span></div></div>
       ${ft && ft.n ? `<div class="fig wide"><h3>Freezing temperature</h3><svg id="freet" role="img" aria-label="Freezing temperature distribution"></svg>
         <div class="figkey"><span><i class="dist"></i>f(T_dec), settled on-track grains</span><span><i class="line solid"></i>P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw) fitted at the lag in use${swGood(switchFit(d)) ? "" : " (dotted: a poor description)"}</span><span><i style="background:var(--ok)"></i>share switched to intended per 10 K (faint: under 5 grains)</span><span><i class="line"></i>T_f ${U.temp(F.T)}</span></div></div>` : ""}
       <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Erased grains matching their intended bit against the freeze lag"></svg>

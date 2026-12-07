@@ -1,5 +1,5 @@
 """Industry units (viewer_units.js): every temperature, head field and read-back field the page shows in SI units
-appears in the same place in industry units, converted (K -> °C, T -> kOe, mT -> Oe) within the digits shown; writes
+appears in the same place in industry units, converted (T -> kOe, mT -> Oe; temperatures stay in K) within the digits shown; writes
 also show their linear, track and areal density and data rate; pressing the button again goes back to SI. And no
 readout in the viewer's code prints a unit without going through its unit helper. Browser part skipped without node
 and Playwright."""
@@ -13,7 +13,7 @@ import unittest
 from test_viewer_smoke import HERE, ROOT, SCEN, have_playwright, reduce, serve
 
 QTY = re.compile(r"(?<![\w.+−-])([+−-]?\d+(?:\.\d+)?)[ \u00a0]?(K|°C|kOe|T|mT|Oe)(?![\w/])")
-IND = {"K": ("°C", lambda v: v - 273.15), "T": ("kOe", lambda v: 10 * v), "mT": ("Oe", lambda v: 10 * v)}
+IND = {"K": ("K", lambda v: v), "T": ("kOe", lambda v: 10 * v), "mT": ("Oe", lambda v: 10 * v)}
 SCALE = {"K": 1, "T": 10, "mT": 10}
 IN_NM = 25.4e6
 
@@ -85,11 +85,11 @@ class ViewerUnits(unittest.TestCase):
         return n
 
     def check_legend(self, g, e):
-        """Isotherms at round values in the units shown (multiples of 100 K or 100 °C), the freezing temperature's own
+        """Isotherms at round values in the units shown (multiples of 100 K in both), the freezing temperature's own
         line the same temperature in both, and the head-field box's field in the units shown."""
         def lines(text):
-            return [(quantities(l), "freezing" in l) for l in text.splitlines() if quantities(l)]
-        for text, T_unit, B_unit in ((g["si"]["legend"], "K", "T"), (g["industry"]["legend"], "°C", "kOe")):
+            return [(quantities(l), "freezing" in l or "(Tf)" in l) for l in text.splitlines() if quantities(l)]   # "(Tf)": T<sub>f</sub> as text
+        for text, T_unit, B_unit in ((g["si"]["legend"], "K", "T"), (g["industry"]["legend"], "K", "kOe")):
             for q, freezing in lines(text):
                 v, u, _ = q[0]
                 if u in ("T", "kOe"):                              # the head-field box: dashed 0 T
@@ -102,7 +102,7 @@ class ViewerUnits(unittest.TestCase):
         fb = [q[0][0] for q, f in lines(g["industry"]["legend"]) if f]
         self.assertEqual(len(fa), len(fb))
         for k, c in zip(fa, fb):                                   # the freezing temperature's line: the same temperature
-            self.assertAlmostEqual(c, k - 273.15, delta=1.0)
+            self.assertEqual(c, k)
 
     def test_writes_and_read_backs(self):
         self.assertGreater(self.check("chain"), 10)              # a relax, a write and a read-back with its stray field

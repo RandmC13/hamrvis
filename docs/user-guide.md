@@ -310,7 +310,7 @@ shown changes; the bundle, the write analysis and the command line stay in SI.
 
 | Quantity | SI (default) | Industry units |
 |---|---|---|
-| Temperatures (laser, peak, freezing, isotherms, input temperatures) | K | °C (T − 273.15) |
+| Temperatures (laser, peak, freezing, isotherms, input temperatures) | K | K |
 | Head field, field at a grain | T | kOe (1 T in the gap corresponds to 10 kOe) |
 | Read-back (stray) field | mT | Oe (1 mT corresponds to 10 Oe) |
 | Bit length, track pitch, positions, lag | nm | nm |
@@ -382,7 +382,7 @@ list. Hovering any lane draws one crosshair through all of them with its x.
   so its Written lane shows the write it read: at the state it loaded when hamrvis could tell which (a read from the
   checkpoint saved after a track, `hamr:save-track-states`; the tab then says "after track N" and opens on that track),
   else at the end of the write. On it: the laser isotherms (solid:
-  freezing temperature; dashed, dash-dotted, dotted: 600, 500, 400 K (300, 200, 100 °C in industry units), where they fall between the laser's minimum
+  freezing temperature; dashed, dash-dotted, dotted: 600, 500, 400 K, where they fall between the laser's minimum
   and maximum), the head-field box with its direction and strength (`↑ 0.80 T`; dashed when the field is 0), the
   selected and hovered grain outlines, the dashed section line, the Bit cells and polarity overlays, and the reader
   band in a read-back. When the snapshot shown is not at the current time, its time is printed on the image. Hover for

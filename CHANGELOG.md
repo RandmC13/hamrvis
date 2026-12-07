@@ -89,6 +89,8 @@ Added:
 
 Changed:
 
+- Industry units show temperatures in K, as the recording industry quotes them (°C is gone); only fields and the
+  recording densities change with the units button.
 - **Erasure and the decision moment are judged over each grain's hot window**: the frames in which the laser
   temperature at its centre is at least 80 % of the way from T_min to its own peak. A run that starts from an
   unequilibrated, nearly disordered state no longer reads as erased at frame 0 and decided at the ambient
