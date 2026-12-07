@@ -99,6 +99,10 @@ class ViewerComponents(unittest.TestCase):
             M = json.load(open(mp))
             e = M["runs"][0]
             C = e.pop("components")
+            w = e["analysis"][0]                                   # one analysis block, freezing and lag on the run, no component analyses
+            e["analysis"], e["freezing"], e["freeze_lag_nm"] = w["analysis"], w["freezing"], w["freeze_lag_nm"]
+            if isinstance(e.get("jitter"), list):
+                e["jitter"] = e["jitter"][0]
             e["cap_types"], e["cap"] = C[1]["types"], dict(materials=C[1]["materials"], atoms=C[1]["atoms"], columns=C[1]["columns"],
                                                          layers=C[1]["layers"], z_nm=C[1]["z_nm"])
             G = e["grains"]
