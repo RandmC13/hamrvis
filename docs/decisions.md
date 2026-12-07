@@ -155,7 +155,7 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   (|y − track centre| ≤ TW/2, what the drive aims at): grains in the cooler cross-track wings of the laser pulled the
   all-grains median down (PRBS-7 write: 573.4 K over 818 grains against 577.0 K over the 432 on-track ones), and the
   freezing-temperature distribution already used the on-track population, so the lag and the plotted band disagreed.
-- **Erasure and the decision are judged over each grain's hot window, on |m| levels from the write itself** (after 1.2.0).
+- **Erasure and the decision are judged over each grain's hot window, on |m| levels from the write itself** (1.3.0).
   A fixed |m| < 0.1 for "erased" assumed the film is erased right through; with a layer of higher Curie temperature
   the grain's |m| stays at 0.15 to 0.2 at its hottest. And the whole series was searched, so a run starting from an
   unequilibrated, nearly disordered state read as erased at frame 0 and decided at the ambient temperature (CGC write: 586 of 2126 decided
@@ -228,7 +228,7 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   transition-lag method is the one the user validated on the pixel data. VAMPIRE windows keep the grain-map profile
   and the isotherm-fit lag. VAMPIRE runs never take the pixel path, so single-track VAMPIRE bundles stay
   byte-identical.
-- **The write is analysed per track write, regardless of source (1.2.0).** The user's organisation: each track
+- **The write is analysed per track write, regardless of source (1.3.0).** The user's organisation: each track
   write is its own contained data set on which the analysis runs (three track writes → three data sets), and a
   track written earlier is *re-analysed* after each later adjacent-track write — "adjacent" as above (a track width
   apart in y, within 2 %). A re-analysis carries that track's down-track magnetisation profile at the end of the
@@ -242,7 +242,7 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   `reanalyses: [{after, frame, profile {x0, dx, m}}]` — empty list for the last-written / non-adjacent windows, no
   key at all for a single-window write (single-track VAMPIRE bundles and their tests are therefore unchanged).
   `FORMAT_VERSION` 3.
-- **The lag is taken from the measured transitions, and that is the default (1.2.0).** The user's approach: measure
+- **The lag is taken from the measured transitions, and that is the default (1.3.0).** The user's approach: measure
   the transitions and set the lag from the measurement, rather than infer the lag from the T_f isotherm. `--lag
   measured` is now the default of `hamrvis jitter` (the reduce flag was already measured): for VAMPIRE the isotherm
   fit over the dy bands (`fit_measured_lag`), for MARS/LLB the transition-lag shift on the pixel profile

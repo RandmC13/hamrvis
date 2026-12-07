@@ -1100,7 +1100,7 @@ the states after tracks 2, 1 and 3, and no other snapshot.
 | Read-back lanes | B_x, B_y, B_z, waveform | recorded | dipole cells (section 8) | 0.1 mT | ViewerReadouts |
 | Write analysis | score, T_f, lag, head field; outcome table; charts | interpreted | section 7; of the component selected | exact counts | ViewerFidelity, ViewerReadouts, ViewerComponents |
 | | components: erased, T_f, lag, order lost at, lowest \|m\|, parallel, delay, ✓ | interpreted | each component's summary (section 3) | as printed | ViewerComponents |
-| Run details | source, versions, bits, checks, notes, input | recorded | the manifest; a warning when the bundle's hamrvis is older than the current analysis model (0.9.1) | as stored | `test_viewer_reads_version_1_manifests` |
+| Run details | source, versions, bits, checks, notes, input | recorded | the manifest; a warning when the bundle's hamrvis is older than the current analysis model (1.3.0) | as stored | `test_viewer_reads_version_1_manifests` |
 | Film, section, stray map | every pixel | as its value | the colour map applied to the bundle's value at that film position | one colour step, one screen pixel | ViewerPixels |
 | One layer, x–z section | Material colours, material outlines | recorded | `vol_material.u8`: a colour per component; lines between cells of two components | exact | ViewerPixels, ViewerComponents |
 

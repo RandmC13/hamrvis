@@ -1,14 +1,12 @@
 // hamrvis viewer: loads a bundle made by `hamrvis reduce` (docs/bundle-format.md) and draws it.
 // Data comes from bundle/<path> over HTTP (`hamrvis view`) or from window.HV_EMBED (`hamrvis export`).
 "use strict";
-const HAMRVIS_VERSION = "1.2.1"; // same as hamrvis/__init__.py (a test checks)
-const ANALYSIS_MODEL = "1.2.0";   // first hamrvis version whose write analysis matches the current one (docs/how-it-works.md):
-                                  // the analysed per-track write — one window per track write, the earlier-written
-                                  // tracks re-read (profile only) after each later adjacent write; the 1.1.x
-                                  // per-set spatial analysis retires with it
+const HAMRVIS_VERSION = "1.3.0.dev0"; // same as hamrvis/__init__.py (a test checks)
+const ANALYSIS_MODEL = "1.3.0";   // first hamrvis version whose write analysis matches the current one (docs/how-it-works.md):
+                                  // the per-track write analysis (write windows, hot windows, |m| levels from the write)
 const older = v => !v || v.split(".").map(Number).reduce((c, x, i) => c || x - (+ANALYSIS_MODEL.split(".")[i] || 0), 0) < 0;
-// a bundle reduced before the current analysis model: an older hamrvis, or a bundle format before 3 (hamrvis 1.2.0's
-// own bundles, format 2, carry the write analysis before the per-track windows and hot windows)
+// a bundle reduced before the current analysis model: an older hamrvis, or a bundle format before 3 (bundles of
+// hamrvis 1.2 and earlier are format 2 or older)
 const olderBundle = M => older(M.hamrvis_version) || (M.version || 1) < 3;
 
 // ------------------------------------------------------------------------------------------------ bundle access
@@ -1996,11 +1994,9 @@ function drawAnalysis() {
   const P = d.part, many = comps(e).length > 1;
   sec.innerHTML = `<h2>Write analysis${many && P ? `: ${P.own ? P.label : `${comps(e)[0].name} (the recording layer; ${P.label} has no analysis of its own)`}` : ""}${d.views.length > 1 ? ` · track ${e.track} (${fmt(e.window[0], 1)}–${fmt(e.window[1], 1)} ns)` : ""}</h2>
     ${d.views.length > 1 ? `<p class="note">This run writes ${d.views.length} tracks in separate write windows; one analysis per window (its own T_f, freeze lag, decisions and jitter) — the others are in the write-window control above.</p>` : ""}
-    ${olderBundle(S.M) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "an older hamrvis"} (bundle format ${S.M.version || 1}), before the current analysis model (${ANALYSIS_MODEL}, bundle format 3):
-      its write numbers and its re-reads of the earlier-written tracks may differ from what this version computes
-      (the per-track write windows, the hot windows and the |m| levels set from the write came with it; before it the
-      granular write's per-window analysis and the per-set spatial analysis carried different lags). Reduce the run
-      again — or run <code>hamrvis jitter</code> on the bundle — for current numbers.</p>` : ""}
+    ${olderBundle(S.M) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "an older hamrvis"} (bundle format ${S.M.version || 1}), before the write analysis of hamrvis ${ANALYSIS_MODEL} (per-track write windows, hot windows, |m| levels from the
+      write): its write numbers may differ. Reduce the run again, or run <code>hamrvis jitter</code> on the bundle, for
+      current numbers.</p>` : ""}
     <div class="stats">
       <div class="stat"><b>${sc.ok} / ${sc.n} (${fmt(100 * sc.ok / sc.n, 0)} %)</b><span>${mk("erased grains written as intended", "i")}${sc.out ? ` · ${sc.out} outside the bits not counted` : ""}</span></div>
       <div class="stat"><b>${U.temp(F.T)}</b><span>${mk(given ? "freezing T<sub>f</sub> (given)" : F.name ? `freezing T<sub>f</sub> of ${F.name}` : "freezing T<sub>f</sub>", "i")}</span></div>

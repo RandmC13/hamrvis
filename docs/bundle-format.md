@@ -124,7 +124,7 @@ runs: [ {                 in run order (the order the runs started), one per tab
                         followed}, coldest_followed_K, events {grain, before, start, end, T, followed (1 followed,
                         0 did not, -1 still disordered)}: every test as columns, the frames of its reversal (last
                         of the old field, first and last of the new)}
-                        (when a field reversal tested a cooling grain; after 1.2.0)}
+                        (when a field reversal tested a cooling grain; since 1.3.0)}
    dipole               {nx, ny, nz, cell_nm, cell_nm_xyz [x, y, z] (if the cells are not cubes)}
                         (runs that wrote dipole-field.txt)
    state                {time (s), snapshot, track (0-based by position, or null)}: the state of the ref write a
