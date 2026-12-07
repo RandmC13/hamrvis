@@ -135,7 +135,7 @@ def serve(bundle, port=8737, browser=True, host="127.0.0.1"):
     try:
         srv = _Server((host, port), functools.partial(Handler, bundle=bundle))
     except OSError as err:
-        if err.errno == errno.EADDRINUSE:
+        if err.errno == errno.EADDRINUSE or getattr(err, "winerror", None) == 10013:   # Windows: in use or reserved
             raise SystemExit(f"cannot serve on {host}:{port} ({err.strerror}): another viewer or program is using it; "
                              f"stop it or choose another port with -p") from None
         raise SystemExit(f"cannot serve on {host} ({err.strerror or err}): give an address of this machine with "

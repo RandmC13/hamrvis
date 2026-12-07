@@ -1333,7 +1333,7 @@ class ReduceOptions(unittest.TestCase):
         code = src[src.index("const SUB_RE = "):src.index("function setText(")]
         js = code + """console.log(JSON.stringify(["T_f 562 K", "Φ((T_dec − T_sw)/σ_sw)", "mean m_z", "M_norm_z", "grain_T.f32",
             "T_fw", "T_x"].map(subHtml)));"""
-        res = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+        res = json.loads(subprocess.run(["node", "-e", js], capture_output=True, encoding="utf-8", check=True).stdout)
         self.assertEqual(res, ["T<sub>f</sub> 562 K", "Φ((T<sub>dec</sub> − T<sub>sw</sub>)/σ<sub>sw</sub>)", "mean m<sub>z</sub>",
                                "M_norm_z", "grain_T.f32", "T<sub>fw</sub>", "T_x"])   # column and file names stay as they are
 
