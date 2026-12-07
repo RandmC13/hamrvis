@@ -196,6 +196,8 @@ const trackCentre = (p, t) => p.TW * (t + 0.5) + p.pad;           // centre line
 function scoreGrains(rows, e, lag) {
   const p = e.hamr, seq = p.sequence, n = p.bits_per_track;
   return rows.map((a, g) => {
+    // a write window writes one track (e.track); the reducer leaves the other tracks' grains unaddressed
+    if (e.track != null && a.track !== e.track) return { ...a, bit: null, intended: 0, correct: false, otherTrack: true };
     const cl = lag ? curvedLag(p, lag, e.grains.y[g] - trackCentre(p, a.track)) : 0;
     const b = bitOf(p, e.grains.x[g], cl, a.track), k = a.track * n + b;
     const intended = Math.sign((b >= 0 && b < n && k < seq.length ? seq[k] : 0) * p.field_uz) || 0;
@@ -1798,7 +1800,8 @@ function drawInspector() {
   if (g < 0) { el.innerHTML = `<h2>${stageTitle(S.stage)}</h2>` + kv(stageFacts(S.stage)) + fieldSummary(d) + materialKey(d) + (d.model ? legendHtml() : ""); return; }
   const a = d.an && d.an[g];
   let chip = "";
-  if (a) chip = !isErased(a) ? `<span class="chip none">${CAT[a.category]}</span>` : a.category === "undecided" ? `<span class="chip none">undecided</span>`
+  if (a) chip = a.otherTrack ? `<span class="chip none">other track (not written in this window)</span>`
+    : !isErased(a) ? `<span class="chip none">${CAT[a.category]}</span>` : a.category === "undecided" ? `<span class="chip none">undecided</span>`
     : !a.intended ? `<span class="chip none">outside bits</span>` : a.correct ? `<span class="chip ok">✓ intended</span>` : `<span class="chip bad">✗ wrong</span>`;
   const rows = [["x, y", `${fmt(e.grains.x[g])}, ${fmt(e.grains.y[g])} nm`],
     ["magnetic atoms", (e.grains.magnetic_atoms || e.grains.atoms)[g].toLocaleString()]];

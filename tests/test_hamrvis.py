@@ -433,7 +433,7 @@ class Bundles(unittest.TestCase):
                 for key, e in windows(e0) if e0.get("analysis") else []:   # each write window, as the viewer shows it
                     with self.subTest(run=key):
                         self.assertEqual(viewer_scores(e, e["freeze_lag_nm"]),
-                                         [[a["bit"], a["intended"], a["correct"]] for a in e["analysis"]["grains"]])
+                                         [[a["bit"], a["intended"] or 0, a["correct"]] for a in e["analysis"]["grains"]])
                     n += 1
         self.assertGreaterEqual(n, 7)
 
@@ -448,7 +448,7 @@ class Bundles(unittest.TestCase):
         f = next(f for f in json.load(open(os.path.join(out, "manifest.json")))["runs"] if f["type"] == "hamr")
         self.assertNotEqual(f["freeze_lag_nm"], e["freeze_lag_nm"])
         self.assertEqual((f["freezing"]["kind"], f["freezing"]["T"]), ("given", T_f))
-        self.assertEqual(viewer_scores(e, f["freeze_lag_nm"]), [[a["bit"], a["intended"], a["correct"]] for a in f["analysis"]["grains"]])
+        self.assertEqual(viewer_scores(e, f["freeze_lag_nm"]), [[a["bit"], a["intended"] or 0, a["correct"]] for a in f["analysis"]["grains"]])
 
     def test_joined_jobs_equal_one_job(self):
         # the same write run uninterrupted and as two jobs (the first killed mid-write, the second continued from
@@ -605,11 +605,12 @@ def bit_helpers(src):
 
 
 def viewer_scores(e, lag):
-    """[bit, intended, correct] per grain from the viewer's own scoring code (app.js scoreGrains, run in node)."""
+    """[bit, intended, correct] per grain from the viewer's own scoring code (app.js scoreGrains, run in node); the
+    viewer's intended is 0 where the reducer's is None (a grain the window does not address)."""
     src = open(APP, encoding="utf-8").read()
     a = src.index("const curvedLag = ")
     js = bit_helpers(src) + src[a:src.index("// ---", a)] + f"""
-        const e = {json.dumps(dict(hamr=e["hamr"], grains=dict(x=e["grains"]["x"], y=e["grains"]["y"]), analysis=e["analysis"]))};
+        const e = {json.dumps(dict(hamr=e["hamr"], grains=dict(x=e["grains"]["x"], y=e["grains"]["y"]), analysis=e["analysis"], track=e.get("track")))};
         console.log(JSON.stringify(scoreGrains(e.analysis.grains, e, {json.dumps(lag)}).map(a => [a.bit, a.intended, a.correct])));"""
     return json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
 
@@ -1743,7 +1744,7 @@ class LeadIn(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_viewer_scores_with_the_lead_in(self):
         e = self.runs["write"]
-        self.assertEqual(viewer_scores(e, e["freeze_lag_nm"]), [[a["bit"], a["intended"], a["correct"]] for a in e["analysis"]["grains"]])
+        self.assertEqual(viewer_scores(e, e["freeze_lag_nm"]), [[a["bit"], a["intended"] or 0, a["correct"]] for a in e["analysis"]["grains"]])
 
     def test_two_jobs_equal_one(self):
         a, b = self.runs["write"], self.runs["job1"]
