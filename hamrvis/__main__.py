@@ -99,7 +99,7 @@ def main():
     v.add_argument("bundle", help="bundle directory made by 'reduce'")
     v.add_argument("-p", "--port", type=int, default=8737)
     v.add_argument("--host", default="127.0.0.1", help="interface to bind (default %(default)s: local only; "
-                                                       "0.0.0.0 makes it reachable remotely at the machine's IP — "
+                                                       "0.0.0.0, or :: for IPv4 and IPv6, makes it reachable remotely at the machine's IP — "
                                                        "note: no authentication on the page)")
     v.add_argument("--no-browser", action="store_true")
     x = sub.add_parser("export", help="write one self-contained HTML page (viewer + thinned bundle) to share")

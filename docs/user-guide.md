@@ -286,11 +286,14 @@ Exit status: 0, or 2 if there is no bundle or no HAMR write with a write analysi
 ## view: the viewer
 
 ```bash
-hamrvis view <bundle> [-p PORT] [--no-browser]
+hamrvis view <bundle> [-p PORT] [--host ADDRESS] [--no-browser]
 ```
 
 Serves the viewer and the bundle on `127.0.0.1:8737` (only this computer can reach it) and opens it in the browser.
-`-p` chooses another port, `--no-browser` only prints the address. Ctrl+C stops it. Nothing leaves the computer;
+`-p` chooses another port, `--no-browser` only prints the address. Ctrl+C stops it. `--host 0.0.0.0` (IPv4) or
+`--host ::` (IPv4 and IPv6) serves on every network interface and prints the machine's address, so a colleague on the
+same network can open it; there is no password, so do this only on a network you trust. A reloaded page downloads
+only the files that changed. With the default address nothing leaves the computer;
 the page loads its font from Google Fonts and falls back to a system font offline.
 
 ### Layout

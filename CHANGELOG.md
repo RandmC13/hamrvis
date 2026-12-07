@@ -56,7 +56,8 @@ Added:
 - `hamrvis jitter --lag measured`: fits the lag of the isotherm the transitions lie on and reports the write
   temperature T_write; the viewer offers it in the freeze-lag control and marks it in Score against lag and Decision
   positions. Transition windows scan ±1 bit when the lag is far off.
-- `hamrvis view` binds an interface with `--host` (default 127.0.0.1: local only; 0.0.0.0 makes the viewer reachable at the machine's IP, with no authentication). With 0.0.0.0 the printed URL is the machine's IP, so a colleague can type it.
+- `hamrvis view` binds an interface with `--host` (default 127.0.0.1: local only; 0.0.0.0, or :: for IPv4 and IPv6, makes the viewer reachable at the machine's IP,
+  with no authentication). Then the printed URL is the machine's IP, so a colleague can type it.
 - `hamrvis inspect` summarises MARS (LLB) run folders: cells, head, tracks and bits, trajectory and frames.
 - Run details of a MARS (LLB) run lists the recorded head against `input.cfg` (bit origin, bit length, track pitch
   and padding, writer speed, peak temperature, field) under *Checks made when reducing*.
@@ -122,8 +123,7 @@ Changed:
   and left-aligned, with plainer descriptions. Input values too long for the parameter grid (hamr:bit-sequence) are
   listed below it at full width and wrapped. The curvature numbers sit above their chart; the mean position is shown
   only when the lag is not the measured one (there it is 0 by construction).
-- `hamrvis view` answers conditional requests (ETag, `If-None-Match` → a 304 without a body) and reads files through a
-  small in-RAM cache, so a reloaded page or another client of the same server re-downloads only what changed — a reload
+- `hamrvis view` answers conditional requests (ETag, `If-None-Match` → a 304 without a body), so a reloaded page or another client of the same server re-downloads only what changed — a reload
   used to transfer the whole bundle in full (several GB for a large run).
 - The write analysis, for a run that writes several tracks (VAMPIRE and MARS/LLB alike), is now per **write
   window**: one contiguous period the head writes one track. Each window gets its own T_f, freeze lag, grain

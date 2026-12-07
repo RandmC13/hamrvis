@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -1668,10 +1669,60 @@ class Scale(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:                    # current etag: the client can keep using its copy
                 urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=8-15", "If-None-Match": etag}))
             self.assertEqual(ctx.exception.code, 304)
-            self.assertEqual(serve._cache.get(os.path.join(out, "run", "grains.i16"), os.stat(os.path.join(out, "run", "grains.i16"))),
-                             raw)                                                     # whole file held in RAM for the repeat requests
         finally:
             srv.shutdown()
+
+    def test_server_streams_a_large_file(self):
+        import tracemalloc
+        out, _ = self.bundle("stream")
+        big = os.path.join(out, "run", "big.bin")
+        with open(big, "wb") as f:
+            f.truncate(200 * 2 ** 20)                                                 # sparse: 200 MB of zeros, no disk used
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(serve.Handler, bundle=out))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        tracemalloc.start()
+        try:
+            n = 0
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/bundle/run/big.bin") as r:
+                while chunk := r.read(2 ** 20):
+                    n += len(chunk)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+            srv.shutdown()
+        self.assertEqual(n, 200 * 2 ** 20)
+        self.assertLess(peak, 20 * 2 ** 20)                                           # streamed, never held whole
+
+    def test_server_binds_ipv6(self):
+        import socket
+        try:
+            socket.socket(socket.AF_INET6).bind(("::1", 0))
+        except OSError:
+            self.skipTest("no IPv6 here")
+        out, _ = self.bundle("ipv6")
+        with socket.socket(socket.AF_INET6) as s:
+            s.bind(("::1", 0))
+            port = s.getsockname()[1]
+        view = subprocess.Popen([sys.executable, "-m", "hamrvis", "view", out, "--host", "::1", "-p", str(port), "--no-browser"],
+                                cwd=os.path.dirname(HERE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            url, direct = f"http://[::1]:{port}/bundle/manifest.json", urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            for _ in range(100):
+                try:
+                    body = direct.open(url).read()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            self.assertEqual(json.loads(body)["format"], "hamrvis-bundle")
+        finally:
+            view.terminate()
+            text = view.communicate()[0]
+        self.assertIn(f"Open http://[::1]:{port}/", text)
+
+    def test_serve_refuses_an_address_not_of_this_machine(self):
+        out, _ = self.bundle("serve-host")
+        with self.assertRaisesRegex(SystemExit, "give an address of this machine with --host"):
+            serve.serve(out, 0, browser=False, host="192.0.2.1")                    # TEST-NET-1: never local
 
 
 if __name__ == "__main__":
