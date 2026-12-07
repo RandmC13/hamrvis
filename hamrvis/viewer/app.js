@@ -2036,7 +2036,7 @@ function drawAnalysis() {
         </div></div>
       ${ft && ft.n ? `<div class="fig wide"><h3>Freezing temperature</h3><svg id="freet" role="img" aria-label="Freezing temperature distribution"></svg>
         <div class="figkey"><span><i class="dist"></i>f(T_dec), settled on-track grains</span><span><i class="line solid"></i>P(correct | T_dec) = Φ((T_dec − T_sw)/σ_sw) fitted at the lag in use${swGood(switchFit(d)) ? "" : " (dotted: a poor description)"}</span><span><i style="background:var(--ok)"></i>share switched to intended per 10 K (faint: under 5 grains)</span><span><i class="line"></i>T_f ${U.temp(F.T)}</span></div></div>` : ""}
-      <div class="fig"><h3>Decision temperature vs track offset</h3><svg id="tdy" role="img" aria-label="Decision temperature vs distance from the track centre"></svg>
+      <div class="fig wide"><h3>Decision temperature vs track offset</h3><svg id="tdy" role="img" aria-label="Decision temperature vs distance from the track centre"></svg>
         <div class="figkey"><span><i style="background:var(--ok)"></i>✓</span><span><i style="background:var(--bad)"></i>✗</span><span><i class="hollow"></i>off track (|y − track centre| &gt; TW/2)</span><span><i class="line"></i>T_f ${U.temp(F.T)}</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>T<sub>write</sub> ${U.temp(e.jitter.measured_lag.T_write_K)} (where the transitions lie)</span>` : ""}<span><i class="line" style="border-top-style:dashed;border-top-color:var(--muted)"></i>track edge TW/2</span></div></div>
       <div class="fig"><h3>Score against lag</h3><svg id="lagscan" role="img" aria-label="Erased grains matching their intended bit against the freeze lag"></svg>
         <div class="figkey"><span><i class="line solid"></i>lag in use</span><span><i class="line"></i>${given ? "from the given freezing T" : "inferred from T<sub>f</sub>"}</span>${e.jitter && e.jitter.measured_lag ? `<span><i class="line" style="border-top-style:dotted;border-top-color:var(--ok)"></i>measured from the transitions (± error)</span>` : ""}</div></div>
@@ -2437,7 +2437,7 @@ function jitterBlock(run, lagInUse) {
 
   return `<h3>Jitter and side-track erasure</h3>
     ${source}
-    <div class="stats">${stats.join("\n")}</div>
+    <div class="stats jit">${stats.join("\n")}</div>
     <div class="figs">${residualChart}${erasureChart}</div>
     ${curvatureChart}
     ${followChart(result)}

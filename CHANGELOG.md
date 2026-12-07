@@ -148,8 +148,8 @@ Viewer:
 - The write analysis is laid out as data: the jitter figures are a row of values with short labels (their
   definitions are in *Terms and metrics*), the explanations (write windows, where the jitter numbers come from, the
   re-read, the components table) are in *How these are worked out*, the decision-plot axes sit under *Decision
-  positions*, *Decision temperature vs track offset* and *Score against lag* share a row, and *How each transition is
-  found* is folded until opened (clicking a transition opens it). The components table gives the number of grains
+  positions*, *Score against lag* and the head-field table share a row, the jitter figures fit one row on a wide
+  screen, and *How each transition is found* is folded until opened (clicking a transition opens it). The components table gives the number of grains
   behind each delay.
 
 Fixed:

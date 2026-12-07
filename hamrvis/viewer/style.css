@@ -292,6 +292,9 @@ details.terms dd { margin: 0; color: var(--muted); text-align: left; line-height
 .params-long span:first-child { color: var(--muted); }
 .params-long span:last-child { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .params span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+/* jitter figures: one row whose long labels wrap first; on narrow screens the row wraps instead */
+.stats.jit { flex-wrap: nowrap; gap: 10px 24px; } .stats.jit .stat { flex: 1 1 auto; min-width: 9em; }
+@media (max-width: 860px) { .stats.jit { flex-wrap: wrap; } } .stats.jit .stat b { font-size: 22px; } .stats.jit .stat span { font-size: 12px; }
 .stats.compact { margin: 2px 0 8px; } .stats.compact .stat b { font-size: 20px; }
 #scatter circle.sel, #tdy circle.sel { stroke: var(--ink); stroke-width: 2.4; stroke-opacity: 1; }
 #jit-follow-detail .follow-head { display: flex; gap: 12px; align-items: baseline; margin: 10px 0 4px; }
