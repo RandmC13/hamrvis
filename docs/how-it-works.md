@@ -579,9 +579,9 @@ cold (nothing erased far enough to scale from) the fixed 0.1 and 0.05 are used. 
 levels used, `hot`, and `auto: {floor, cold, n}` when they were set this way. *peakT* and *minM* in the per-grain
 results are the window's peak temperature and the lowest |m| in the hot window.
 
-Measured (1.2.0 bundles analysed again): the CGC write (NoMushroom `write-window-CGC`) had 586 of 2126 decided grains
+Measured on bundles reduced before this rule, analysed again: a FePt + CGC write had 586 of 2126 decided grains
 at T_dec < 320 K, from the unequilibrated first frames; now none (T_dec 488 to 620 K, 1st to 95th percentile; floor
-0.15, cold 0.80; T_f 590.7 → 597 K). The plain write (`write-window`) had 322 below 320 K, now none, and 193 grains
+0.15, cold 0.80; T_f 590.7 → 597 K). A plain FePt write had 322 below 320 K, now none, and 193 grains
 peaking at only 450 to 500 K whose lowest hot-window |m| is 0.39 to 0.51 are no longer counted as erased. A MARS/LLB
 write is erased right through (floor 0.004): T_f 516.5 → 519.2 K, categories almost unchanged. Checked by `HotWindow.*` (a
 disordered first frame changes nothing; a 0.2 |m| floor moves the levels and the same grains are erased) and
@@ -633,7 +633,7 @@ On a multi-window write there is one T_f per window (the window's own track and 
 window's block instead of at the run level. Bundles of hamrvis 1.1.0 and earlier store it under `Tc` (and `Tc_n`, `Tc_source`, `Tc_kind`).
 
 In hamrvis 1.0.0 and earlier the median was taken over every track and every dy. Grains off the track sit in the
-cooler wings of the laser and pulled it down (in the PRBS-7 write of `docs/jitter-from-freezing-temperature.md`: 573.4 K over 818 grains,
+cooler wings of the laser and pulled it down (in a one-track PRBS-7 write: 573.4 K over 818 grains,
 577.0 K over the 432 on-track ones). `hamrvis jitter` brings such a bundle to the on-track T_f (section 7, "Jitter and
 side-track erasure"). The numbers in the table below were measured with the old, all-grains definition.
 
@@ -906,7 +906,7 @@ followed   on the last frame before the field next changes sign or turns off: m_
            that frame did. A flip back when the field reverses again is the next reversal's test: a grain is tested
            at every reversal it meets while cooling. The field keeps its sign over the whole run of same-polarity
            bits after the reversal, so the time to respond is 1 to several bit periods (one bit is BL / v, 0.49 ns in
-           the NoMushroom writes)
+           the three test writes: FePt, FePt + CGC, FePt + CGC0 + CGC)
 T          the laser temperature at the grain centre on the first frame of the new field (head model, as T_dec);
            the grain cools on while it responds, so one that follows late in a long run switched below this T
 fit        P(followed | T) = Φ((T − T_fw)/σ) (reduce._fit_switch): T_fw, the field-freezing temperature, where half
@@ -921,7 +921,7 @@ level: with the first rule (|m_z|m|| >= 0.02 before, the sign alone at the end) 
 10 tests of which 6 were grains still disordered (|m| 0.03 to 0.07), their sign noise, so the hot end read as grains
 not following; with the level, every bin from 650 K up follows 100 % in all three writes, and T_fw, sigma and the tail
 are unchanged. T_fw is where grains
-stop following the field, so it should sit near T_write, where the transitions lie: in the NoMushroom writes they
+stop following the field, so it should sit near T_write, where the transitions lie: in the three test writes they
 agree to within 1 K (FePt T_fw 535 K, σ 13 K, T_write 536 K; FePt + CGC 540 K, 14 K, 541 K; FePt + CGC0 + CGC 522 K,
 21 K, 523 K). The CGC0 stack's lower and wider freezing, and a tail of 1 % of grains still following below 458 K
 (coldest at 420 K, against 510 K and 503 K for the other two), go with its larger jitter (1.34 nm against 1.01 and

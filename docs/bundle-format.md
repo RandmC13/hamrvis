@@ -1,4 +1,4 @@
-# Bundle format (version 2)
+# Bundle format (version 3)
 
 A bundle is a directory written by `hamrvis reduce`. All binary files are raw little-endian arrays with no header;
 their shapes come from `manifest.json`. Files ending in `.gz` are gzip-compressed (the viewer inflates them with the
@@ -44,7 +44,7 @@ that still has it is unfinished.
 ## manifest.json
 
 ```
-format: "hamrvis-bundle", version: 2, created, name
+format: "hamrvis-bundle", version: 3, created, name
 verify               written by hamrvis verify: {hamrvis_version, date, checks, failed, runs (null: all), every}
 runs: [ {                 in run order (the order the runs started), one per tab
    id, title            folder name (unique); tab title from the run type
@@ -148,6 +148,12 @@ runs: [ {                 in run order (the order the runs started), one per tab
 
 Bump `FORMAT_VERSION` in `hamrvis/reduce.py` for incompatible changes and keep the viewer able to read older
 bundles (or say in the viewer that the bundle must be reduced again).
+
+## Version 2
+
+Version 2 bundles (hamrvis 1.2.1 and earlier) hold one analysis block per write, with fixed decision and heated
+levels (no `hot` or `auto` thresholds) and T_lost taken from the first frame below the erase threshold. The viewer
+opens them and notes that they were reduced before the current analysis model; reducing the runs again brings them up to date.
 
 ## Version 1
 

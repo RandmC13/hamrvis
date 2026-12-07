@@ -49,7 +49,7 @@ exported before the simulation. A run may hold further media objects (e.g.
 `GranularMedia_0` and a `*_final` export); this reader picks the one the snapshots
 belong to.
 
-Bundles (llb.run_dirs / llb.reduce): one run is written as a version-2 hamrvis bundle for
+Bundles (llb.run_dirs / llb.reduce): one run is written as a standard hamrvis bundle for
 the viewer's generic run view, with the run type "llb". A grain is exactly a cell with a
 uniform spin and there is no in-plane atomistic discretisation, so the bundle stores no atom
 snapshots and no atom grid: the film is drawn from the cells' exact polygons (grains.outline)
@@ -532,7 +532,7 @@ def _cfg_ns(cfg, key, default):
 
 
 # ---------------------------------------------------------------------------
-# bundles: one run -> a version-2 bundle, the viewer's generic run view
+# bundles: one run -> a standard bundle, the viewer's generic run view
 # ---------------------------------------------------------------------------
 
 TOP_PITCH_NM = 2.5    # default top-down column pitch (nm): cells are a few nm across, so a
@@ -1070,7 +1070,7 @@ def _reduce_run(run_dir, sd, rid, opts=None):
 
 
 def reduce(paths, out, name=None, opts=None):
-    """Reduce one MARS/LLB run directory or a folder of them to a version-2 bundle at out, one
+    """Reduce one MARS/LLB run directory or a folder of them to a standard hamrvis bundle at out, one
     tab per run, for hamrvis view. Re-running replaces an earlier bundle in out."""
     runs = run_dirs(paths)
     if not runs:

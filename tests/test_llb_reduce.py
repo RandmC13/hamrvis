@@ -1,5 +1,5 @@
 """Tests for the LLB bundle writer (hamrvis.llb.reduce): a run directory of MARS/LLB output is
-reduced to a version-2 bundle the viewer reads (grain series, recorded head trajectory, written
+reduced to a standard bundle the viewer reads (grain series, recorded head trajectory, written
 bits, and the standard head model + write analysis run on the record).
 
 Reuses the synthetic run from tests.test_llb (3 cells, 2 sparse snapshots, 8-row trajectory).

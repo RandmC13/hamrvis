@@ -177,7 +177,7 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   under the head.
 - Jitter is measured as a reader would (an erf fit to the cross-track mean of the on-track pixels at each transition),
   not from per-grain switching statistics: a transition's position is an aggregate over the grains across the track,
-  so a per-grain spread does not turn into a position spread 1:1 (see `docs/jitter-from-freezing-temperature.md`).
+  so a per-grain spread does not turn into a position spread 1:1.
   `hamrvis jitter` reads the bundle alone, so large runs need not be reduced again.
 - Side-track erasure compares each grain with itself just before the laser approached, not with the first frame: a
   write onto a randomised, non-equilibrated film starts with disordered grains, whose first-frame sign means nothing.
@@ -185,8 +185,8 @@ snapshots and a film cut by a geometry file (1.6M atoms).
   windows (one near the boundary between two tracks, under a wide laser) has physically distinct decisions: a final
   direction within each window, a decision frame, a laser temperature and a field at the decision for each. Pooled,
   it kept one — the later — decision, its earlier one was invisible, and the pooled T_f mixed the writes' freezing
-  populations (each window's track and its own frame range matter). Example: grain 2711 of `Run_001` (a MARS write of
-  three tracks, the grain sitting on the track-1 / track-2 boundary) is heated by two windows: it decides at 637.6 K
+  populations (each window's track and its own frame range matter). Example: grain 2711 of a MARS write of three
+  tracks (the grain sitting on the track-1 / track-2 boundary) is heated by two windows: it decides at 637.6 K
   (frame 879) during the track-1 write and at 619.3 K (frame 9999) during its own track-2 write, the later one
   switching it to its bit (✓). The pooled 1.0.0 bundle stored only one decision — the last window's — and one T_f for
   all three writes (662.2 K); the per-window analyse keeps one T_f per window (658.8, 661.0, 668.6 K) and every

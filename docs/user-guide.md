@@ -267,8 +267,7 @@ write in it. It reports:
 A bundle reduced with hamrvis 1.0.0 or earlier took its freezing temperature T_f over all grains; jitter first brings
 it to the on-track T_f and rescores its grains (it says so), unless T_f was given with `--tf` or `--lag` is given.
 The result is stored in the bundle and shown at the end of the viewer's Write analysis.
-[how-it-works.md](how-it-works.md#jitter-and-side-track-erasure) gives every definition;
-[jitter-explained.md](jitter-explained.md) walks through the methods step by step, with figures.
+[how-it-works.md](how-it-works.md#jitter-and-side-track-erasure) gives every definition.
 
 | Option | Effect |
 |---|---|
