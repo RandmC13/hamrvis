@@ -42,6 +42,8 @@ class ViewerNavigation(unittest.TestCase):
                 self.assertAlmostEqual(s["sx"], s["sy"], delta=1e-9 * s["sx"], msg="x and y scales differ")
                 self.assertAlmostEqual(s["h"], o["h"], delta=0.5 if name not in ("whole-centred", "box", "dblclick") else 1e9,
                                        msg="the lane changed height")   # a box gives the lane its shape until 0 or F
+        for name, s in S.items():                                  # the x axis spans the film lanes, so its ticks line up
+            self.assertEqual(s["axisW"], s["w"], f"{name}: the x axis is not as wide as the film lane")
         self.assertTrue(o["hint"], "no navigation hint on first view")
         self.assertFalse(o["help"], "the controls list shows without hovering ?")
         self.assertTrue(S["help-hover"]["help"], "hovering ? does not show the controls")

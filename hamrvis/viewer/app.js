@@ -726,17 +726,6 @@ function zoomBox(xa, xb, ya, yb) {
   setY(cy - h / (w / span()) / 2);
   redraw();
 }
-// the exact window edges, kept in step with the view (the user's typing is left alone until it is committed): x the
-// film window, y the part of the film the lanes show
-function syncWindowInputs() {
-  const a = $("win-x0"), b = $("win-x1");
-  if (!a) return;
-  if (document.activeElement !== a) a.value = +S.win.x0.toFixed(3);
-  if (document.activeElement !== b) b.value = +S.win.x1.toFixed(3);
-  const V = filmScale(laneW(), filmH(laneW())), c = $("win-y0"), e = $("win-y1");
-  if (document.activeElement !== c) c.value = +Math.max(0, V.y0).toFixed(3);
-  if (document.activeElement !== e) e.value = +Math.min(Ly(), V.y1).toFixed(3);
-}
 function ownFilmH(w) {                                           // a film lane's height in the opening view
   const h = Math.round(w * Ly() / S.dspan);
   return Ly() > Lx() ? Math.min(h, Math.round(.6 * innerHeight)) : h;
@@ -1566,7 +1555,7 @@ function drawAll() {
     try { g = fit(L.canvas, L.height(w)); L.draw(g.ctx, w, g.h); }
     catch (err) { if (g) laneError(L, g.ctx, w, g.h, err); else console.error(err); }
   }
-  drawMinimap(); syncWindowInputs();
+  drawMinimap();
   drawAxis("axis-top"); if (!$("lanes-bottom").hidden) drawAxis("axis-bottom");
   drawScrub(); drawClock(); drawSt(); drawInspector(); markPlotSel();
   if (S.tip) S.tip();
@@ -3340,20 +3329,6 @@ function bindControls() {
   $("zoom-out").onclick = () => { S.follow = false; const [x, y] = mid(); zoomAt(x, 1.6, y); };
   $("zoom-reset").onclick = resetView;
   $("zoom-fit").onclick = wholeFilm;
-  function applyWindowInputs() {   // both edges in nm (the field kept at its shown value supplies the unedited one)
-    const x0 = parseFloat($("win-x0").value), x1 = parseFloat($("win-x1").value);
-    if (isFinite(x0) && isFinite(x1) && x0 < x1) { S.follow = false; setWindow(x0, x1); redraw(); }
-    syncWindowInputs();            // an invalid or clamped window is corrected next draw in any case
-  }
-  function applyWindowYInputs() {  // a y range: zoom to that band of the window (at the true aspect ratio, the larger side decides)
-    const y0 = parseFloat($("win-y0").value), y1 = parseFloat($("win-y1").value);
-    if (isFinite(y0) && isFinite(y1) && y0 < y1) zoomBox(S.win.x0, S.win.x1, y0, y1, filmH(laneW()));
-    syncWindowInputs();
-  }
-  $("win-x0").addEventListener("change", applyWindowInputs);
-  $("win-x1").addEventListener("change", applyWindowInputs);
-  $("win-y0").addEventListener("change", applyWindowYInputs);
-  $("win-y1").addEventListener("change", applyWindowYInputs);
   $("follow").onchange = ev => { S.follow = ev.target.checked; redraw(); };
   const mini = $("minimap");
   const miniTo = ev => {                                          // centre the view on the point of the overview

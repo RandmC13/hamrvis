@@ -19,7 +19,7 @@ const { chromium } = require("playwright");
       const T = window.HV_TEST, S = T.S, c = document.querySelector("#lane-map > canvas"), r = c.getBoundingClientRect();
       const w = c.clientWidth, h = r.height, V = T.filmScale(w, h);
       return { x0: S.win.x0, x1: S.win.x1, y0: V.y0, y1: V.y1, sx: V.sx, sy: V.sy, w, h, left: r.left + c.clientLeft, top: r.top,
-               ysec: S.ysec, sel: S.sel, pixel: T.pixelNm(), dspan: S.dspan, L: T.D[S.stage].e.size_nm, mini: !document.getElementById("overview").hidden,
+               ysec: S.ysec, axisW: document.getElementById("axis-top").clientWidth, sel: S.sel, pixel: T.pixelNm(), dspan: S.dspan, L: T.D[S.stage].e.size_nm, mini: !document.getElementById("overview").hidden,
                hint: !!document.getElementById("nav-hint"), fitShown: !document.getElementById("zoom-fit").hidden,
                help: getComputedStyle(document.getElementById("navhelp-pop")).display !== "none" };
     }); };

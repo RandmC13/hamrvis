@@ -16,8 +16,7 @@ are dropped). The merge with 1.2.0:
   reads the `Tc` keys of older bundles and replaces them. `--freezing-temperature` sets it (`--tf` and `--tc` are gone).
 - Bundles are format 3; the viewer still reads formats 1 and 2, and marks bundles before format 3 as reduced before
   the current analysis model.
-- The film keeps 1.2.0's navigation (true aspect ratio; wheel, drag and box zoom); the exact x and y window inputs
-  stay, a y range zooming to that band.
+- The film keeps 1.2.0's navigation (true aspect ratio; wheel, drag and box zoom, and the overview map).
 
 Added:
 
