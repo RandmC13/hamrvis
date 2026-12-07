@@ -180,6 +180,9 @@ class CurvedTransitions(unittest.TestCase):
             T = 300 + 400 * math.exp(-m["lag_nm"] ** 2 / (2 * 6.0 ** 2))
             self.assertAlmostEqual(m["T_write_K"], T, delta=0.1)
         self.assertIsNone(J.fit_measured_lag(self.h, 4.0, 0.0, dict(slices=[])))
+        # transitions further downstream than any isotherm puts them: the best lag is the first tried, so no fit
+        bands = [dict(mean_nm=0.0, n=5, sem_nm=0.1, dy_lo=lo, dy_hi=lo + 2.0) for lo in (-4.0, -2.0, 0.0, 2.0)]
+        self.assertIsNone(J.fit_measured_lag(self.h, 4.0, 8.0, dict(slices=bands, model_mean_position_nm=0.0)))
 
     def test_curved_lag(self):
         h = self.h
@@ -497,7 +500,7 @@ class Bundles(unittest.TestCase):
             self.assertEqual(r["measured_lag"]["T_f_lag_nm"], round(e["freeze_lag_nm"], 4))
         else:                                                   # the 3-bit scenario has too few: T_f lag, with a note
             self.assertEqual(r["lag_nm"], round(e["freeze_lag_nm"], 4))
-            self.assertIn("too few transitions", r["note"])
+            self.assertIn("so the T_f lag is used", r["note"])
         self.assertRaises(SystemExit, _parse, ["b", "--lag", "x"])
         self.assertEqual(_parse(["b", "--lag", "measured"]).lag, "measured")
         self.assertEqual(_parse(["b", "--lag", "2.5"]).lag, 2.5)

@@ -55,7 +55,9 @@ Added:
   options (`--lag tf` now names the T_f lag).
 - `hamrvis jitter --lag measured`: fits the lag of the isotherm the transitions lie on and reports the write
   temperature T_write; the viewer offers it in the freeze-lag control and marks it in Score against lag and Decision
-  positions. Transition windows scan ±1 bit when the lag is far off.
+  positions. Transition windows scan ±1 bit when the lag is far off. When no isotherm fits (the best lag is the first or last
+  tried, as on a track much wider than the hot band, where the fit ran to lag 0 and T_write = T_max), there is no
+  measured lag: the T_f lag is used, with a note.
 - `hamrvis view` binds an interface with `--host` (default 127.0.0.1: local only; 0.0.0.0, or :: for IPv4 and IPv6, makes the viewer reachable at the machine's IP,
   with no authentication). Then the printed URL is the machine's IP, so a colleague can type it.
 - `hamrvis inspect` summarises MARS (LLB) run folders: cells, head, tracks and bits, trajectory and frames.

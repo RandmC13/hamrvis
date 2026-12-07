@@ -617,7 +617,8 @@ def fit_measured_lag(model, lag0, offset, curvature_result):
     max(1, misfit / (bands - 1)). The write temperature T_write is the laser temperature on the track centre at L.
 
     Returns dict(lag_nm, err_nm, T_write_K, T_write_err_K, bands, chi2, weights), or None with fewer than two bands
-    holding three or more transitions."""
+    holding three or more transitions, or when the best lag is the first or last one tried: no isotherm fits then
+    (on a track much wider than the hot band most bands lie beyond every isotherm's reach, so the fit runs to lag 0)."""
     bands = [b for b in curvature_result["slices"] if b["mean_nm"] is not None and b["n"] >= 3]
     if len(bands) < 2:
         return None
@@ -632,6 +633,8 @@ def fit_measured_lag(model, lag0, offset, curvature_result):
     predicted = lag0 - np.sqrt(np.maximum(trial_lags[:, None, None] ** 2 - aspect * band_dys[None] ** 2, 0)).mean(-1)
     misfit = (weights * (band_positions - predicted) ** 2).sum(1)                                 # per trial lag
     best = int(np.argmin(misfit))
+    if best in (0, len(trial_lags) - 1):
+        return None
     n_bands = len(bands)
     threshold = misfit[best] + (max(1.0, misfit[best] / (n_bands - 1)) if weighted_by_sem
                                 else misfit[best] / max(n_bands - 1, 1))
@@ -1064,7 +1067,8 @@ def _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns,
             lag, lag_source = measured["lag_nm"], "measured"
         else:
             lag, lag_source = tf_lag, "T_f"
-            note = "measured lag: too few transitions across the track to fit one, so the T_f lag is used"
+            note = ("measured lag: no isotherm across the track fits the transitions (too few of them, or the best fit at "
+                    "the end of the lags tried, as on a track much wider than the hot band), so the T_f lag is used")
     else:
         lag_source = "--lag"
     result = dict(hamrvis_version=__version__, date=time.strftime("%Y-%m-%d %H:%M:%S"), T_f=red.freezing_of(run).get("T"),
