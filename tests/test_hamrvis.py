@@ -1327,6 +1327,16 @@ class ReduceOptions(unittest.TestCase):
         res = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
         self.assertEqual(res, [[0, 1, -1, None], [0, 1, -1, None], [0, 0.25, -1, None]])
 
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_viewer_writes_quantity_names_with_subscripts(self):
+        src = open(APP, encoding="utf-8").read()
+        code = src[src.index("const SUB_RE = "):src.index("function setText(")]
+        js = code + """console.log(JSON.stringify(["T_f 562 K", "Φ((T_dec − T_sw)/σ_sw)", "mean m_z", "M_norm_z", "grain_T.f32",
+            "T_fw", "T_x"].map(subHtml)));"""
+        res = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(res, ["T<sub>f</sub> 562 K", "Φ((T<sub>dec</sub> − T<sub>sw</sub>)/σ<sub>sw</sub>)", "mean m<sub>z</sub>",
+                               "M_norm_z", "grain_T.f32", "T<sub>fw</sub>", "T_x"])   # column and file names stay as they are
+
 
 class HeadCheck(unittest.TestCase):
     def test_a_wrong_model_is_caught(self):

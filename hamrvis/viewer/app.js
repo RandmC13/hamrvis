@@ -84,6 +84,20 @@ const U = {
 // where a readout comes from: recorded by VAMPIRE, reconstructed from the run's input, or interpreted by hamrvis
 const MARK = { r: "recorded by VAMPIRE", c: "reconstructed by hamrvis from the run's input (head model)", i: "interpreted by hamrvis (write analysis)" };
 const mk = (k, t) => `<span title="${MARK[t]}">${k}</span>`;
+// quantity names written with an underscore (T_f, T_dec, σ_sw, m_z, ...) shown with the part after it as a subscript:
+// subHtml for HTML text, setText for SVG text (a tspan)
+const SUB_RE = /(?<![A-Za-z_])([TmMσBH])_(f|dec|sw|write|fw|lost|z|T)(?![A-Za-z])/g;
+const subHtml = h => h.replace(SUB_RE, "$1<sub>$2</sub>");
+function setText(n, txt) {
+  const parts = String(txt).split(SUB_RE);             // [text, letter, subscript, text, ...]
+  if (parts.length === 1) { n.textContent = txt; return; }
+  n.textContent = "";
+  parts.forEach((p, i) => {
+    if (i % 3 !== 2) { if (p) n.appendChild(document.createTextNode(p)); return; }
+    const t = document.createElementNS("http://www.w3.org/2000/svg", "tspan");
+    t.setAttribute("baseline-shift", "-0.2em"); t.setAttribute("font-size", "0.8em"); t.textContent = p; n.appendChild(t);
+  });
+}
 const kv = rows => `<dl class="facts">${rows.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
 
 
@@ -290,7 +304,7 @@ async function loadStage(st) {
   // per-window analyses (with their own T_f, lag, grain decisions and components) and jitter results in lists, one
   // per view; each view's merged entry carries that window's keys, so every read below works unchanged per window
   d.views = Array.isArray(e.analysis)
-    ? e.analysis.map((w, i) => ({ label: `Track ${w.track} (${fmt(w.window[0], 1)}–${fmt(w.window[1], 1)} ns)`, e: windowView(e, i) }))
+    ? e.analysis.map((w, i) => ({ label: windowText(d, w), e: windowView(e, i) }))
     : [{ label: "All", e }];
   d.parts = await loadParts(d);
   D[st] = d;
@@ -1415,7 +1429,7 @@ function waveform(d, y = S.ysec) {
 }
 
 // ------------------------------------------------------------------------------------------------ lane DOM
-function setNote(id, parts) { const n = $("note-" + id); if (n) n.innerHTML = parts.filter(Boolean).map(p => `<span>${p}</span>`).join(""); }
+function setNote(id, parts) { const n = $("note-" + id); if (n) n.innerHTML = subHtml(parts.filter(Boolean).map(p => `<span>${p}</span>`).join("")); }
 function buildLanes() {
   const d = cur();
   $("ov-park").appendChild($("overview"));                         // keep the overview (and its listeners) while the lanes go
@@ -1576,6 +1590,8 @@ function showRunSub() {
   const e = S.stage && S.M.byId[S.stage], rt = e && runTimeText(e);
   $("run-sub").innerHTML = S.subBase + (rt ? ` <span class="sep" aria-hidden="true">·</span> <span id="run-time" title="how long VAMPIRE ran this run (wall clock, from its log${e.run_time.jobs.length > 1 ? "s" : ""}); Run details gives each job">run time ${rt}</span>` : "");
 }
+// a write window: its track (1-based, as on the lanes) and its time range
+const windowText = (d, w) => `track ${w.track + 1} (${timeText(d, w.window[0] * 1e-9)} – ${timeText(d, w.window[1] * 1e-9)})`;
 function timeText(d, t) {
   if (d.e.monte_carlo) return `MC step ${Math.round(t / d.e.dt).toLocaleString()}`;
   return t < 1e-9 ? `${+(t * 1e12).toFixed(2)} ps` : `${fmt(t * 1e9, 3)} ns`;
@@ -1800,7 +1816,7 @@ function drawInspector() {
     if (d.views.length > 1) d.views.forEach((v, i) => {
       if (i === S.wv) return;
       const gw = v.e.analysis && v.e.analysis.grains && v.e.analysis.grains[g];
-      if (gw && gw.decision_step != null) rows.push([mk(`decided (track ${v.e.track})`, "i"), `${timeText(d, gw.decision_step * e.dt)}, T ${U.temp(gw.T_dec)}`]);
+      if (gw && gw.decision_step != null) rows.push([mk(`decided (track ${v.e.track + 1})`, "i"), `${timeText(d, gw.decision_step * e.dt)}, T ${U.temp(gw.T_dec)}`]);
     });
     rows.push([mk("peak T", "c"), U.temp(a.peakT)], [mk("lowest |m|", "r"), fmt(a.minM, 3)]);
   }
@@ -1988,7 +2004,7 @@ function drawAnalysis() {
   const opt = (m, label, extra = "") => `<label><input type="radio" name="lag" value="${m}" ${mode === m ? "checked" : ""}> ${label}</label>${extra}`;
   const sub = x => `<sub>${x}</sub>`;
   const P = d.part, many = comps(e).length > 1;
-  sec.innerHTML = `<h2>Write analysis${many && P ? `: ${P.own ? P.label : `${comps(e)[0].name} (the recording layer; ${P.label} has no analysis of its own)`}` : ""}${d.views.length > 1 ? ` · track ${e.track} (${fmt(e.window[0], 1)}–${fmt(e.window[1], 1)} ns)` : ""}</h2>
+  sec.innerHTML = subHtml(`<h2>Write analysis${many && P ? `: ${P.own ? P.label : `${comps(e)[0].name} (the recording layer; ${P.label} has no analysis of its own)`}` : ""}${d.views.length > 1 ? ` · ${windowText(d, e)}` : ""}</h2>
     ${d.views.length > 1 ? `<p class="note">This run writes ${d.views.length} tracks in separate write windows; one analysis per window (its own T_f, freeze lag, decisions and jitter) — the others are in the write-window control above.</p>` : ""}
     ${olderBundle(S.M) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "an older hamrvis"} (bundle format ${S.M.version || 1}), before the write analysis of hamrvis ${ANALYSIS_MODEL} (per-track write windows, hot windows, |m| levels from the
       write): its write numbers may differ. Reduce the run again, or run <code>hamrvis jitter</code> on the bundle, for
@@ -2061,7 +2077,7 @@ function drawAnalysis() {
         <b>Parallel</b>: a component's final m${sub("z")} has the sign of its grain's recording layer (both settled). <b>Delay</b>: how long after the recording layer it was decided.</li>` : ""}
     </ul></details>
     ${termsBlock(e)}
-`;
+`);
   sec.querySelectorAll('input[name="lag"]').forEach(r => r.onchange = () => { S.lag.mode = r.value; applyLag(); });
   $("lag-custom").onchange = ev => { S.lag.custom = +ev.target.value || 0; S.lag.mode = "custom"; applyLag(); };
   $("lag-centres").onchange = ev => { S.lag.centres = ev.target.value; S.lag.mode = "centres"; applyLag(); };
@@ -2119,7 +2135,7 @@ function componentTable(e) {
 function drawLagScan(d, now) {
   const svg = $("lagscan"), w = svg.clientWidth || 480, h = 280, NS = "http://www.w3.org/2000/svg", e = viewE(d), inf = e.freeze_lag_nm || 0;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
-  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
+  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) setText(n, txt); svg.appendChild(n); return n; };
   const xmax = Math.max(3 * e.hamr.BL, 2 * inf, now * 1.2, 1), N = 150;
   const an0 = partAn0(d, d.part), pts = Array.from({ length: N + 1 }, (_, i) => { const l = i / N * xmax, s = scoreOf(scoreGrains(an0, e, l)); return [l, s.n ? s.ok / s.n : 0, s]; });
   REC.lagscan = pts.map(([l, , s]) => [l, s.ok, s.n, s.out]);
@@ -2167,7 +2183,7 @@ function niceTicks(lo, hi) {   // axis ticks on a 1 / 2 / 5 ladder, about six of
 function drawScatter(d, an) {
   const svg = $("scatter"), w = svg.clientWidth || 960, h = 420, NS = "http://www.w3.org/2000/svg", e = viewE(d), p = e.hamr;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px"; svg.innerHTML = "";   // the axes control redraws this same element
-  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
+  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) setText(n, txt); svg.appendChild(n); return n; };
   const pts = an.filter(a => a.lag_dec != null && a.intended);
   const trackY = d.model ? d.model.trackY : Model(p).trackY, onTrack = g => Math.abs(e.grains.y[g] - trackY(an[g].track)) <= p.TW / 2;
   const Tf = compFreezing(e).T, k = Tf > p.Tmin && Tf < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (Tf - p.Tmin)) : -1;   // no isotherm without a T_f
@@ -2184,7 +2200,7 @@ function drawScatter(d, an) {
   const clipRect = document.createElementNS(NS, "rect"); clipRect.setAttribute("x", L); clipRect.setAttribute("y", T);
   clipRect.setAttribute("width", Math.max(0, w - L - R)); clipRect.setAttribute("height", Math.max(0, h - T - B)); clip.appendChild(clipRect);
   const gclip = document.createElementNS(NS, "g"); gclip.setAttribute("clip-path", "url(#scatter-clip)"); svg.appendChild(gclip);
-  const elc = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const kk in at) n.setAttribute(kk, at[kk]); if (txt != null) n.textContent = txt; gclip.appendChild(n); return n; };
+  const elc = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const kk in at) n.setAttribute(kk, at[kk]); if (txt != null) setText(n, txt); gclip.appendChild(n); return n; };
   for (const v of niceTicks(xlo, xhi)) { el("line", { x1: sx(v), x2: sx(v), y1: T, y2: h - B, stroke: css("--rule") }); el("text", { x: sx(v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, Math.round(v)); }
   let yt = niceTicks(ylo, yhi); if (ylo < 0 && yhi > 0 && !yt.some(v => Math.abs(v) < 1e-9)) yt = yt.concat(0).sort((a, b) => a - b);
   for (const v of yt) { const zero = Math.abs(v) < 1e-9; el("line", { x1: L, x2: w - R, y1: sy(v), y2: sy(v), stroke: zero ? css("--ink") : css("--rule"), "stroke-opacity": zero ? .5 : 1 }); el("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, Math.round(v)); }
@@ -2220,9 +2236,11 @@ function drawTdecOffset(d, an) {
   const svg = $("tdy"); if (!svg) return;
   const w = svg.clientWidth || 960, h = 320, NS = "http://www.w3.org/2000/svg", e = viewE(d), p = e.hamr;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px"; svg.innerHTML = "";
-  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
+  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) setText(n, txt); svg.appendChild(n); return n; };
   const pts = an.filter(a => a.T_dec != null && a.lag_dec != null && a.intended);
-  if (!pts.length) { el("text", { x: w / 2, y: h / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 12 }, "no decided grains with a track offset"); return; }
+  if (!pts.length) {                                               // nothing to plot: one line of text, not an empty frame
+    svg.setAttribute("viewBox", `0 0 ${w} 28`); svg.style.height = "28px";
+    el("text", { x: 8, y: 18, fill: css("--muted"), "font-size": 12 }, "no decided grains with a track offset"); return; }
   const xmax = Math.max(p.TW / 2, ...pts.map(a => Math.abs(a.dy))) * 1.05;
   const tmin = Math.min(...pts.map(a => a.T_dec)), tmax = Math.max(...pts.map(a => a.T_dec));
   const ylo = Math.min(tmin, p.Tmin) - 10, yhi = tmax + 10;
@@ -2300,7 +2318,7 @@ function svgChart(svg, height, defaultWidth) {
   const add = (tag, attributes, text) => {
     const node = document.createElementNS(SVG_NS, tag);
     for (const name in attributes) node.setAttribute(name, attributes[name]);
-    if (text != null) node.textContent = text;
+    if (text != null) setText(node, text);
     svg.appendChild(node);
     return node;
   };
@@ -2326,7 +2344,7 @@ function drawAxes(chart, margin, xMin, xMax, yMin, yMax, xTitle, yTitle) {
     chart.add("line", { x1: left, x2: chart.w - right, y1: toY(v), y2: toY(v), stroke: css("--rule") });
     chart.add("text", { x: left - 6, y: toY(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, +v.toFixed(3));
   }
-  chart.add("text", { x: (left + chart.w - right) / 2, y: chart.h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, xTitle);
+  chart.add("text", { x: (left + chart.w - right) / 2, y: chart.h - 6, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, xTitle);
   const yMiddle = (top + chart.h - bottom) / 2;
   chart.add("text", { x: 12, y: yMiddle, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5, transform: `rotate(-90 12 ${yMiddle})` }, yTitle);
   return { toX, toY };
@@ -2396,7 +2414,7 @@ function jitterBlock(run, lagInUse) {
       <div class="figkey"><span><i style="background:var(--ink)"></i>measured: mean position in each band of dy, relative to the whole track's (± standard error)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>parabola fit</span><span><i class="line"></i>model: the T<sub>f</sub> isotherm</span></div></div></div>` : "";
   const detectedBy = summary.detector === "erf" ? "centre of the erf fit" : "centre of the change between the end levels (dotted)";
   const fitCharts = (result.profiles || []).length && hasTransitions ? `<div class="figs"><div class="fig wide"><h3>How each transition is found</h3>
-      <svg id="jit-prof" role="img" aria-label="Cross-track mean m_z along the track with the transitions"></svg>
+      <svg id="jit-prof" role="img" aria-label="Cross-track mean mz along the track with the transitions"></svg>
       <div class="figkey"><span><i class="line solid"></i>mean m<sub>z</sub> across the on-track pixels, last frame</span><span><i class="line solid"></i>top ticks: intended transitions (grey: left out)</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>bottom ticks: detected</span><span><i style="background:var(--ok)"></i>bit cell, written +</span><span><i style="background:var(--bad)"></i>written − (at the stored lag ${fmt(result.lag_nm, 2)} nm)</span><span><i class="band"></i>fit window of the selected transition</span></div>
       <svg id="jit-fit" role="img" aria-label="The selected transition's profile and fitted erf"></svg>
       <div class="figkey"><span><i style="background:var(--muted)"></i>mean m<sub>z</sub> of each pixel column</span><span><i class="line solid" style="border-top-color:var(--focus)"></i>detected: ${detectedBy}</span><span><i class="line solid" style="border-top-color:var(--muted)"></i>erf fit B + A erf((x − x<sub>0</sub>)/(√2 w)), for its width</span><span><i class="line"></i>intended: the curved boundary b·BL − lag(dy) averaged across the track</span></div>
@@ -2407,7 +2425,7 @@ function jitterBlock(run, lagInUse) {
       <div class="lagctl" role="radiogroup" aria-label="Profile state">
         <b>State</b>
         <label><input type="radio" name="ram" value="-1" ${S.reSel == null || S.reSel === -1 ? "checked" : ""}> own write (${fmt(result.lag_nm, 2)} nm lag)</label>
-        ${rams.map((ra, i) => `<label><input type="radio" name="ram" value="${i}" ${S.reSel === i ? "checked" : ""}> after track ${ra.after} wrote (frame ${ra.frame})</label>`).join("")}
+        ${rams.map((ra, i) => `<label><input type="radio" name="ram" value="${i}" ${S.reSel === i ? "checked" : ""}> after track ${ra.after + 1} wrote (frame ${ra.frame})</label>`).join("")}
       </div>
       <svg id="jit-ram" role="img" aria-label="The track's down-track magnetisation in the selected state"></svg>
       <div class="figkey"><span><i class="line solid"></i>selected state: down-track mean m<sub>z</sub> (own write at the last frame of its sweep; a re-read at the later sweep's end)</span><span><i class="line" style="border-top-style:dashed"></i>other state, for comparison</span><span><i style="background:var(--ok)"></i>bit cell, written +</span><span><i style="background:var(--bad)"></i>written − (the own-write cells, at the stored lag ${fmt(result.lag_nm, 2)} nm)</span></div>
@@ -2474,7 +2492,7 @@ function drawFollowDetail(loaded) {
     });
     box.innerHTML = `<div class="follow-head"><b>${lo}–${hi} K</b>: ${yes.length} followed, ${no.length} did not${dis.length ? `, ${dis.length} still disordered at the end (left out of the share)` : ""}${inBin.length > shown.length ? ` (showing ${shown.length} of ${inBin.length})` : ""}${done ? "" : " — reading the grain series…"}
         <button type="button" id="jit-follow-close">close</button></div>
-      <svg id="jit-follow-traces" role="img" aria-label="m_z|m| of the tested grains through their field period"></svg>
+      <svg id="jit-follow-traces" role="img" aria-label="mz|m| of the tested grains through their field period"></svg>
       <div class="figkey"><span><i class="line solid" style="border-top-color:var(--ok)"></i>followed</span><span><i class="line solid" style="border-top-color:var(--bad)"></i>did not</span><span><i class="line solid" style="border-top-color:var(--muted)"></i>still disordered</span><span><i class="line"></i>the field reverses (t = 0)</span><span>dot: the frame each test is judged on (the last of the new field)</span><span>dotted: ±${level}, the |m<sub>z</sub>|m|| that counts as a direction (before the reversal, and at the end)</span></div>
       <div class="tablewrap"><table class="follow-table"><thead><tr><th>grain</th><th class="num">T at reversal</th><th class="num">m<sub>z</sub>|m| before</th><th class="num">m<sub>z</sub>|m| at end</th><th class="num">|m| at end</th><th class="num">field period</th><th>followed</th></tr></thead>
       <tbody>${rows.map((r, k) => `<tr data-k="${k}"><td>${e.grains.id[r.g]}</td><td class="num">${fmt(ev.T[r.i], 1)} K</td><td class="num">${r.m0 == null || r.m0 !== r.m0 ? "…" : fmt(r.m0 * r.sign, 3)}</td><td class="num">${r.m1 == null || r.m1 !== r.m1 ? "…" : fmt(r.m1 * r.sign, 3)}</td><td class="num">${r.a1 == null || r.a1 !== r.a1 ? "…" : fmt(r.a1, 3)}</td><td class="num">${fmt(ns(r.en) - ns(r.s), 2)} ns</td><td>${outcome(r.i) === 1 ? "✓" : outcome(r.i) === 0 ? "✗" : "disordered"}</td></tr>`).join("")}</tbody></table></div>
@@ -2599,7 +2617,9 @@ function drawJitter(loaded) {
     const drawShare = (key, colour) => {           // key: "erased" or "written" (the overwritten share)
       const points = bins.filter(b => b[key] != null).map(b => [b[key], (b.lo_nm + b.hi_nm) / 2, b]);
       if (!points.length) return;
-      erasureChart.add("path", { d: points.map(([share, dy], i) => (i ? "L" : "M") + toX(share).toFixed(1) + " " + toY(dy).toFixed(1)).join(""), fill: "none", stroke: colour, "stroke-width": 1.6 });
+      // the line joins neighbouring bins only: across a bin without grains or without this share it breaks
+      const joined = (i, bin) => i && Math.abs(points[i - 1][2].hi_nm - bin.lo_nm) < 1e-6;
+      erasureChart.add("path", { d: points.map(([share, dy, bin], i) => (joined(i, bin) ? "L" : "M") + toX(share).toFixed(1) + " " + toY(dy).toFixed(1)).join(""), fill: "none", stroke: colour, "stroke-width": 1.6 });
       for (const [share, dy, bin] of points) {
         const dot = erasureChart.add("circle", { cx: toX(share), cy: toY(dy), r: 3.2, fill: colour });
         const onTrack = Math.max(Math.abs(bin.lo_nm), Math.abs(bin.hi_nm)) <= halfWidth + 1e-9;
@@ -2705,7 +2725,7 @@ function drawReanalysis(loaded) {
   const margin = { left: 48, right: 12, top: 12, bottom: 30 };
   const span = pf => [pf.x0, pf.x0 + (pf.m.length - 1) * pf.dx];
   const [xMin, xMax] = [Math.min(...span(own), ...span(sel)), Math.max(...span(own), ...span(sel))];
-  const stateName = S0 === -1 ? "own write (last frame of its sweep)" : `after track ${rams[S0].after} wrote (frame ${rams[S0].frame})`;
+  const stateName = S0 === -1 ? "own write (last frame of its sweep)" : `after track ${rams[S0].after + 1} wrote (frame ${rams[S0].frame})`;
   const to = profileAxes(chart, margin, xMin, xMax, `film x (nm), track ${e.track + 1}: ${stateName}`);
   const drawLine = (pf, colour, dash, width) => chart.add("path",
     { d: svgPath(pf.m.map((v, i) => [pf.x0 + pf.dx * i, v]), to.toX, to.toY), fill: "none", stroke: colour,
@@ -2871,7 +2891,7 @@ function drawFreezeT(d) {
   if (!ft || !ft.n || !ft.values.length || !svg) return;
   const w = svg.clientWidth || 960, h = 250, NS = "http://www.w3.org/2000/svg", e = viewE(d), p = e.hamr, th = e.analysis.thresholds;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.style.height = h + "px";
-  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) n.textContent = txt; svg.appendChild(n); return n; };
+  const el = (tag, at, txt) => { const n = document.createElementNS(NS, tag); for (const k in at) n.setAttribute(k, at[k]); if (txt != null) setText(n, txt); svg.appendChild(n); return n; };
   const T = ft.values;
   const t0 = Math.floor(Math.min(...T) / 10) * 10, t1 = Math.floor((Math.max(...T) + 9.999) / 10) * 10 + 10;
   const nb = (t1 - t0) / 10;
@@ -2884,7 +2904,7 @@ function drawFreezeT(d) {
     nn[b]++; wn[b] += yq;
   }
   const sw = switchFit(d);
-  const L = 40, R = 10, Tp = 10, B = 30, GAP = 56, xa = L, xb = L + (w - L - R - GAP) / 2 + GAP;
+  const L = 40, R = 10, Tp = 10, B = 38, GAP = 56, xa = L, xb = L + (w - L - R - GAP) / 2 + GAP;
   const pw = (w - L - R - GAP) / 2, sx = (x, v) => x + (v - t0) / (t1 - t0) * pw, cmax = Math.max(1, ...cnt);
   const syL = v => Tp + (1 - v / (cmax * 1.15)) * (h - Tp - B), syR = v => Tp + (1 - v / 1.08) * (h - Tp - B);
   const pts = [];
@@ -2916,14 +2936,15 @@ function drawFreezeT(d) {
     el("text", { x: sx(xa, v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, v);
     el("text", { x: sx(xb, v), y: h - B + 14, "text-anchor": "middle", fill: css("--muted"), "font-size": 11 }, v);
   }
-  for (const f of [0, .5, 1]) { const v = cmax * (f === 0 ? 0 : f === .5 ? .5 : 1);
+  for (const v of new Set([0, Math.round(cmax / 2), cmax])) {     // grain counts: whole numbers, each once
     el("line", { x1: L, x2: xa + pw, y1: syL(v), y2: syL(v), stroke: css("--rule") });
-    el("text", { x: L - 6, y: syL(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, Math.round(v));
+    el("text", { x: L - 6, y: syL(v) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, v); }
+  for (const f of [0, .5, 1]) {
     el("line", { x1: xb, x2: xb + pw, y1: syR(f), y2: syR(f), stroke: css("--rule") });
     el("text", { x: xb - 6, y: syR(f) + 4, "text-anchor": "end", fill: css("--muted"), "font-size": 11 }, `${f * 100}`); }
-  el("text", { x: (xa + xb + pw) / 2, y: h - 4, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "laser temperature T_dec at the decision (K)");
+  el("text", { x: (xa + xb + pw) / 2, y: h - 7, "text-anchor": "middle", fill: css("--muted"), "font-size": 11.5 }, "laser temperature T_dec at the decision (K)");
   el("text", { x: 12, y: (Tp + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11, transform: `rotate(-90 12 ${(Tp + h - B) / 2})` }, "settled on-track grains / bin");
-  el("text", { x: xb - 12, y: (Tp + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11, transform: `rotate(-90 ${xb - 12} ${(Tp + h - B) / 2})` }, "switched to intended, of intended");
+  el("text", { x: xb - 36, y: (Tp + h - B) / 2, "text-anchor": "middle", fill: css("--muted"), "font-size": 11, transform: `rotate(-90 ${xb - 36} ${(Tp + h - B) / 2})` }, "switched to intended (%)");
   REC.freet = { t_sw: sw && sw.t_sw, sigma_t: sw && sw.sigma, r2: sw && sw.r2, stored_t_sw: ft.t_sw, stored_sigma_t: ft.sigma_t, T_f: Tfd, n: ft.n, n_wrong: wn.reduce((a, b) => a + b, 0), n_intended: nn.reduce((a, b) => a + b, 0),
                 bins: [] };
   for (let b = 0; b < nb; b++) REC.freet.bins.push([t0 + b * 10, t0 + (b + 1) * 10, cnt[b], wn[b], nn[b]]);
@@ -2973,9 +2994,9 @@ function drawDetails() {
     const ws = Array.isArray(e.analysis) ? e.analysis : [e];
     ws.forEach((w, i) => { const multi = Array.isArray(e.analysis), F = freezingOf(w);   // the window entry lacks hamr/jitter: the run's
       const lagW = multi ? Object.assign({ hamr: e.hamr, jitter: Array.isArray(e.jitter) ? e.jitter[i] : e.jitter }, w) : w;
-      run.push([multi ? `freezing T<sub>f</sub> (track ${w.track})` : "freezing T<sub>f</sub>",
+      run.push([multi ? `freezing T<sub>f</sub> (track ${w.track + 1})` : "freezing T<sub>f</sub>",
         `${U.temp(F.T)} (${freezingKind(w)}${!F.given && F.n != null ? `, from ${F.n} grains` : ""})`],
-        [multi ? `freeze lag (track ${w.track})` : "freeze lag", lagText(lagW).slice(4)]); });
+        [multi ? `freeze lag (track ${w.track + 1})` : "freeze lag", lagText(lagW).slice(4)]); });
   }
   if (e.analysis && cur().an) run.push(["switching T (fit at the lag in use)", swText(switchFit(cur()))]);
   for (const n of e.notes || []) run.push(["note", n]);
@@ -3023,7 +3044,7 @@ let _tip = { html: "", ev: null };
 function showTip(ev, html) {
   const t = $("tip"); if (!html) { t.hidden = true; _tip.html = ""; return; }
   if (html === _tip.html && ev === _tip.ev && !t.hidden) return;
-  if (html !== _tip.html) t.innerHTML = html;
+  if (html !== _tip.html) t.innerHTML = subHtml(html);
   t.hidden = false; _tip = { html, ev };
   const r = t.getBoundingClientRect(), x = ev.clientX + 14 + r.width > innerWidth ? ev.clientX - r.width - 14 : ev.clientX + 14;
   t.style.left = x + "px"; t.style.top = Math.min(ev.clientY + 14, innerHeight - r.height - 8) + "px";

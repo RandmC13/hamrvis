@@ -510,8 +510,8 @@ comparison) with the own write's bit cells beneath at the stored lag, as a const
 
 A re-read is **profile only**: no write to the track happens on that frame, so there is no lag there, no jitter, no
 transitions and no T_dec — those are all the write's. It exists to be looked at: the degradation the adjacent write
-did to the profile, against the own-write shape. For a three-track write in order [t1, t0, t2] the middle track t1
-is re-read after track 0's write and after track 2's write; the last-written and non-adjacent tracks' windows have
+did to the profile, against the own-write shape. For a three-track write in the order 2, 1, 3 the middle track 2
+is re-read after track 1's write and after track 3's write; the last-written and non-adjacent tracks' windows have
 none. **Both** VAMPIRE and MARS/LLB writes get the re-reads, on the same kind of data (the film grain map / the
 pixel mesh).
 

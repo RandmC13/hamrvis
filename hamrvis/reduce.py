@@ -1535,7 +1535,7 @@ def write_analysis(h, entry, lead, run_dir, freezing_T=None, thresholds=None):
         if single:
             head = f"freezing temperature {T_f or 0:.0f} K, lag {lag_w:.2f} nm"
         else:
-            head = f"write window {len(blocks) + 1}/{len(wins)} (track {t_w}, {t0:g} to {t1:g} ns): " \
+            head = f"write window {len(blocks) + 1}/{len(wins)} (track {t_w + 1}, {t0:g} to {t1:g} ns): " \
                    f"freezing temperature {T_f or 0:.0f} K, lag {lag_w:.2f} nm"
         log(f"  {head}; categories {cats}; correct {sum(r['correct'] for r in res)}"
             f" of {len(written)} erased grains inside the bit windows")

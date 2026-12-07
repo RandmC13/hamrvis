@@ -1072,7 +1072,7 @@ def _analyse_window(bundle_dir, run_id, model, run, series, scale, lead_columns,
             lag, lag_source = measured["lag_nm"], "measured"
         else:
             lag, lag_source = tf_lag, "T_f"
-            note = "--lag measured: too few transitions found across the track to fit a lag; the T_f lag is used"
+            note = "measured lag: too few transitions across the track to fit one, so the T_f lag is used"
     else:
         lag_source = "--lag"
     result = dict(hamrvis_version=__version__, date=time.strftime("%Y-%m-%d %H:%M:%S"), T_f=red.freezing_of(run).get("T"),
@@ -1224,7 +1224,7 @@ def llb_reanalyses(bundle_dir, run_id, run, results, pitch=0.5):
             if s != t and position[s] > position[t] and adjacent(t, s) and s in sweep_end:
                 frame = sweep_end[s]
                 blocks.append(dict(after=int(s), frame=int(frame), profile=profile_block(t, frame)))
-                red.log(f"  re-analysis, track {t} after track {s} wrote: its profile at the end of that sweep "
+                red.log(f"  re-analysis, track {t + 1} after track {s + 1} wrote: its profile at the end of that sweep "
                         f"(frame {frame}) stored for the viewer")
         if isinstance(results, list):
             r["reanalyses"] = blocks
@@ -1245,7 +1245,7 @@ def _print_head(run_id, run, result, tf_change, window=None):
     window of a per-window result ((track, t0_s, t1_s)), which then heads the section instead of the run's line."""
     summary = result["summary"]
     if window:
-        print(f"{run_id}, write window (track {window[0]}, {window[1]:g} to {window[2]:g} ns) of "
+        print(f"{run_id}, write window (track {window[0] + 1}, {window[1]:g} to {window[2]:g} ns) of "
               f"{run['hamr']['n_tracks']} track(s): its own T_f, lag, transitions and erasure")
     else:
         print(f"{run_id}: {run['hamr']['n_tracks']} track(s), {run['hamr']['bits_per_track']} bits of "
@@ -1353,7 +1353,7 @@ def _print_follow(result):
 def _print_reanalyses(result):
     """The re-analyses: this track re-read after each later adjacent-track write (its profile then; profile only)."""
     for ra in result.get("reanalyses") or []:
-        print(f"  re-analysis, this track after track {ra['after']}'s write: its profile at the end of that "
+        print(f"  re-analysis, this track after track {ra['after'] + 1}'s write: its profile at the end of that "
               f"sweep (frame {ra['frame']}) stored for the viewer, to compare with the own-write profile (no "
               f"measurement there: the lag, jitter and transitions are the write's)")
 
