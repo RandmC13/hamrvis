@@ -40,11 +40,11 @@ def quiet(f, *a):
 class Fit(unittest.TestCase):
     def test_erf_matches_math(self):
         x = np.linspace(-4, 4, 801)
-        np.testing.assert_allclose(J._erf(x), [math.erf(v) for v in x], atol=2e-7)
+        np.testing.assert_allclose(J.red._erf(x), [math.erf(v) for v in x], atol=2e-7)
 
     def test_fit_recovers_centre_and_width(self):
         x = np.arange(0, 20, 0.25)
-        m = 0.1 - 0.8 * J._erf((x - 9.37) / (math.sqrt(2) * 0.9))
+        m = 0.1 - 0.8 * J.red._erf((x - 9.37) / (math.sqrt(2) * 0.9))
         f = J.fit_transition(x, m, 2, 18, -1)
         self.assertAlmostEqual(f["x0"], 9.37, delta=0.01)
         self.assertAlmostEqual(f["w"], 0.9, delta=0.05)
@@ -108,7 +108,7 @@ class SyntheticFilm(unittest.TestCase):
         np.testing.assert_allclose(xs, xc, atol=1e-6)
         for r in used:
             sel = (xs >= r["window"][0]) & (xs <= r["window"][1])
-            fit = r["level"] + r["amplitude"] * J._erf((xs[sel] - r["x_erf"]) / (math.sqrt(2) * r["width"]))
+            fit = r["level"] + r["amplitude"] * J.red._erf((xs[sel] - r["x_erf"]) / (math.sqrt(2) * r["width"]))
             self.assertLess(np.abs(fit - np.array(P["m"])[sel]).max(), 0.95)       # a step: one pixel may sit mid-way
             self.assertLessEqual(math.sqrt(np.mean((fit - np.array(P["m"])[sel]) ** 2)), r["rms"] + 1e-3)
         # a constant shift is all offset: the jitter does not see it

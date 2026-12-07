@@ -1186,9 +1186,18 @@ def reduce_dipole(run_dir, out_dir, entry):
 
 
 # ------------------------------------------------------------------------------------------------ write analysis
+def _erf(x):
+    """erf to 1.5e-7 (Abramowitz and Stegun 7.1.26), vectorised, so no scipy is needed."""
+    sign, x = np.sign(x), np.abs(x)
+    t = 1 / (1 + 0.3275911 * x)
+    poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t
+    return sign * (1 - poly * np.exp(-x * x))
+
+
 def _norm_cdf(x):
-    """Standard-normal CDF, so that P = _norm_cdf((T_dec - T_sw) / sigma_sw) needs no scipy."""
-    return 0.5 * (1.0 + np.vectorize(math.erf)(x / math.sqrt(2.0)))
+    """Standard-normal CDF, so that P = _norm_cdf((T_dec - T_sw) / sigma_sw) needs no scipy (the viewer's normCdf
+    uses the same erf)."""
+    return 0.5 * (1.0 + _erf(x / math.sqrt(2.0)))
 
 
 def _fit_switch(t, y, t_lo, t_hi):

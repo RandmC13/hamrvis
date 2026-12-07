@@ -75,6 +75,9 @@ Changed:
 
 - Industry units show temperatures in K, as the recording industry quotes them (°C is gone); only fields and the
   recording densities change with the units button.
+- The switching and field-following curves are fitted with a vectorised erf (the one the viewer and the transition
+  fits use): `hamrvis jitter` takes about 40 % less time (10.3 to 6.3 s on a 3393-grain, three-track write), with the
+  same results on every bundle tried.
 - **Erasure and the decision moment are judged over each grain's hot window**: the frames in which the laser
   temperature at its centre is at least 80 % of the way from T_min to its own peak. A run that starts from an
   unequilibrated, nearly disordered state no longer reads as erased at frame 0 and decided at the ambient

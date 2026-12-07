@@ -75,7 +75,7 @@ curved_lag = red.curved_lag   # freeze lag at a distance dy from the track centr
 #   command line           add_arguments, _lag_arg, head_model
 #   freezing temperature   freezing_temperatures, on_track_tf, thermal_model, update_tf, rescore
 #   bundle data            grain_series, mz_at, pixel_centres, track_profile
-#   finding a transition   _erf, fit_transition, centroid, _detect, intended_transitions
+#   finding a transition   fit_transition, centroid, _detect, intended_transitions
 #   jitter                 the per-transition detection and the summary (jitter)
 #   curvature              curvature
 #   measured lag           fit_measured_lag, write_temperature
@@ -314,14 +314,6 @@ def grain_track_profile(model, grain_x, grain_y, grain_mz, track, dy_lo=None, dy
 
 
 # ------------------------------------------------------------------------------------------------ finding a transition
-def _erf(x):
-    """erf to 1.5e-7 (Abramowitz and Stegun 7.1.26), vectorised, so no scipy is needed."""
-    sign, x = np.sign(x), np.abs(x)
-    t = 1 / (1 + 0.3275911 * x)
-    poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t
-    return sign * (1 - poly * np.exp(-x * x))
-
-
 def fit_transition(x, profile, window_start, window_end, direction, w_min=0.01):
     """Least-squares fit of profile = level + amplitude erf((x - x0) / (sqrt(2) w)) over the window, with the sign of
     amplitude that of `direction` (+1: the profile rises).
@@ -339,7 +331,7 @@ def fit_transition(x, profile, window_start, window_end, direction, w_min=0.01):
 
     def best_fit(centres, widths):
         """The best (x0, w, amplitude, level, squared error) on this grid of centres and widths."""
-        basis = _erf((x[None, None, :] - centres[:, None, None]) / (math.sqrt(2) * widths[None, :, None]))
+        basis = red._erf((x[None, None, :] - centres[:, None, None]) / (math.sqrt(2) * widths[None, :, None]))
         basis_mean = basis.mean(-1)
         basis_dev = basis - basis_mean[..., None]
         basis_var, covariance = (basis_dev ** 2).sum(-1), (basis_dev * y_dev).sum(-1)
