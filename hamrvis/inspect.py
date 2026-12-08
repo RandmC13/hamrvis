@@ -169,7 +169,8 @@ def run_report(r, opts):
             per_file = (n_atoms or vp.CHUNK_ATOMS) // max(1, len(cfiles))
             each = red.worker_memory(g, per_file, opts.get("volume", True), bits)
             n, why = red.worker_count(kept, each, opts.get("workers"), opts.get("mem"))
-            say(f"  memory        {n} snapshot worker(s) of ~{each / 1e9:.2f} GB ({why}); up to ~1.5 GB for the coordinates; "
+            coords = min(n_atoms or vp.CHUNK_ATOMS, vp.CHUNK_ATOMS) * 90   # coordinates are read CHUNK_ATOMS at a time, ~90 bytes an atom
+            say(f"  memory        {n} snapshot worker(s) of ~{each / 1e9:.2f} GB ({why}); up to ~{_mb(coords)} for the coordinates; "
                 f"up to ~{13 * (n_atoms or 0) / 1e9:.1f} GB of indices on disk while reducing")
         size += 4 * g.nx * g.ny
     # type-specific

@@ -12,7 +12,7 @@
 #
 # <runs> is a run directory or a folder of them (one tab per run). Run it
 # from the hamrvis checkout. Options are passed to 'python3 -m hamrvis reduce'
-# (for example --no-volume, --every 2, --tc 600). Workers follow the job's CPUs
+# (for example --no-volume, --every 2, --freezing-temperature 600). Workers follow the job's CPUs
 # and memory. If the job runs out of time, submit it again with the same
 # arguments: the reduce carries on where it stopped.
 #   PY_MODULE  module providing python3 with numpy, if the cluster needs one

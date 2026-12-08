@@ -17,7 +17,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) · [Preparing VAMPI
 hamrvis needs Python 3.8 or newer and numpy 1.17 or newer; nothing else. The viewer runs in any current browser.
 
 ```bash
-pip install "git+https://github.com/RandmC13/hamrvis.git@hamrvis-v1.3.0"   # a release
+pip install "git+https://github.com/RandmC13/hamrvis.git@hamrvis-v1.3.1"   # a release
 # or from a clone:
 git clone https://github.com/RandmC13/hamrvis.git && cd hamrvis && pip install .
 ```
@@ -110,7 +110,7 @@ write: hamr tab "Write"
   grain views   yes: 9 grains x 390 frames in grain.txt (0.0 MB in the bundle)
   atom views    yes: 2624 atoms in 1 coordinate file(s), 11 snapshots, 0.7 MB of spin files
                 grid ~40 x 20 columns of 0.300 nm, layers ~20 x 10 x 4; 11 snapshots kept, ~0.0 MB in the bundle
-  memory        11 snapshot worker(s) of ~0.10 GB (one per CPU); up to ~1.5 GB for the coordinates; ...
+  memory        11 snapshot worker(s) of ~0.10 GB (one per CPU); up to ~0.2 MB for the coordinates; ...
   head          1 track(s) x 3 bits, 3 written per track, bit 3 nm, track 5 nm, speed 1500 m/s
   lead-in       0 nm: the first bit may be recorded partly off the film (...); hamr:lead-in-length = 2 !nm holds it ...
 ```

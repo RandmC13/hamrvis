@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1 (2026-12-08)
 
 Changed:
 
@@ -12,6 +12,13 @@ Changed:
   window), and the manual and printed output say "track write". It chooses only what the Write analysis section
   shows, and its new default, *Auto*, follows playback (the track being written at the frame shown); a track picked
   by hand stays until *Auto* is picked again. The bundle format is unchanged (each block keeps its `window` key).
+
+Fixed:
+
+- `scripts/slurm-reduce.job`: its header gave `--tc 600` as an example option, which 1.3.0 replaced by
+  `--freezing-temperature 600`.
+- `hamrvis inspect` gave "up to ~1.5 GB for the coordinates" for every run; it now scales with the run's atoms
+  (1.5 GB is the most, for 16.8 million atoms or more).
 
 ## 1.3.0 (2026-12-07)
 
