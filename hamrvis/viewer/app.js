@@ -45,7 +45,7 @@ async function tryBuf(path) { try { return await getBuf(path); } catch (e) { ret
 // ------------------------------------------------------------------------------------------------ state
 const S = { M: null, stage: null, f: 0, fa: 0, view: "grains", colour: "mz", layer: 0, smooth: 1, sel: -1, hov: -1, ysec: 0,
             z: 0, rw: 10, playing: false, storyAll: false, stAll: false, cells: false, pol: false, hx: null,
-            win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, laneH: null, follow: true, wv: 0, reSel: -1,
+            win: { x0: 0, x1: 1 }, dspan: 1, y0: 0, laneH: null, follow: true, wv: 0, wvAuto: true, reSel: -1,
             lag: { mode: "measured", custom: 0, centres: "" },    // freeze lag used to score the write (viewer state only)
             ax: { x: { auto: true, lo: null, hi: null }, y: { auto: true, lo: null, hi: null } },   // decision-plot axes (null/free = auto-fit)
             curvEqual: false,     // transition-shape chart: equal nm per pixel along and across the track
@@ -470,6 +470,12 @@ function applyLag() {   // rescore every loaded write and drop what was built fr
   _st = null; _stCache.clear();                                   // the space-time image colours against the intended bit
   syncControls(); drawAnalysis(); drawDetails(); redraw();
 }
+// Auto: the write window of the track being written at the frame shown (the last one started by then)
+function autoWv(d) {
+  const t = d.time[S.f] * 1e9; let k = 0;
+  d.views.forEach((v, i) => { if (v.e.window && t >= v.e.window[0]) k = i; });
+  return k;
+}
 function setView(d) {   // switch the run's active write window: rescore at its lag and drop what was built from the old one
   useComp(d);
   _st = null; _stCache.clear();
@@ -583,8 +589,8 @@ async function loadParts(d) {
 const partOf = d => d.parts.find(P => P.key === S.comp) || d.parts.find(P => P.own) || d.parts[0];
 // the stored analysis rows of part P in the run's active write window: the recording layer's, or a component's own
 // (with the recording layer's track and peak T); the recording layer's for a part without its own
-function partAn0(d, P) {
-  const ve = viewE(d), rec = ve.analysis && ve.hamr ? ve.analysis.grains : null;
+function partAn0(d, P, ve = viewE(d)) {
+  const rec = ve.analysis && ve.hamr ? ve.analysis.grains : null;
   if (!rec || !P.own || typeof P.key !== "number" || P.key === 0) return rec;
   const c = comps(ve)[P.key];
   return c && c.analysis ? c.analysis.grains.map((a, g) => ({ track: rec[g].track, peakT: rec[g].peakT, ...a })) : rec;
@@ -596,7 +602,8 @@ function useComp(d) {
   Object.assign(d, { g: null, ov: null, ovB: 0, gs: 1 }, P.series || {});
   d.comp = P.key; d.part = P;
   d.an0 = ve.analysis && ve.hamr ? ve.analysis.grains : null;
-  d.an = d.an0 ? partRows(d, P) : ve.analysis ? ve.analysis.grains : null;
+  d.anW = d.an0 ? partRows(d, P) : ve.analysis ? ve.analysis.grains : null;   // the active window's rows: the Write analysis
+  d.an = d.an0 ? filmRows(d, P) : d.anW;                                      // every track in its own window: the film
   delete d.bitIdx; delete _cells[d.st];
 }
 // the component whose numbers (freezing T, lag) apply to write W: the one selected, when it has its own analysis
@@ -914,16 +921,20 @@ function drawFilm(ctx, w, h) {
 // The write entry the stage's write reads go through: the active write window's merged entry (on a
 // multi-window run it carries that window's own T_f, lag and components), the entry itself for a single-window
 // run; for a read stage, its referenced write's (from the manifest, since the write needs not be loaded).
-const writeEntry = d => {
+// With a track t: the window that wrote track t (the last, if it was written twice), so that each track is drawn and
+// scored in its own window; without one, or for a track no window wrote: the active window.
+const writeEntry = (d, t) => {
   const w = d.e.hamr ? d.e : (d.e.ref ? S.M.byId[d.e.ref] : null);
   if (!w || !w.hamr) return null;
   if (!Array.isArray(w.analysis)) return w;
-  if (D[w.id] && D[w.id].views) return viewE(D[w.id]);
-  return windowView(w, Math.max(0, Math.min(S.wv || 0, w.analysis.length - 1)));
+  const vs = D[w.id] && D[w.id].views;
+  let k = -1; if (t != null) w.analysis.forEach((b, i) => { if (b.track === t) k = i; });
+  if (k < 0) k = Math.max(0, Math.min(S.wv || 0, w.analysis.length - 1));
+  return vs ? vs[k].e : windowView(w, k);
 };
 // bit cells: each bit's region (shifted upstream by the freeze lag) on every track; the band hotter than T_f
-function cellGeom(d = cur()) {
-  const W = writeEntry(d); if (!W || !W.hamr) return null;
+function cellGeom(d = cur(), t) {
+  const W = writeEntry(d, t); if (!W || !W.hamr) return null;
   const p = W.hamr, L = lagOf(W), Tf = freezingOf(W).T;
   const half = Tf > p.Tmin && Tf < p.Tmax ? p.sigma_y * Math.sqrt(2 * Math.log((p.Tmax - p.Tmin) / (Tf - p.Tmin))) : 0;
   return { p, lag: L.lag, src: L.src, Tf, half };
@@ -933,8 +944,8 @@ function cellGeom(d = cur()) {
 const _cells = {};
 function cellParts(d) {
   if (_cells[d.st]) return _cells[d.st];
-  const C = cellGeom(d), p = C.p, out = [], M = d.e.grain_map, e = d.e;
-  for (let t = 0; t < p.n_tracks; t++) for (let b = 0; b < p.bits_per_track; b++) {
+  const p = cellGeom(d).p, out = [], M = d.e.grain_map, e = d.e;
+  for (let t = 0; t < p.n_tracks; t++) for (let b = 0, C = cellGeom(d, t); b < p.bits_per_track; b++) {
     const yc = p.pad + (t + .5) * p.TW, hw = C.half || p.TW / 2, cl = dy => C.lag ? curvedLag(p, C.lag, dy) : 0, x0t = bitOrigin(p, t);
     const w = new Map();
     if (M && d.gmap) {
@@ -954,13 +965,15 @@ const cellMz = (d, c, f) => { let s = 0, n = 0; for (const [g, w] of c.parts) { 
 const bitOk = (d, c, f) => c.want !== 0 && c.parts.length > 0 && Math.sign(cellMz(d, c, f)) === c.want;
 function drawCells(ctx, sx, sy, h) {
   const C = cellGeom(); if (!C) return "";
-  const { p, lag, Tf, half } = C;
+  const p = C.p, G = Array.from({ length: p.n_tracks }, (_, t) => cellGeom(cur(), t));   // each track in its own write window
+  let lag, half;
   // bit b's border on a track centred at yc, from dy0 to dy1 (curved like the T_f isotherm), as one path
   const border = (b, yc, dy0, dy1, first = true, X0 = 0) => { for (let i = 0; i <= 24; i++) { const dy = dy0 + (dy1 - dy0) * i / 24, X = (X0 + b * p.BL - curvedLag(p, lag, dy)) * sx, Y = h - (yc + dy) * sy;
     if (i === 0 && first) ctx.moveTo(X, Y); else ctx.lineTo(X, Y); } };
   ctx.font = `600 10.5px ${css("--font")}`; ctx.textAlign = "center";
   for (let t = 0; t < p.n_tracks; t++) {
     const y0 = p.pad + t * p.TW, y1 = y0 + p.TW, yc = y0 + p.TW / 2, x0t = bitOrigin(p, t);
+    ({ lag, half } = G[t]);
     ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1; ctx.globalAlpha = .7; ctx.setLineDash([3, 3]);
     for (let b = 0; b <= p.bits_per_track; b++) { ctx.beginPath(); border(b, yc, y0 - yc, y1 - yc, true, x0t); ctx.stroke(); }
     ctx.setLineDash([]); ctx.strokeRect((x0t - lag) * sx, h - y1 * sy, p.bits_per_track * p.BL * sx, p.TW * sy);
@@ -971,8 +984,8 @@ function drawCells(ctx, sx, sy, h) {
   }
   const d = cur();
   if (S.pol && d.g) {   // outline each cell's writable part in the colour of its mean m_z; mark it against the bit
-    const hw = half || p.TW / 2;
     for (const c of cellParts(d)) {
+      ({ lag, half } = G[c.t]); const hw = half || p.TW / 2;
       const v = cellMz(d, c, S.f), yc = p.pad + (c.t + .5) * p.TW, X0 = bitOrigin(p, c.t);
       const outline = () => { ctx.beginPath(); border(c.b, yc, -hw, hw, true, X0); border(c.b + 1, yc, hw, -hw, false, X0); ctx.closePath(); };
       ctx.strokeStyle = css("--ink"); ctx.lineWidth = 5; outline(); ctx.stroke();              // halo
@@ -984,12 +997,14 @@ function drawCells(ctx, sx, sy, h) {
       }
     }
   }
-  return `bit cells shifted ${fmt(lag)} nm upstream on the track centre (${C.src}), curved like the T_f isotherm; solid: ${U.temp(Tf)} band, ±${fmt(half)} nm` +
+  const each = (k, f) => [...new Set(G.map(g => f(g[k])))].join(" / ");   // one value, or each track's (its own write window)
+  return `bit cells shifted ${each("lag", fmt)} nm upstream on the track centre (${C.src}), curved like the T_f isotherm; solid: ${each("Tf", U.temp)} band, ±${each("half", fmt)} nm` +
     (S.pol ? "; outline: sign of the cell's mean m_z inside the band (grey: |m_z| < 0.05)" : "");
 }
 // laser isotherms drawn on the film and keyed in the legend: freezing T solid, then dashed, dash-dot, dotted with falling T
 function isotherms(d) {
-  const p = d.model.p, Tf = freezingOf(viewE(d)).T, dashes = [[10, 4], [6, 3, 1.5, 3], [1.5, 3]];
+  const hd = d.model.head(d.steps[S.f]), W = writeEntry(d, hd.on ? hd.track : undefined);
+  const p = d.model.p, Tf = freezingOf(W || viewE(d)).T, dashes = [[10, 4], [6, 3, 1.5, 3], [1.5, 3]];
   const others = [600, 500, 400].filter(T => T > p.Tmin && T < p.Tmax && Math.abs(T - Tf) > 15);
   return [...(Tf > p.Tmin && Tf < p.Tmax ? [{ T: Tf, w: 2.4, dash: [] }] : []), ...others.map((T, i) => ({ T, w: 1.4, dash: dashes[i] }))];
 }
@@ -1107,7 +1122,7 @@ function filmTip(x, y) {
   }
   if (d.model) rows.push([mk("laser T now", "c"), U.temp(d.model.T(x, y, d.steps[S.f]))], [mk("peak laser T", "c"), U.temp(d.model.peakT(x, y))]);
   if (S.cells && S.pol && d.g && cellGeom(d)) {
-    const C = cellGeom(d), p = C.p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW))), X0 = bitOrigin(p, t);
+    const p = cellGeom(d).p, t = Math.min(p.n_tracks - 1, Math.max(0, Math.floor((y - p.pad) / p.TW))), C = cellGeom(d, t), X0 = bitOrigin(p, t);
     const b = Math.floor((x + (C.lag ? curvedLag(p, C.lag, y - (p.pad + (t + .5) * p.TW)) : 0) - X0) / p.BL);
     const c = b >= 0 && b < p.bits_per_track ? cellParts(d)[t * p.bits_per_track + b] : null;
     if (c) rows.push([mk(`bit ${b + 1} mean m<sub>z</sub>`, "i"), `${fmt(cellMz(d, c, S.f), 3)} ${c.want ? (bitOk(d, c, S.f) ? "✓" : "✗") : ""}`]);
@@ -1182,6 +1197,13 @@ function xzLane() {
 // ---- bits lane: intended bits shifted back by the freeze lag, with the per-bit outcome
 const trackOfSection = p => Math.min(p.n_tracks - 1, Math.max(0, Math.floor((S.ysec - p.pad) / p.TW)));
 // one row per track, stacked as on the film (last track on top)
+// the lag of the bits drawn: one, or each track's (every track in the write window that wrote it)
+function bitsLagText(d, p) {
+  const W = Array.from({ length: p.n_tracks }, (_, t) => writeEntry(d, t)).filter(w => w && w.hamr);
+  if (!W.length) return "";
+  const lags = W.map(w => fmt(lagOf(w).lag, 2));
+  return new Set(lags).size === 1 ? lagText(W[0]) : `lag ${lags.join(" / ")} nm (track ${W.map((_, t) => t + 1).join(" / ")})`;
+}
 function bitsLane() {
   const head = p => p.n_tracks > 1 ? 13 : 0, row = p => 40 + head(p);   // multi-track rows get a label line
   const MAX_ROWS = 8, shown = p => p.n_tracks > MAX_ROWS ? 4 : p.n_tracks;   // more tracks: 4 around the head or the section line
@@ -1204,12 +1226,12 @@ function bitsLane() {
     id: "bits", group: "top", title: "Bits", yMode: "px",
     height: () => row(cur().model.p) * shown(cur().model.p),
     draw(ctx, w, h) {
-      const d = cur(), we = writeEntry(d), p = d.model.p, lag = we && we.hamr ? lagOf(we).lag : 0, bt = d.model.bit(d.steps[S.f]), f = S.f;
+      const d = cur(), p = d.model.p, bt = d.model.bit(d.steps[S.f]), f = S.f;
       ctx.clearRect(0, 0, w, h);
       ctx.font = `600 11.5px ${css("--font")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
       const t0 = firstTrack(d, p);
       for (let t = t0; t < t0 + shown(p); t++) {
-        const y0 = (shown(p) - 1 - (t - t0)) * row(p) + head(p), x0t = bitOrigin(p, t);
+        const y0 = (shown(p) - 1 - (t - t0)) * row(p) + head(p), x0t = bitOrigin(p, t), we = writeEntry(d, t), lag = we && we.hamr ? lagOf(we).lag : 0;
         for (let b = 0; b < p.bits_per_track; b++) {
           const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), x0 = X(x0t + b * p.BL - lag, w), x1 = X(x0t + (b + 1) * p.BL - lag, w);
           if (x1 < 0 || x0 > w) continue;
@@ -1233,10 +1255,10 @@ function bitsLane() {
           ctx.fillStyle = css(bt && bt[0] === t ? "--ink" : "--muted"); ctx.fillText(bt && bt[0] === t ? `${label} · writing` : label, 4, y0 - 6); ctx.restore();
         }
       }
-      setNote("bits", [p.n_tracks > MAX_ROWS ? `tracks ${t0 + 1}–${t0 + shown(p)} of ${p.n_tracks}` : "", p.n_tracks > 1 ? `${p.n_tracks} tracks, as on the film; box: bit under the head` : "", `✓ / erased grains at ${timeText(d, d.time[S.f])}`, we ? lagText(we) : "", "grey: not yet written"]);
+      setNote("bits", [p.n_tracks > MAX_ROWS ? `tracks ${t0 + 1}–${t0 + shown(p)} of ${p.n_tracks}` : "", p.n_tracks > 1 ? `${p.n_tracks} tracks, as on the film; box: bit under the head` : "", `✓ / erased grains at ${timeText(d, d.time[S.f])}`, bitsLagText(d, p), "grey: not yet written"]);
     },
     hover(x, py) {
-      const d = cur(), we = writeEntry(d), p = d.model.p, lag = we && we.hamr ? lagOf(we).lag : 0, t = rowTrack(d, p, py), X0 = bitOrigin(p, t), b = Math.floor((x + lag - X0) / p.BL);
+      const d = cur(), p = d.model.p, t = rowTrack(d, p, py), we = writeEntry(d, t), lag = we && we.hamr ? lagOf(we).lag : 0, X0 = bitOrigin(p, t), b = Math.floor((x + lag - X0) / p.BL);
       if (b < 0 || b >= p.bits_per_track) return "";
       const want = Math.sign(p.sequence[t * p.bits_per_track + b] * p.field_uz), gs = bitGrains(d, t, b);
       return kv([["bit", `${b + 1} / ${p.bits_per_track}`], p.n_tracks > 1 && ["track", t + 1], [mk("intended", "i"), want > 0 ? "up (+z)" : want < 0 ? "down (−z)" : "no field"],
@@ -1324,12 +1346,12 @@ function waveLane() {
       ctx.clearRect(0, 0, w, h);
       const y = v => h / 2 - v / lim * (h / 2 - 8);
       ctx.strokeStyle = css("--rule"); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, y(0)); ctx.lineTo(w, y(0)); ctx.stroke();
-      const wr = writeEntry(d);
+      const wr0 = writeEntry(d), t = wr0 ? trackOfSection(wr0.hamr) : 0, wr = writeEntry(d, t);
       if (cellGeom(d) && wr) {
-        const p = wr.hamr, lag = lagOf(wr).lag, t = trackOfSection(p);
+        const p = wr.hamr, lag = lagOf(wr).lag;
         ctx.strokeStyle = css("--muted"); ctx.setLineDash([2, 3]);
         for (let b = 1; b < p.bits_per_track; b++) if (p.sequence[t * p.bits_per_track + b] !== p.sequence[t * p.bits_per_track + b - 1]) {
-          const xx = X(bitX(p, b, lag), w); ctx.beginPath(); ctx.moveTo(xx, 4); ctx.lineTo(xx, h - 4); ctx.stroke();
+          const xx = X(bitX(p, b, lag, t), w); ctx.beginPath(); ctx.moveTo(xx, 4); ctx.lineTo(xx, h - 4); ctx.stroke();
         }
         ctx.setLineDash([]);
       }
@@ -1363,13 +1385,13 @@ function underReader(W, x0, y) {   // grains of the cell from x0 (one bit long) 
   return { parts: [...w] };
 }
 function fieldBits(d, t, y = S.ysec) {
-  const C = cellGeom(d); if (!C) return null;
+  const C = cellGeom(d, t); if (!C) return null;
   const p = C.p, W = d.g ? d : refD(d), st = d.e.state, wm = W && W.model;
   if (st && st.track != null && wm && wm.slotOf(t) > wm.slotOf(st.track)) return { t, unwritten: true };
   const f = d.g ? d.nF - 1 : writtenFrame(d), P = d.e.dipole, cw = cellNm(P, 0), wv = waveform(d, y);
   const at = x => { const u = Math.max(0, Math.min(wv.length - 1, x / cw - .5)), i = Math.min(wv.length - 2, Math.floor(u)); return wv[i] + (wv[i + 1] - wv[i]) * (u - i); };
-  const bits = cellParts(W).filter(c => c.t === t && c.want && c.parts.length && bitX(p, c.b, C.lag) >= 0 && bitX(p, c.b + 1, C.lag) <= Lx())
-    .map(c => { const x = bitX(p, c.b + .5, C.lag); return { b: c.b, x, v: at(x), want: c.want, wr: W.g ? Math.sign(cellMz(W, underReader(W, bitX(p, c.b, C.lag), y), f)) : 0 }; });
+  const bits = cellParts(W).filter(c => c.t === t && c.want && c.parts.length && bitX(p, c.b, C.lag, t) >= 0 && bitX(p, c.b + 1, C.lag, t) <= Lx())
+    .map(c => { const x = bitX(p, c.b + .5, C.lag, t); return { b: c.b, x, v: at(x), want: c.want, wr: W.g ? Math.sign(cellMz(W, underReader(W, bitX(p, c.b, C.lag, t), y), f)) : 0 }; });
   if (bits.length < 2) return null;
   const vs = bits.map(c => c.v), mean = a => a.reduce((s, v) => s + v, 0) / a.length;
   let th = mean(vs);
@@ -1553,6 +1575,7 @@ function laneError(L, ctx, w, h, err) {
 function drawAll() {
   const d = cur();
   if (!d) return;                                                  // no run loaded yet
+  if (S.wvAuto && d.views && d.views.length > 1 && d.time && autoWv(d) !== S.wv) { S.wv = autoWv(d); setView(d); }
   if (d.err) { $("data-error").hidden = false; $("data-error").textContent = `Part of the data could not be read: ${d.err}`; }
   else $("data-error").hidden = true;
   if (!frameReady(d, S.f)) { drawScrub(); drawClock(); return; }   // its block arrives shortly and redraws: keep the last picture
@@ -1799,14 +1822,14 @@ function drawInspector() {
   if (g < 0) { el.innerHTML = `<h2>${stageTitle(S.stage)}</h2>` + kv(stageFacts(S.stage)) + fieldSummary(d) + materialKey(d) + (d.model ? legendHtml() : ""); return; }
   const a = d.an && d.an[g];
   let chip = "";
-  if (a) chip = a.otherTrack ? `<span class="chip none">other track (not written in this window)</span>`
+  if (a) chip = a.otherTrack ? `<span class="chip none">track not written</span>`
     : !isErased(a) ? `<span class="chip none">${CAT[a.category]}</span>` : a.category === "undecided" ? `<span class="chip none">undecided</span>`
     : !a.intended ? `<span class="chip none">outside bits</span>` : a.correct ? `<span class="chip ok">✓ intended</span>` : `<span class="chip bad">✗ wrong</span>`;
   const rows = [["x, y", `${fmt(e.grains.x[g])}, ${fmt(e.grains.y[g])} nm`],
     ["magnetic atoms", (e.grains.magnetic_atoms || e.grains.atoms)[g].toLocaleString()]];
   if (d.g) rows.push([mk("m<sub>z</sub>", "r"), fmt(gmz(d, S.f, g), 3)], [mk("|m|", "r"), fmt(gml(d, S.f, g), 3)]);
   if (a) {
-    if (a.intended) rows.push([mk("intended", "i"), `${a.intended > 0 ? "↑ +z" : "↓ −z"}, bit ${a.bit + 1}`], [mk("freeze lag", "i"), lagText(viewE(d)).slice(4)]);
+    if (a.intended) rows.push([mk("intended", "i"), `${a.intended > 0 ? "↑ +z" : "↓ −z"}, bit ${a.bit + 1}`], [mk("freeze lag", "i"), lagText(writeEntry(d, a.track)).slice(4)]);
     rows.push([mk("final m<sub>z</sub>", "r"), fmt(a.final, 3)]);
     if (a.decision_step != null) rows.push([mk("decided", "i"), timeText(d, a.decision_step * e.dt)], [mk("T then", "c"), U.temp(a.T_dec)],
       [mk("head B<sub>z</sub> then", "c"), `${U.headSigned(a.B_dec * e.hamr.field_uz)} (${CAT[a.category]})`],
@@ -1814,7 +1837,7 @@ function drawInspector() {
       [mk("behind laser", "c"), `${fmt(a.lag_dec)} nm`], [mk("off track centre", "c"), `${fmt(a.dy)} nm`]);
     // a boundary grain keeps a decision per write window that heated it: the other windows' decisions, when any
     if (d.views.length > 1) d.views.forEach((v, i) => {
-      if (i === S.wv) return;
+      if (i === (a.win ?? S.wv)) return;
       const gw = v.e.analysis && v.e.analysis.grains && v.e.analysis.grains[g];
       if (gw && gw.decision_step != null) rows.push([mk(`decided (track ${v.e.track + 1})`, "i"), `${timeText(d, gw.decision_step * e.dt)}, T ${U.temp(gw.T_dec)}`]);
     });
@@ -1840,10 +1863,22 @@ function grainComponents(d, g) {
   return `<table class="mini comps"><tr><th>component</th><th>atoms</th><th>${mk("m<sub>z</sub>", "r")}</th><th>${mk("lowest |m|", "r")}</th><th>${mk("T decided", "c")}</th><th>${mk("outcome", "i")}</th></tr>${rows}</table>`;
 }
 // the analysis rows of part P scored at the lag in use (the recording layer's: the bits are the same for every component)
-function partRows(d, P) {   // part P's rows scored at the lag in use, in the run's active write window
-  const ve = viewE(d), lag = lagOf(ve).lag;
-  if (!P._sc || P._sc.lag !== lag || P._sc.ve !== ve) P._sc = { lag, ve, rows: scoreGrains(partAn0(d, P), ve, lag) };
-  return P._sc.rows;
+function partRows(d, P, ve = viewE(d)) {   // part P's rows scored at the lag in use, in write window ve (default: the active one)
+  const lag = lagOf(ve).lag, sc = P._sc || (P._sc = new Map()), c = sc.get(ve);
+  if (c && c.lag === lag) return c.rows;
+  const rows = scoreGrains(partAn0(d, P, ve), ve, lag);
+  sc.set(ve, { lag, rows });
+  return rows;
+}
+// the rows the film shows (marks, inspector, bits lane, scores): each grain in the write window of its own track, at
+// that window's lag (win: the window's index), so every track reads right at once; a grain of a track no window wrote
+// keeps the active window's row
+function filmRows(d, P) {
+  const vs = d.views, own = partRows(d, P);
+  if (!vs || vs.length < 2) return own;
+  const byTrack = new Map(); vs.forEach((v, i) => byTrack.set(v.e.track, i));   // the last window of a track rewritten
+  const rows = vs.map(v => partRows(d, P, v.e));
+  return own.map((a, g) => { const i = byTrack.get(a.track); return i == null ? a : { ...rows[i][g], win: i }; });
 }
 const stageTitle = st => S.M.byId[st].title;
 const freezingKind = e => freezingOf(e).given ? "given on the command line" : "inferred";
@@ -1873,7 +1908,8 @@ function stageFacts(st) {
       ...(() => { const cs = cellParts(d).filter(c => c.want && c.parts.length); if (!cs.length) return [];
         const n = f => cs.filter(c => bitOk(d, c, f)).length;
         return [[mk("bits correct now", "i"), `${n(S.f)} / ${cs.length}`], [mk("bits correct at end", "i"), `${n(d.nF - 1)} / ${cs.length}`]]; })(),
-      [mk("freeze lag", "i"), `${fmt(lagOf(viewE(d)).lag, 2)} nm`], [mk("freezing T<sub>f</sub>", "i"), U.temp(freezingOf(viewE(d)).T)],
+      ...(() => { const W = d.views.length > 1 ? d.views.map(v => v.e).sort((u, v) => u.track - v.track) : [viewE(d)], per = W.length > 1 ? " (track " + W.map(w => w.track + 1).join(" / ") + ")" : "";
+        return [[mk("freeze lag" + per, "i"), `${W.map(w => fmt(lagOf(w).lag, 2)).join(" / ")} nm`], [mk("freezing T<sub>f</sub>" + per, "i"), W.map(w => U.temp(freezingOf(w).T)).join(" / ")]]; })(),
       ["head field", U.head(e.hamr.Hpeak)], ["head speed", `${fmt(e.hamr.v, 0)} m/s`],
       ["bits written", bitsText(e.hamr, true)], ["bit length", `${fmt(e.hamr.BL)} nm`], ["track pitch", `${fmt(e.hamr.TW)} nm`],
       ...(IND() ? recordingFacts(e.hamr) : []), ["laser T", U.tempRange(e.hamr.Tmin, e.hamr.Tmax)]];
@@ -1952,7 +1988,7 @@ function drawStory(d, g, a) {
   const sampled = d.ov ? grainSamples(d, g, f0, f1, pst) : null;
   const vmz = sampled ? f => sampled.mz.get(f) : f => gmz(d, f, g), vml = sampled ? f => sampled.ml.get(f) : f => gml(d, f, g);
   const panels = [];
-  if (m) panels.push({ key: "T", name: `T (${U.tempUnit()})`, lo: m.p.Tmin, hi: m.p.Tmax, v: f => m.T(gx, gy, d.steps[f]), col: css("--ink"), ref: freezingOf(viewE(d)).T });
+  if (m) panels.push({ key: "T", name: `T (${U.tempUnit()})`, lo: m.p.Tmin, hi: m.p.Tmax, v: f => m.T(gx, gy, d.steps[f]), col: css("--ink"), ref: freezingOf(a ? writeEntry(d, a.track) : viewE(d)).T });
   panels.push({ key: "m", name: "|m|", lo: 0, hi: 1, v: vml, col: css("--muted"), series: true });
   panels.push({ key: "mz", name: "m<tspan baseline-shift='sub' font-size='9'>z</tspan>", lo: -1, hi: 1, v: vmz, col: css("--up"), ref: 0, series: true });
   if (m) panels.push({ key: "Bz", name: `B<tspan baseline-shift='sub' font-size='9'>z</tspan> (${U.headUnit()})`, lo: -m.p.Hpeak, hi: m.p.Hpeak, v: f => { const hd = m.head(d.steps[f]); return m.inBox(gx, gy, hd) ? m.field(d.steps[f]) * m.p.field_uz : 0; }, col: css("--down"), ref: 0 });
@@ -1975,7 +2011,7 @@ function drawStory(d, g, a) {
   if (df != null && df >= f0 && df <= f1) el("line", { x1: tx(df), x2: tx(df), y1: top, y2: H - bot, stroke: css("--ok"), "stroke-width": 1.2 });
   // the other write windows' decisions for this grain (a boundary grain is decided once per window that heated it)
   if (d.views.length > 1) d.views.forEach((v, i) => {
-    if (i === S.wv) return;
+    if (i === (a && a.win != null ? a.win : S.wv)) return;
     const gw = v.e.analysis && v.e.analysis.grains && v.e.analysis.grains[g];
     const f2 = gw && gw.decision_step != null ? frameAt(d, gw.decision_step) : null;
     if (f2 != null && f2 >= f0 && f2 <= f1) el("line", { x1: tx(f2), x2: tx(f2), y1: top, y2: H - bot, stroke: css("--down"), "stroke-dasharray": "2 2", "stroke-width": 1.2 });
@@ -1993,7 +2029,7 @@ function drawAnalysis() {
   const sec = $("analysis"), d = cur(), e = viewE(d);
   if (!e.analysis) { sec.hidden = true; return; }
   sec.hidden = false;
-  const an = d.an, sc = scoreOf(an), L = lagOf(e), p = e.hamr;
+  const an = d.anW, sc = scoreOf(an), L = lagOf(e), p = e.hamr;
   const decided = an.filter(a => a.lag_dec != null && a.intended);
   const Tf0 = compFreezing(e).T, k0 = Tf0 > p.Tmin && Tf0 < p.Tmax ? 2 * Math.log((p.Tmax - p.Tmin) / (Tf0 - p.Tmin)) : -1;
   const axR = scatterAutoRange(decided, k0, p), axS = S.ax;
@@ -2005,7 +2041,7 @@ function drawAnalysis() {
   const sub = x => `<sub>${x}</sub>`;
   const P = d.part, many = comps(e).length > 1;
   sec.innerHTML = subHtml(`<h2>Write analysis${many && P ? `: ${P.own ? P.label : `${comps(e)[0].name} (the recording layer; ${P.label} has no analysis of its own)`}` : ""}${d.views.length > 1 ? ` · ${windowText(d, e)}` : ""}</h2>
-    ${olderBundle(S.M) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "an older hamrvis"} (bundle format ${S.M.version || 1}), before the write analysis of hamrvis ${ANALYSIS_MODEL} (per-track write windows, hot windows, |m| levels from the
+    ${olderBundle(S.M) ? `<p class="warn">This bundle was reduced with hamrvis ${S.M.hamrvis_version || "an older hamrvis"} (bundle format ${S.M.version || 1}), before the write analysis of hamrvis ${ANALYSIS_MODEL} (per-track writes, hot windows, |m| levels from the
       write): its write numbers may differ. Reduce the run again, or run <code>hamrvis jitter</code> on the bundle, for
       current numbers.</p>` : ""}
     <div class="stats">
@@ -2048,7 +2084,7 @@ function drawAnalysis() {
     ${jitterBlock(e, L)}
     ${componentTable(e)}
     <details class="how"><summary>How these are worked out</summary><ul>
-      ${d.views.length > 1 ? `<li><b>Write windows</b>: this run writes ${d.views.length} tracks in separate write windows, each analysed on its own (its own T${sub("f")}, freeze lag, decisions and jitter); the write-window control above switches between them.</li>` : ""}
+      ${d.views.length > 1 ? `<li><b>Track writes</b>: this run writes ${d.views.length} tracks one after another, each track write analysed on its own (its own T${sub("f")}, freeze lag, decisions and jitter). The film shows every track as its own write left it; the Track write control chooses which one this section shows (Auto: the track being written at the frame shown).</li>` : ""}
       <li><b>Bit cells</b>: bit b of a track covers ${p.lead ? `${fmt(p.lead)} nm + ` : ""}b·BL − lag(dy) ≤ x &lt; ${p.lead ? `${fmt(p.lead)} nm + ` : ""}(b + 1)·BL − lag(dy), lag(dy) = √(lag² − (σ${sub("x")}/σ${sub("y")})² dy²): curved like the T${sub("f")} isotherm (dy: distance from the track centre)${p.lead ? "; hamr:lead-in-length before the first bit" : ""}.</li>
       <li><b>Freeze lag</b>: the distance behind the laser centre at which the track centre cools to the freezing temperature,
         <div class="formula">lag = σ${sub("x")} √( 2 ln[ (T${sub("max")} − T${sub("min")}) / (T${sub("f")} − T${sub("min")}) ] )</div></li>
@@ -2085,12 +2121,12 @@ function drawAnalysis() {
   sec.querySelectorAll('input[name="lag"]').forEach(r => r.onchange = () => { S.lag.mode = r.value; applyLag(); });
   $("lag-custom").onchange = ev => { S.lag.custom = +ev.target.value || 0; S.lag.mode = "custom"; applyLag(); };
   $("lag-centres").onchange = ev => { S.lag.centres = ev.target.value; S.lag.mode = "centres"; applyLag(); };
-  const axRedraw = () => { const cd = cur(); if (cd.an) drawScatter(cd, cd.an); };
+  const axRedraw = () => { const cd = cur(); if (cd.anW) drawScatter(cd, cd.anW); };
   const axApply = axis => { const r = S.ax[axis], lo = +$(`ax-${axis}lo`).value, hi = +$(`ax-${axis}hi`).value;
     if (isFinite(lo) && isFinite(hi) && hi > lo) { r.auto = false; r.lo = lo; r.hi = hi; $(`ax-${axis}auto`).checked = false; $(`ax-${axis}lo`).disabled = $(`ax-${axis}hi`).disabled = false; axRedraw(); } };
   const axAuto = (axis, on) => { const cd = cur(), ve = viewE(cd), hh = ve.hamr;
     const Tfa = compFreezing(ve).T, k = Tfa > hh.Tmin && Tfa < hh.Tmax ? 2 * Math.log((hh.Tmax - hh.Tmin) / (Tfa - hh.Tmin)) : -1;
-    const ar = scatterAutoRange(cd.an.filter(a => a.lag_dec != null && a.intended), k, hh), r = S.ax[axis];
+    const ar = scatterAutoRange(cd.anW.filter(a => a.lag_dec != null && a.intended), k, hh), r = S.ax[axis];
     const alo = axis === "x" ? 0 : -ar.ymax, ahi = axis === "x" ? ar.xmax : ar.ymax;
     r.auto = on; r.lo = on ? null : alo; r.hi = on ? null : ahi;
     $(`ax-${axis}lo`).disabled = $(`ax-${axis}hi`).disabled = on;
@@ -2151,7 +2187,7 @@ function drawLagScan(d, now) {
   if (mlag && mlag.lag_nm <= xmax) { el("rect", { x: sx(Math.max(0, mlag.lag_nm - mlag.err_nm)), y: T, width: Math.max(1.5, sx(mlag.lag_nm + mlag.err_nm) - sx(Math.max(0, mlag.lag_nm - mlag.err_nm))), height: h - T - B, fill: css("--ok"), "fill-opacity": .18 });
     el("line", { x1: sx(mlag.lag_nm), x2: sx(mlag.lag_nm), y1: T, y2: h - B, stroke: css("--ok"), "stroke-width": 1.6, "stroke-dasharray": "1 3", "stroke-linecap": "round" }); }
   el("line", { x1: sx(now), x2: sx(now), y1: T, y2: h - B, stroke: css("--ink"), "stroke-width": 1.6 });
-  const s = scoreOf(d.an);
+  const s = scoreOf(d.anW);
   el("circle", { cx: sx(now), cy: sy(s.n ? s.ok / s.n : 0), r: 4, fill: css("--ink") });
   svg.onmousemove = ev => { const r = svg.getBoundingClientRect(), l = Math.max(0, Math.min(xmax, ((ev.clientX - r.left) / r.width * w - L) / (w - L - R) * xmax)), q = pts[Math.round(l / xmax * N)];
     showTip(ev, kv([["lag", `${fmt(q[0], 2)} nm`], ["matching", `${q[2].ok} / ${q[2].n} (${fmt(100 * q[1], 0)} %)`], ["left out", q[2].out]])); };
@@ -2862,7 +2898,7 @@ const _sw = new WeakMap();
 const DECIDED = ["full-field", "zero-field", "reversal"];
 function switchPop(d) {          // [T_dec, right?] of the decided, settled, on-track grains with an intended bit
   const e = viewE(d), p = e.hamr, th = e.analysis.thresholds, cut = p.Tmin + 0.05 * (p.Tmax - p.Tmin), out = [];
-  d.an.forEach((a, g) => {
+  d.anW.forEach((a, g) => {
     if (a.T_dec == null || !a.intended || !DECIDED.includes(a.category) || Math.abs(a.final) < th.settled || a.T_dec <= cut) return;
     if (Math.abs(e.grains.y[g] - trackCentre(p, a.track)) > p.TW / 2) return;
     out.push([a.T_dec, Math.sign(a.final) === a.intended ? 1 : 0]);
@@ -2870,8 +2906,8 @@ function switchPop(d) {          // [T_dec, right?] of the decided, settled, on-
   return out;
 }
 function switchFit(d) {
-  if (!d.an || !viewE(d).analysis) return null;
-  if (_sw.has(d.an)) return _sw.get(d.an);
+  if (!d.anW || !viewE(d).analysis) return null;
+  if (_sw.has(d.anW)) return _sw.get(d.anW);
   const pop = switchPop(d), n = pop.length, ok = pop.reduce((s, q) => s + q[1], 0);
   const r = { n, n_ok: ok, t_sw: null, sigma: null, r2: null, lag: lagOf(viewE(d)).lag };
   if (n >= 30 && ok > 0 && ok < n) {
@@ -2885,7 +2921,7 @@ function switchFit(d) {
     const mean = ok / n, sst = pop.reduce((s, q) => s + (q[1] - mean) ** 2, 0);
     r.r2 = sst > 0 ? 1 - best / sst : null;
   }
-  _sw.set(d.an, r);
+  _sw.set(d.anW, r);
   return r;
 }
 const swGood = sw => sw && sw.t_sw != null && sw.r2 != null && sw.r2 >= 0.2;
@@ -3118,7 +3154,11 @@ function syncControls() {
   $("pol-ctl").hidden = $("cells-ctl").hidden || !S.cells || !d.g;
   const nWv = (d.views || []).length;                                        // the run's write windows (its tracks)
   $("wv-ctl").hidden = nWv <= 1;
-  if (nWv > 1) { if (S.wv > nWv - 1) S.wv = nWv - 1; $("wv").value = String(S.wv); }
+  if (nWv > 1) {
+    if (S.wv > nWv - 1) S.wv = nWv - 1;
+    if ($("wv").options.length) $("wv").options[0].textContent = `Auto: ${d.views[S.wv].label}`;
+    $("wv").value = S.wvAuto ? "auto" : String(S.wv);
+  }
 }
 function bindControls() {
   $("track-btns").onclick = ev => {   // a short flash: the button acts once and keeps no state
@@ -3150,7 +3190,10 @@ function bindControls() {
   $("to-end").onclick = () => seek(cur().nF - 1);
   $("cells").onchange = ev => { S.cells = ev.target.checked; syncControls(); redraw(); };
   $("pol").onchange = ev => { S.pol = ev.target.checked; redraw(); };
-  $("wv").onchange = ev => { S.wv = +ev.target.value; setView(cur()); };     // the write window (track) this stage analyses
+  $("wv").onchange = ev => {   // the write window (track) the Write analysis shows; Auto follows playback
+    const d = cur(), v = ev.target.value;
+    S.wvAuto = v === "auto"; S.wv = S.wvAuto ? autoWv(d) : +v; setView(d);
+  };
   $("theme").onclick = () => {   // header button; the artifact host may also set data-theme
     const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
     root.dataset.theme = dark ? "light" : "dark";
@@ -3268,7 +3311,7 @@ function savePng() {
   const out = off(W, H), x = out.getContext("2d");
   x.fillStyle = css("--bg"); x.fillRect(0, 0, W, H);
   x.fillStyle = css("--ink"); x.font = `700 ${18 * r}px ${css("--font")}`; const wr = writeOf(cur()), wd = cur();
-  x.fillText(`${S.M.name}: ${stageTitle(S.stage)}, ${timeText(wd, wd.time[S.f])}${wr && wr.analysis ? `, ${lagText(wr === wd.e && Array.isArray(wd.e.analysis) ? viewE(wd) : wr)}` : ""}`, 0, 24 * r);
+  x.fillText(`${S.M.name}: ${stageTitle(S.stage)}, ${timeText(wd, wd.time[S.f])}${wr && wr.analysis ? `, ${Array.isArray(wr.analysis) ? "lag " + wr.analysis.map(b => fmt(lagOf(writeEntry(wd, b.track)).lag, 2)).join(" / ") + " nm" : lagText(wr)}` : ""}`, 0, 24 * r);
   let y = head; for (const c of cs) { x.drawImage(c, 0, y); y += c.height + 6 * r; }
   const a = document.createElement("a"); a.href = out.toDataURL("image/png");
   a.download = `${S.M.name}-${S.stage}-${S.f}.png`; a.click();
@@ -3276,7 +3319,7 @@ function savePng() {
 
 // ------------------------------------------------------------------------------------------------ stages
 async function setStage(st) {
-  S.stage = st; S.sel = -1; S.hov = -1; S.wv = 0; _st = null;
+  S.stage = st; S.sel = -1; S.hov = -1; S.wv = 0; S.wvAuto = true; _st = null;
   busy(1);
   await new Promise(r => requestAnimationFrame(() => setTimeout(r)));   // paint "Loading…" before the work starts
   try { await setStage0(st); } finally { requestAnimationFrame(() => busy(-1)); }   // after the first drawAll of the tab
@@ -3305,7 +3348,7 @@ async function setStage0(st) {
   document.querySelectorAll("#chain button").forEach(b => b.setAttribute("aria-pressed", b.dataset.stage === st));
   showRunSub();
   try { history.replaceState(null, "", "#" + st); } catch (err) { /* sandboxed */ }
-  $("wv").innerHTML = d.views.map((v, i) => `<option value="${i}">${v.label}</option>`).join("");   // the run's write windows
+  $("wv").innerHTML = `<option value="auto"></option>` + d.views.map((v, i) => `<option value="${i}">${v.label}</option>`).join("");   // the run's write windows
   buildLanes(); syncControls(); drawAnalysis(); drawDetails(); redraw();
 }
 // starting sensor height: with the field computed in probe cells only (dipole:field-cells = probe) some layers hold no

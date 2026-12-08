@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Changed:
+
+- A write of several tracks: the film shows every track as its own write left it, so each track's bit cells, ✓ / ✗
+  marks, Bits lane, inspector rows and scores use the T_f and freeze lag of that track's write, whichever one the
+  Write analysis shows; the run's facts list each track's T_f and lag. Before, the whole film was scored at the T_f
+  and lag of the one write selected, and the other tracks showed as not written until it was switched.
+- The *Write window* control is now *Track write* (a "window" was easy to confuse with the active window and the hot
+  window), and the manual and printed output say "track write". It chooses only what the Write analysis section
+  shows, and its new default, *Auto*, follows playback (the track being written at the frame shown); a track picked
+  by hand stays until *Auto* is picked again. The bundle format is unchanged (each block keeps its `window` key).
+
 ## 1.3.0 (2026-12-07)
 
 This release takes in the per-track write analysis, transition jitter and MARS/LLB support contributed by Ewan

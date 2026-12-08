@@ -151,7 +151,7 @@ All are optional; the defaults suit most runs.
 | `--freezing-temperature K` | inferred from the on-track grains | Freezing temperature T_f for the write analysis (the temperature at which a grain's direction is set under this head, not the Curie temperature); sets the freeze lag through the laser profile |
 | `--no-jitter` | jitter computed | Skip the transition jitter, curvature and side-track erasure of HAMR writes (see [jitter](#jitter-transition-jitter-and-side-track-erasure)); `hamrvis jitter` can add them later |
 | `--jitter-lag measured\|tf\|NM` | `measured` | Freeze lag for those results: the isotherm the transitions lie on, the T_f lag, or a lag in nm |
-| `--pixel NM` | 0.5 | Pixel-mesh pitch (nm): the mesh a granular (MARS/LLB) run is read on — its per-write-window analysis and its re-reads of the earlier-written tracks; ignored for VAMPIRE runs |
+| `--pixel NM` | 0.5 | Pixel-mesh pitch (nm): the mesh a granular (MARS/LLB) run is read on — its per-track-write analysis and its re-reads of the earlier-written tracks; ignored for VAMPIRE runs |
 | `--decision X` | from the write | Write analysis: m_z/\|m\| below this in the final direction, from the grain's hot window on, counts as not yet decided |
 | `--heated X` | from the write | Lowest \|m\| in the grain's hot window below this means the laser erased the grain. By default both are set between the \|m\| floor the hottest grains reach (above 0 with a layer of higher Curie temperature) and the cold \|m\|, for each write window and each component |
 | `--settled X` | 0.3 | \|final m_z/\|m\|\| below this means no clear direction at the end (undecided) |
@@ -469,12 +469,16 @@ or grain that differs most from the pixel before it, so a short event stays visi
 ### Write analysis
 
 For a write, this section scores how the bits were written. A write that sweeps **several tracks** (multi-track
-MARS/LLB writes, and VAMPIRE writes of more than one track) is analysed per **write window**, one contiguous period in
-which the head writes one track: the *Write window* control in the controls bar (*Track k (t0–t1 ns)*) chooses the
-window, and each has its own T_f, freeze lag, grain outcomes, score and jitter. Near the boundary between two tracks a
-wide laser can heat one grain in two windows; such a grain keeps a separate decision (frame, T_dec, field, direction,
-intended bit) for each, and the inspector and its life story list every window's decision. A write of one track has
-one analysis.
+MARS/LLB writes, and VAMPIRE writes of more than one track) is analysed per **track write**: one sweep of the head
+along one track, from when it starts writing that track until it moves to the next. Each track write has its own T_f, freeze lag, grain outcomes, score and jitter. The film
+always shows every track as its own write left it: its bit cells, ✓ / ✗ marks, the Bits lane, the inspector and the
+scores in the run's facts each use the T_f and lag of that track's write (the facts list each track's T_f and lag).
+The *Track write* control in the controls bar chooses which track write this section shows: on *Auto* (the default)
+the write of the track being written at the frame shown, so that it follows playback; pick a track (*Track k (t0–t1
+ns)*) to keep that one until *Auto* is picked again. Near the boundary between two tracks a wide laser can heat one
+grain in both tracks' writes; such a grain keeps a separate decision (frame, T_dec, field, direction, intended bit)
+for each: the film scores it in its own track's write, and the inspector and its life story also list its decision
+in the other. A write of one track has one analysis.
 
 At the top: the erased grains written as intended (grains outside the bits are not counted), the freezing temperature
 T_f (from the on-track, settled grains, or given with `--freezing-temperature`), the freeze lag and the head field.
@@ -512,33 +516,33 @@ erasure reaches past the track edge, and the erased share in the adjacent track.
   click a bar for the tests behind it.
 - *How each transition is found*, folded until opened (clicking a transition opens it): the mean m_z across the
   on-track pixels along the whole track with the intended (top) and detected (bottom) transitions marked, the
-  written bit cells of the window's track beneath (green written `+`, red written `−`, at the stored lag), and below
+  written bit cells of the track beneath (green written `+`, red written `−`, at the stored lag), and below
   it the selected transition's window with each pixel column, the erf fit and the intended and detected positions.
   Click on the track to select the nearest transition.
 
-A write window whose track was written earlier also gets
+A track written before an adjacent one also gets
 *[the re-read after a later adjacent write](#the-earlier-written-track-re-read-after-a-later-adjacent-write)* here.
 With several components, the *Components* table comes next (see below). *How these are worked out* (folded) gives
-the rules: the write windows, the bit cells, the freeze lag, T_f and its distribution, the hot window and the |m|
+the rules: the track writes, the bit cells, the freeze lag, T_f and its distribution, the hot window and the |m|
 levels, the jitter and erasure, the components and the re-read. *Terms and metrics* (folded) explains every symbol and
 number of the section. A bundle reduced before hamrvis 1.3.0 (or before bundle format 3) shows a warning that its
 write numbers may differ from the current analysis: reduce it again, or run `hamrvis jitter` on it.
 
 ### The earlier-written track, re-read after a later adjacent write
 
-A multi-track write is analysed **per track write**: each window's analysis above is that track's write — its own
+A multi-track write is analysed **per track write**: each track write's analysis above is that track's write — its own
 T_f, lag, transitions and jitter. A track written **earlier** can be degraded by a later adjacent write, so after
-`hamrvis jitter` each such window carries *The track's profile, re-read after a later adjacent write* at the end of
-its *Jitter and side-track erasure*. The **state** selector picks *own write* (the window's own down-track profile
+`hamrvis jitter` each such track carries *The track's profile, re-read after a later adjacent write* at the end of
+its *Jitter and side-track erasure*. The **state** selector picks *own write* (the track's own down-track profile
 at the last frame of its sweep) or one of the re-reads (*after track k wrote*, at the end of that later sweep — the
-last trajectory row on that track, read at the nearest grain-series frame for MARS/LLB; the later window's last
-frame for VAMPIRE), and the chart draws the selected state's down-track profile (the other states drawn dashed for
+last trajectory row on that track, read at the nearest grain-series frame for MARS/LLB; the last frame of the later
+track write for VAMPIRE), and the chart draws the selected state's down-track profile (the other states drawn dashed for
 comparison) with the own write's bit cells beneath at the stored lag, as a constant spatial reference.
 
 A re-read is **profile only**: no write to the track happens on that frame, so there is no lag there, no jitter, no
 transitions and no T_dec — those are all the write's. It exists to be looked at: the degradation the adjacent write
 did to the profile, against the own-write shape. For a three-track write in the order 2, 1, 3 the middle track 2
-is re-read after track 1's write and after track 3's write; the last-written and non-adjacent tracks' windows have
+is re-read after track 1's write and after track 3's write; the last-written and non-adjacent tracks have
 none. **Both** VAMPIRE and MARS/LLB writes get the re-reads, on the same kind of data (the film grain map / the
 pixel mesh).
 
@@ -682,7 +686,7 @@ interrupted starts again from the beginning. What differs from a VAMPIRE write:
 - the bits follow `input.cfg`'s `storage:` keys (`data-sequence`, `bits-per-track`, `bits-per-inch`,
   `tracks-per-inch`, `padding-x`, `padding-y`, `track-order`); each track's bit grid starts `storage:padding-x` past the
   run's `SystemMin`, the film's origin;
-- the write analysis and jitter are the same as for VAMPIRE, per write window, with the jitter read on the `--pixel`
+- the write analysis and jitter are the same as for VAMPIRE, per track write, with the jitter read on the `--pixel`
   mesh (see [Write analysis](#write-analysis));
 - a run still in progress gets the tracks not yet written estimated from `input.cfg`, and a note says so.
 

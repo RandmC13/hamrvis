@@ -1241,7 +1241,7 @@ def _print_head(run_id, run, result, tf_change, window=None):
     window of a per-window result ((track, t0_s, t1_s)), which then heads the section instead of the run's line."""
     summary = result["summary"]
     if window:
-        print(f"{run_id}, write window (track {window[0] + 1}, {window[1]:g} to {window[2]:g} ns) of "
+        print(f"{run_id}, write of track {window[0] + 1} ({window[1]:g} to {window[2]:g} ns) of "
               f"{run['hamr']['n_tracks']} track(s): its own T_f, lag, transitions and erasure")
     else:
         print(f"{run_id}: {run['hamr']['n_tracks']} track(s), {run['hamr']['bits_per_track']} bits of "

@@ -51,8 +51,9 @@ def printed_time(text, t, dt, mc):
 class Run:
     """One run of a bundle, read from its files."""
 
-    def __init__(self, bundle, e):
+    def __init__(self, bundle, e, run=None, active=0):
         self.e, self.d = e, os.path.join(bundle, e["id"])
+        self.run, self.active = run or e, active                  # the whole run entry and the active write window
         self.dt = e["dt"]
         # version 1 bundles hold no monte_carlo flag: their relax stage is Monte Carlo when its integrator is (bundle-format.md)
         self.mc = bool(e["monte_carlo"]) if "monte_carlo" in e else e["id"] == "relax" and "monte-carlo" in e["input"].get("sim:integrator", "")
@@ -145,21 +146,43 @@ class Run:
         v = sum(v * c for v, c in vals if c) / n if n else math.nan
         return v, n, self.minm[iy, ix] / 255 if kind == "top" else None
 
+    def film(self):
+        """The film's expectations: every track in its own write window (tests/test_viewer_smoke.py Expected)."""
+        if not hasattr(self, "_film"):
+            self._film = Expected(os.path.dirname(self.d), self.run, self.active)
+        return self._film
+
+    def lag_of(self, lag):
+        """The lag of each write window: lag for the active one (the lag in use), the inferred lag for the others
+        (the readouts are taken with the viewer's lag mode on inferred)."""
+        A = self.film().active
+        return lambda w: lag if w is A else (w.get("freeze_lag_nm") or 0.0)
+
+    def track_lag(self, t, lag):
+        return self.lag_of(lag)(self.film().view(t))
+
+    def row(self, g):
+        return self.film().row(g)
+
     def cells(self, lag):
         """Bit cells as tests/test_viewer_smoke.py Expected.cells works them out from the bundle, cached."""
         if getattr(self, "_cells", (None,))[0] != lag:
-            self._cells = (lag, Expected(os.path.dirname(self.d), self.e).cells(lag))
+            self._cells = (lag, self.film().cells(self.lag_of(lag)))
         return self._cells[1]
 
     def scores(self, lag):
-        """Per grain (bit, intended, correct) at a freeze lag: bit floor((x + lag(dy)) / BL) of its track."""
-        e, p = self.e, self.e["hamr"]
+        """Per grain (bit, intended, correct), each in its own track's write window at that window's lag:
+        bit floor((x + lag(dy)) / BL) of its track."""
+        e, p, X = self.e, self.e["hamr"], self.film()
         seq, n, res = p["sequence"], p["bits_per_track"], []
-        for a, x, y in zip(e["analysis"]["grains"], e["grains"]["x"], e["grains"]["y"]):
-            if e.get("track") is not None and a["track"] != e["track"]:   # a write window addresses its own track only
+        for g, (x, y) in enumerate(zip(e["grains"]["x"], e["grains"]["y"])):
+            a = X.row(g)
+            v = X.view(a["track"])
+            if v.get("track") is not None and a["track"] != v["track"]:   # a track no window wrote: not scored
                 res.append((None, 0, False))
                 continue
-            b = math.floor((x + curved_lag(p, lag, y - track_centre(p, a["track"]))) / p["BL"])
+            gl = self.lag_of(lag)(v)
+            b = math.floor((x + curved_lag(p, gl, y - track_centre(p, a["track"]))) / p["BL"])
             k = a["track"] * n + b
             want = int(np.sign((seq[k] if 0 <= b < n and k < len(seq) else 0) * p["field_uz"]))
             ok = a["category"] not in ("unheated", "undecided", "empty") and want != 0 and np.sign(a["final"]) == want
@@ -190,8 +213,8 @@ class ViewerReadouts(unittest.TestCase):
         for e0 in runs:
             if not M.get("runs"):   # version 1: read compares with write
                 e0.setdefault("ref", "write" if e0["id"] == "read" and "write" in byid else None)
-            for key, e in windows(e0):
-                R = Run(bundle, e)
+            for i, (key, e) in enumerate(windows(e0)):
+                R = Run(bundle, e, e0, i)
                 v = got[key]
                 bad = []
                 self.check_frames(R, byid, v, bad)
@@ -283,7 +306,8 @@ class ViewerReadouts(unittest.TestCase):
         if view == "cells" and sc is not None:
             p = e["hamr"]
             t = min(p["n_tracks"] - 1, max(0, math.floor((y - p["pad"]) / p["TW"])))
-            b = math.floor((x + curved_lag(p, lag, y - (p["pad"] + (t + .5) * p["TW"]))) / p["BL"])
+            tl = R.track_lag(t, lag)                                   # the track's own write window
+            b = math.floor((x + curved_lag(p, tl, y - (p["pad"] + (t + .5) * p["TW"]))) / p["BL"])
             if 0 <= b < p["bits_per_track"]:
                 _, _, w, parts = R.cells(lag)[t * p["bits_per_track"] + b]
                 m = sum(c * R.mz(f, k) for k, c in parts.items()) / sum(parts.values()) if parts else 0.0
@@ -304,7 +328,7 @@ class ViewerReadouts(unittest.TestCase):
             if part not in (None, "0", "whole") and sc is not None:
                 want["outcome"] = None          # the component's own analysis: test_viewer_components checks it
             elif sc is not None:
-                a, (_, w, ok) = e["analysis"]["grains"][g], sc[g]
+                a, (_, w, ok) = R.row(g), sc[g]
                 lab = CAT[a["category"]]
                 want["outcome"] = lab if not erased(a) or a["category"] == "undecided" or not w else ("✓ " if ok else "✗ ") + lab
             elif e.get("analysis"):
@@ -330,12 +354,13 @@ class ViewerReadouts(unittest.TestCase):
 
     def check_bits(self, R, sc, lag, f, x, got, bad):
         e, p = R.e, R.e["hamr"]
+        lag = R.track_lag(0, lag)                                      # the bits tip is on track 1, in its own window
         b = math.floor((x + lag) / p["BL"])
         if not 0 <= b < p["bits_per_track"]:
             if got:
                 bad.append(("bits tip outside the bits", x, got))
             return
-        an = e["analysis"]["grains"]
+        an = [R.row(g) for g in range(len(e["grains"]["x"]))]
         gs = [g for g, a in enumerate(an) if erased(a) and sc[g][1] and a["track"] == 0 and sc[g][0] == b]
         w = int(np.sign(p["sequence"][b] * p["field_uz"]))
         written = f == R.nF - 1 or any(an[g].get("decision_step") is not None and an[g]["decision_step"] <= R.steps[f] for g in gs)
@@ -409,7 +434,7 @@ class ViewerReadouts(unittest.TestCase):
                 if [q[0] for q in P["pts"]] != list(fs) or any(abs(q[1] - fn[P["key"]](q[0])) > 1e-9 * max(1, abs(q[1])) for q in P["pts"]):
                     bad.append(("life story", g, st["all"], P["key"]))
         if v["st"]:
-            an = e["analysis"]["grains"] if e.get("analysis") else None
+            an = [R.row(g) for g in range(len(e["grains"]["id"]))] if e.get("analysis") else None   # each grain's own track's window
             rows = [g for g in range(len(e["grains"]["id"])) if not an or erased(an[g])]
             rows.sort(key=lambda g: (an[g]["track"] if an else 0, e["grains"]["x"][g]))
             if v["st"]["rows"] != rows:

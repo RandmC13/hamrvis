@@ -111,12 +111,12 @@ runs: [ {                 in run order (the order the runs started), one per tab
                         T_lost (K): laser temperature at the grain centre where the stretch of |m| below the erased
                         level that holds the grain's lowest |m| in its hot window began (format 3; before it: the
                         first frame with |m| below the erase threshold). A write of several tracks (format 3) has
-                        "analysis" a list of one block per write window: {track, window [t0, t1] (ns), freezing,
-                        freeze_lag_nm, analysis {grains, thresholds, freeze_t}, notes, components}; each window
+                        "analysis" a list of one block per track write: {track, window [t0, t1] (ns), freezing,
+                        freeze_lag_nm, analysis {grains, thresholds, freeze_t}, notes, components}; each track write
                         block's components (one per entry of the run's components, the recording layer first) hold
                         {summary} and, for a component with its own grain series, {analysis {grains, thresholds},
-                        summary}. A single-window write keeps them on the run's components (analysis, summary)
-   jitter               written by hamrvis reduce or hamrvis jitter (hamr runs; a list aligned with the write windows
+                        summary}. A write of one track keeps them on the run's components (analysis, summary)
+   jitter               written by hamrvis reduce or hamrvis jitter (hamr runs; a list aligned with the track writes
                         when "analysis" is, each tagged track and window [t0, t1] (ns)): {hamrvis_version, computed_by,
                         date (hamrvis jitter only: a reduce stays reproducible), T_f, lag_nm, lag_source,
                         skip_first, transitions: [{track, bit, direction, run_before, run_after, x_intended,
@@ -138,7 +138,7 @@ runs: [ {                 in run order (the order the runs started), one per tab
                         0 did not, -1 still disordered)}: every test as columns, the frames of its reversal (last
                         of the old field, first and last of the new)}
                         (when a field reversal tested a cooling grain; since 1.3.0),
-                        reanalyses: [{after (the later track), frame, profile {x0, dx, m}}] (write windows of a write
+                        reanalyses: [{after (the later track), frame, profile {x0, dx, m}}] (track writes of a write
                         of several tracks: the track's profile after each later adjacent write; [] for the last-written
                         and non-adjacent tracks)}
    llb                  MARS/LLB runs: {traj {file, columns, rows}, bits [{track, bit, value, x0, x1}], bits_per_track,

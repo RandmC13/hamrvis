@@ -523,39 +523,45 @@ against `Hamr`, in node), and the viewer readout tests (clock against the indepe
 
 The reducer turns each grain's m_z = m_z·|m| trace into an outcome (`reduce.write_analysis`; thresholds
 `THRESHOLDS`, changed with `--decision`, `--heated`, `--settled`, `--full-field`). It reads the stored grain series
-(`grains.i16` / `grains.f32`) after it is written, a block of frames at a time, in two passes per write window: the
+(`grains.i16` / `grains.f32`) after it is written, a block of frames at a time, in two passes per track write: the
 hot windows, the final direction and the lowest |m|, then (once the levels are known) the last frame not yet
 decided. `Scale.test_window_statistics_match_the_whole_series` checks the passes against whole-array formulas.
 
-### Write windows: one analysis per track, per window
+### Track writes: one analysis per track write
 
 A head writes one track at a time. In a run that writes several tracks (the head sweeps one track after
-another), `write_analysis` computes the analysis **once per write window** — a window is one contiguous period
+another), `write_analysis` computes the analysis **once per track write** — one contiguous period
 during which the head writes a single track: the contiguous runs of one track of the head's `laser_tracks`
 (recorded for MARS/LLB; `Hamr.head`'s own track sequence for VAMPIRE), `reduce.write_windows`, over the lead
-column's steps. A grain heated by two different write windows (one near the boundary between two tracks, under a
-wide laser) keeps a **separate decision for each**: its own final direction within the window, decision frame,
+column's steps. A grain heated in two different track writes (one near the boundary between two tracks, under a
+wide laser) keeps a **separate decision for each**: its own final direction within that write, decision frame,
 T_dec, B at the decision, category and intended bit — a boundary grain's one decision is no longer conflated
-across the two writes. Everything below applies per window: categories and score over the window's grains
-(`write_windows`'s frame range), T_f the window's freezing population (heated and settled **at the window's
-last frame**, on the window's track), the freeze lag, the freezing-temperature distribution and its switching
-curve, and `hamrvis jitter` (transitions, erasure and curvature of the window's own track; a grain of another
-track is not scored against that window's lag at all).
+across the two writes. Everything below applies per track write: categories and score over the write's grains
+(`write_windows`'s frame range), T_f the write's freezing population (heated and settled **at the write's
+last frame**, on its track), the freeze lag, the freezing-temperature distribution and its switching
+curve, and `hamrvis jitter` (transitions, erasure and curvature of the write's own track; a grain of another
+track is not scored against that write's lag at all).
 
-Manifest shape. A single-window write keeps the entry's single-write shape: run-level `freezing` and
+In the viewer, the film puts the track writes together: each grain is shown with its decision from the write of its own
+track (the last one, if a track was written twice), scored at that write's lag, and each track's bit
+cells use that write's lag and T_f band. So the film's marks, the Bits lane, the inspector and the run's facts ("grains
+correct", "bits correct", one T_f and lag per track) do not depend on which track write the Write analysis shows; a grain's
+decisions in other track writes are listed beside its own in the inspector.
+
+Manifest shape. A write of one track keeps the entry's single-write shape: run-level `freezing` and
 `freeze_lag_nm` and one `analysis` block (and each component's `analysis` and `summary` on `entry["components"]`).
-A multi-window write has `entry["analysis"]` as a **list** of one block per window and no run-level `freezing`;
-each block carries `track` (the window's track), `window` (its [t0, t1) in **nanoseconds**, so short windows do
+A write of several tracks has `entry["analysis"]` as a **list** of one block per track write and no run-level `freezing`;
+each block carries `track` (the write's track), `window` (its [t0, t1) in **nanoseconds**, so short writes do
 not round to 0), `freezing`, `freeze_lag_nm`, `analysis` (grains, thresholds, `freeze_t`), `notes` (e.g. no lag)
 and, for a film of several components, `components` (one per component, the recording layer first: its
-`summary`, and a component with its own grain series also its `analysis`). `entry["jitter"]` is a list aligned with the windows, one
-`hamrvis jitter` result per window (each tagged `track` and `window`). The viewer builds one view per window —
-*Track k (t0–t1 ns)* — selectable in the Write-window control; the grain inspector and life story show every
-window's decision for a grain it heated.
+`summary`, and a component with its own grain series also its `analysis`). `entry["jitter"]` is a list aligned with the blocks, one
+`hamrvis jitter` result per track write (each tagged `track` and `window`). The viewer builds one view per track write —
+*Track k (t0–t1 ns)* — selectable in the Track write control (*Auto* follows playback); the grain inspector and life story show the
+decision of every track write for a grain it heated.
 
-Checked by `tests/test_llb_two_track` (a synthetic two-track MARS/LLB run: two windows, a boundary grain with
-one decision per, the other track's grains scored with no intended bit there, per-window T_f and jitter) and by
-`Bundles.test_tf_is_the_on_track_median` / `test_jitter_*` (per-window recomputations on the two-tracks VAMPIRE
+Checked by `tests/test_llb_two_track` (a synthetic two-track MARS/LLB run: two track writes, a boundary grain with
+one decision per, the other track's grains scored with no intended bit there, per-write T_f and jitter) and by
+`Bundles.test_tf_is_the_on_track_median` / `test_jitter_*` (per-write recomputations on the two-tracks VAMPIRE
 scenario).
 
 ### No magnetic atoms, erased, decided, undecided
@@ -572,8 +578,8 @@ scenario).
 **The |m| levels *heated* and *decision* are set from the write itself** (`reduce.auto_thresholds`), unless
 `--heated` / `--decision` give them. A grain that is erased right through has |m| near 0 at its peak, but a film with a higher-Curie-temperaturelayer (a cap that stays ordered while the recording layer is erased) keeps the grain's |m| well above it (0.15 to 0.2 in
 the CGC writes), so the fixed 0.1 / 0.05 would leave every grain "not erased", and a grain that only warmed to 320 K
-was hard to tell from one that erased. Per write window: the *floor* is the 25th percentile of the lowest hot-window
-|m| of the hottest grains (on the window's track, peak rise ≥ 90 % of the highest there) and *cold* the median of the
+was hard to tell from one that erased. Per track write: the *floor* is the 25th percentile of the lowest hot-window
+|m| of the hottest grains (on the write's track, peak rise ≥ 90 % of the highest there) and *cold* the median of the
 grains' highest |m|; *heated* = floor + 0.1 (cold − floor), *decision* = floor + 0.05 (cold − floor), which for a
 film that is erased right through (floor ≈ 0, cold ≈ 0.8) is about the old fixed 0.1 and 0.05. When cold − floor < 25 % of
 cold (nothing erased far enough to scale from) the fixed 0.1 and 0.05 are used. The manifest's `thresholds` hold the
@@ -631,8 +637,8 @@ stored as freezing {T, kind: "inferred" | "given", n, source}
 It is an effective value for this head speed and thermal profile, read from the run, not the equilibrium Curie
 temperature T_C of the material: a grain sets its direction as it cools through a temperature that depends on how fast
 it cools and on the head field. If it does not lie between Tmin and Tmax, the grains are scored with no lag and the run gets a note.
-On a multi-window write there is one T_f per window (the window's own track and own frame range), stored in the
-window's block instead of at the run level. Bundles of hamrvis 1.1.0 and earlier store it under `Tc` (and `Tc_n`, `Tc_source`, `Tc_kind`).
+On a write of several tracks there is one T_f per track write (its own track and own frame range), stored in the
+write's block instead of at the run level. Bundles of hamrvis 1.1.0 and earlier store it under `Tc` (and `Tc_n`, `Tc_source`, `Tc_kind`).
 
 In hamrvis 1.0.0 and earlier the median was taken over every track and every dy. Grains off the track sit in the
 cooler wings of the laser and pulled it down (in a one-track PRBS-7 write: 573.4 K over 818 grains,
@@ -806,15 +812,15 @@ both detectors once the windows follow them), and transitions past the laser's r
 
 **Granular (MARS/LLB) writes are read on the pixel mesh.** A granular run has no grain map — the film is read on
 the pixel mesh instead (`pixel_profile`, the grain cell polygons rasterised at `--pixel`, default 0.5 nm; column x
-= the area-weighted m_z|m| of the track's band at the window's last frame, NaN where no grain covers it). The same
-transition search runs on it, window for window, so MARS and VAMPIRE go through the same analysis on the same kind
-of data: pixel columns. And a granular window's lag is the **transition lag** of the write (`transition_lag`,
+= the area-weighted m_z|m| of the track's band at the write's last frame, NaN where no grain covers it). The same
+transition search runs on it, track write for track write, so MARS and VAMPIRE go through the same analysis on the same kind
+of data: pixel columns. And a granular track write's lag is the **transition lag** of the write (`transition_lag`,
 `lag_source "transition"`): run the search at the track's own T_f lag, shift by the mean of
 (detected − intended), re-measure. It is stored where `measured_lag` sits (the write temperature T_write follows
-from it) but has no error band — it is a read, not a fit. VAMPIRE windows keep the grain-map profile and the
+from it) but has no error band — it is a read, not a fit. VAMPIRE track writes keep the grain-map profile and the
 isotherm-fit lag (`--lag measured`, the default for `hamrvis jitter`); an explicit `--lag tf` or a numerical
-`--lag` is honoured for both. The per-window curvature, erasure and thermal model all
-follow the window's lag as before, so their numbers change with it.
+`--lag` is honoured for both. The per-write curvature, erasure and thermal model all
+follow the write's lag as before, so their numbers change with it.
 
 **Transition curvature.** The laser is round, so off the track centre a grain is cooler and cools through T_f nearer
 the laser: the freeze lag at a distance dy from the centre is where the T_f isotherm lies,
@@ -902,10 +908,10 @@ window (`field_runs`: opposite field signs either side of a gap of zeros shorter
 a test of the grains it finds:
 
 ```
-tested     erased in this write (not unheated or empty), on the window's track (|dy| <= TW/2), inside the field box
+tested     erased in this write (not unheated or empty), on the write's track (|dy| <= TW/2), inside the field box
            at the reversal, past its own peak laser temperature (cooling), and with a direction against the new field
            on the frame before the reversal: m_z|m| against it by the level or more. The level is the write
-           analysis's decision level (the window's thresholds.decision, set from the write: 0.04 for the FePt film,
+           analysis's decision level (the write's thresholds.decision, set from the write: 0.04 for the FePt film,
            0.18 with the CGC layer's floor), never below 0.02 (FOLLOW_MIN_MZ)
 followed   on the last frame before the field next changes sign or turns off: m_z|m| along the new field by the
            level or more. did not follow: still against it by the level or more. still disordered: in between (a
@@ -923,7 +929,7 @@ fit        P(followed | T) = Φ((T − T_fw)/σ) (reduce._fit_switch): T_fw, the
 tail       the share still following at T <= T_fw − 3σ: late writes beyond the Gaussian
 ```
 
-Stored per window as `field_follow` {n, n_grains, n_reversals, n_followed, n_disordered, bin_K, bins [{lo_K, n,
+Stored per track write as `field_follow` {n, n_grains, n_reversals, n_followed, n_disordered, bin_K, bins [{lo_K, n,
 followed, disordered}], level, t_fw_K, sigma_K, t10_K, t90_K, tail {sigmas, below_K, n, followed},
 coldest_followed_K, events {grain, before, start, end, T, followed: 1 / 0 / -1 still disordered}}. Why a direction
 level: with the first rule (|m_z|m|| >= 0.02 before, the sign alone at the end) the FePt write's 690 to 700 K bin held
@@ -974,16 +980,16 @@ are counted as not_ordered_before.
 
 ### The re-analysis of the track written earlier: re-read after each later adjacent write (interpreted)
 
-For **every source**. A multi-track write is analysed per track write: each write window's analysis (Jitter above,
-the per-window grain decisions under *Write windows*) is that track's write — and a track written **earlier** can be
-degraded by a later adjacent-track write, so its window additionally carries a **re-analysis** of itself after each
+For **every source**. A multi-track write is analysed per track write: each track write's analysis (Jitter above,
+the per-write grain decisions under *Track writes*) is that track's write — and a track written **earlier** can be
+degraded by a later adjacent-track write, so its track write additionally carries a **re-analysis** of itself after each
 such later sweep. A re-analysis is the track's down-track magnetisation profile at the end of that later sweep —
 **and nothing else**: no lag (the lag comes from the write; a re-analysis makes no write measurement), no jitter,
 no transitions, no T_dec, no decision plot and no readback of its own (whether a bit reads is a property of the read
 chain past the channel code, not of a magnetisation frame). It exists to be looked at: the shape of the profile
 after the adjacent write, against the own-write shape. Computed in `hamrvis reduce` (last step, from the finished
 bundle) and by `hamrvis jitter` (refreshes a bundle in place): `jitter.llb_reanalyses` for the granular run,
-`jitter._reanalyses_windows` for the film grain-map run. Shown in the window's *Jitter and side-track erasure*
+`jitter._reanalyses_windows` for the film grain-map run. Shown in the track write's *Jitter and side-track erasure*
 section as *The track's profile, re-read after a later adjacent write*, with a state selector (own write, or the
 re-read after each later adjacent-track write) and the own-write bit cells beneath at the stored lag.
 
@@ -995,22 +1001,22 @@ adjacent             film grain map:  |track_y[t] - track_y[s]| <= 1.02 x TW
                                        |centre_y[t] - centre_y[s]| <= 1.02 x TW (centre y from llb.tracks)
 frame                the end of sweep s: for granular runs the last writer-trajectory row the head is on track s,
                      read at the nearest grain-series frame (argmin of the frame-time distance; the two agree when
-                     grain_every = 1); for film grain-map runs the later window's last frame
+                     grain_every = 1); for film grain-map runs the later track write's last frame
 profile              the down-track band-averaged magnetisation of t at `frame`, stored as {x0, dx, m} (m a column's
                      mean, null where no magnetised pixels): for granular runs the pixel profile of t's band at that
-                     frame (the same pixel_profile the window's own analysis reads — the grain cell polygons
+                     frame (the same pixel_profile the write's own analysis reads — the grain cell polygons
                      rasterised at --pixel, default 0.5 nm); for film grain-map runs t's grain-map profile
                      (track_profile) with the grain series' m_z at that frame
-storage              the window's jitter result: `reanalyses: [{after, frame, profile} ...]`; the last-written and
-                     non-adjacent tracks carry `reanalyses: []`, a single-window write no key at all
+storage              the track write's jitter result: `reanalyses: [{after, frame, profile} ...]`; the last-written and
+                     non-adjacent tracks carry `reanalyses: []`, a write of one track no key at all
 ```
 
 Stored on the bundle: the `reanalyses` blocks only (the profiles are JSON-serialised in the manifest); `pixel` is
-the mesh geometry `{x0, y0, nx, ny, pitch}` and the own-write profile is the window's `profiles[0]` (already the
+the mesh geometry `{x0, y0, nx, ny, pitch}` and the own-write profile is the write's `profiles[0]` (already the
 pixel profile for granular runs). Everything in a re-analysis is interpreted by hamrvis
 (only the grain series and the recorded trajectory are recorded). The same `pixel_profile` and `transition_lag`
-feed the per-window jitter (above, "Granular (MARS/LLB) writes are read on the pixel mesh"): the window and the
-re-analyses of its track read the same mesh — the window at its own last frame, a re-analysis at the later sweep's
+feed the per-write jitter (above, "Granular (MARS/LLB) writes are read on the pixel mesh"): the track write and the
+re-analyses of its track read the same mesh — the write at its own last frame, a re-analysis at the later sweep's
 end.
 
 ## 8. Read-back runs (recorded)

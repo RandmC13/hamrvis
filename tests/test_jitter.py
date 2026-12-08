@@ -563,7 +563,7 @@ class ViewerSwitchFit(unittest.TestCase):
                             "const lagOf = W => ({ lag: W.freeze_lag_nm || 0, src: 'inferred' });",
                             "const viewE = d => d.e;",                               # the window's merged entry
                             f"const e = {json.dumps(e)};",
-                            "const sw = switchFit({ e, an: scoreGrains(e.analysis.grains, e, e.freeze_lag_nm) });",
+                            "const sw = switchFit({ e, anW: scoreGrains(e.analysis.grains, e, e.freeze_lag_nm) });",
                             "console.log(JSON.stringify([sw.t_sw, sw.sigma, sw.n, sw.n_ok]));"])
             t_sw, sig, n, ok = json.loads(subprocess.run(["node", "-"], input=js.encode("utf-8"), capture_output=True, check=True).stdout)
             ft = e["analysis"]["freeze_t"]

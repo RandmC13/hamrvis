@@ -168,10 +168,15 @@ def num(text):
 
 
 class Expected:
-    """What the viewer should show for a write run, worked out from the bundle files alone (not from app.js)."""
+    """What the viewer's film should show for a write run, worked out from the bundle files alone (not from app.js).
+    e is the run's entry; each track is drawn and scored in its own write window (the last one that wrote it), a track
+    no window wrote in the active window (index active)."""
 
-    def __init__(self, bundle, e):
+    def __init__(self, bundle, e, active=0):
         self.e, self.p = e, e["hamr"]
+        self.views = [v for _, v in windows(e)]
+        self.active = self.views[active]
+        self.by_track = {v["track"]: v for v in self.views} if len(self.views) > 1 else {}
         d = os.path.join(bundle, e["id"])
         nG, nF = len(e["grains"]["id"]), e["grain_series"]["frames"]
         g = np.fromfile(os.path.join(d, "grains.i16"), np.int16).reshape(nF, nG, 4)[-1].astype(np.float64) / 32767
@@ -183,16 +188,27 @@ class Expected:
             self.a = self.gm.get("atom_pitch_nm") or grid.get("atom_pitch_nm") or self.gm["pitch_nm"]
             self.f = round(self.gm["pitch_nm"] / self.a)
 
+    def view(self, t):
+        """The write window track t is drawn and scored in."""
+        return self.by_track.get(t, self.active)
+
+    def row(self, g):
+        """Grain g's analysis row as the film shows it: from its own track's write window."""
+        t = self.active["analysis"]["grains"][g]["track"]
+        return self.view(t)["analysis"]["grains"][g]
+
     def centre(self, i):
         """Mean position of the atom columns k = i f ... i f + f - 1 of pixel i (the reducer bins k = rint(x / a) // f)."""
         return self.a * (i * self.f + (self.f - 1) / 2)
 
-    def cells(self, lag):
-        p, e = self.p, self.e
-        T_f = freezing_T(e)
-        half = p["sigma_y"] * math.sqrt(2 * math.log((p["Tmax"] - p["Tmin"]) / (T_f - p["Tmin"]))) if T_f and p["Tmin"] < T_f < p["Tmax"] else 0
-        hw, out = half or p["TW"] / 2, []
+    def cells(self, lag_of):
+        """Bit cells, each track at lag_of(its write window) and in its window's T_f band."""
+        p, e, out = self.p, self.e, []
         for t in range(p["n_tracks"]):
+            v = self.view(t)
+            T_f, lag = freezing_T(v), lag_of(v)
+            half = p["sigma_y"] * math.sqrt(2 * math.log((p["Tmax"] - p["Tmin"]) / (T_f - p["Tmin"]))) if T_f and p["Tmin"] < T_f < p["Tmax"] else 0
+            hw = half or p["TW"] / 2
             for b in range(p["bits_per_track"]):
                 yc = p["pad"] + (t + .5) * p["TW"]
 
@@ -221,11 +237,15 @@ class Expected:
                 ok += np.sign(sum(w * self.mz[k] for k, w in parts.items()) / sum(parts.values())) == want
         return ok, n
 
-    def grains_ok(self, lag):
+    def grains_ok(self, lag_of):
+        """Erased grains matching their intended bit, each grain in its own track's window at lag_of(that window)."""
         p, ok, n = self.p, 0, 0
-        for a, x, y in zip(self.e["analysis"]["grains"], self.e["grains"]["x"], self.e["grains"]["y"]):
-            if self.e.get("track") is not None and a["track"] != self.e["track"]:   # a write window addresses its own track only
+        for g, (x, y) in enumerate(zip(self.e["grains"]["x"], self.e["grains"]["y"])):
+            a = self.row(g)
+            v = self.view(a["track"])
+            if v.get("track") is not None and a["track"] != v["track"]:   # a track no window wrote: not scored
                 continue
+            lag = lag_of(v)
             b = math.floor((x + curved_lag(p, lag, y - track_centre(p, a["track"]))) / p["BL"])
             k = a["track"] * p["bits_per_track"] + b
             want = int(np.sign((p["sequence"][k] if 0 <= b < p["bits_per_track"] and k < len(p["sequence"]) else 0) * p["field_uz"]))
@@ -242,27 +262,29 @@ class ViewerFidelity(unittest.TestCase):
     def check_bundle(self, bundle):
         M = json.load(open(os.path.join(bundle, "manifest.json"), encoding="utf-8"))
         runs = M.get("runs") or [dict(e, id=k) for k, e in M["stages"].items()]
-        writes = [w for e in runs if e.get("analysis") and e.get("grain_series") for w in windows(e)]
+        writes = [(k, e, i) for e in runs if e.get("analysis") and e.get("grain_series") for i, (k, _) in enumerate(windows(e))]
         view, url = serve(bundle)
         try:
-            r = subprocess.run(["node", "viewer_fidelity.js", url] + [k for k, _ in writes], cwd=HERE, capture_output=True, text=True)
+            r = subprocess.run(["node", "viewer_fidelity.js", url] + [k for k, _, _ in writes], cwd=HERE, capture_output=True, text=True)
         finally:
             view.kill()
             view.wait()
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
-        for key, e in writes:
-            X = Expected(bundle, e)
-            for mode, lag in (("inferred", e["freeze_lag_nm"]), ("none", 0.0)):
+        for key, e, i in writes:
+            X = Expected(bundle, e, i)
+            for mode, lag_of in (("inferred", lambda w: w["freeze_lag_nm"]), ("none", lambda w: 0.0)):
                 with self.subTest(bundle=os.path.basename(bundle), run=key, lag=mode):
                     v = got[key][mode]
-                    self.assertEqual(v["lag"], lag)
-                    cells = X.cells(lag)
+                    self.assertEqual(v["lag"], lag_of(X.active))              # the active window's lag (Write analysis)
+                    cells = X.cells(lag_of)
                     self.assertEqual([[t, b, w, {int(k): c for k, c in parts}] for t, b, w, parts in v["cells"]], cells)
                     facts = dict(v["facts"])
-                    ok, n = X.grains_ok(lag)
+                    ok, n = X.grains_ok(lag_of)
                     self.assertEqual(facts["grains correct at end"], f"{ok} / {n} ({100 * ok / n:.0f} %)" if n else "0 / 0 (– %)")
-                    self.assertEqual(facts["freezing Tf"], f"{freezing_T(e):.0f} K")   # new bundles and 1.1.0 ones (Tc)
+                    ws = sorted(X.views, key=lambda w: w.get("track") or 0)   # the film's facts: every track's window
+                    per = f" (track {' / '.join(str(w['track'] + 1) for w in ws)})" if len(ws) > 1 else ""
+                    self.assertEqual(facts["freezing Tf" + per], " / ".join(f"{freezing_T(w):.0f} K" for w in ws))   # new bundles and 1.1.0 ones (Tc)
                     bok, bn = X.bits_ok(cells)
                     if bn:
                         self.assertEqual(facts["bits correct at end"], f"{bok} / {bn}")
@@ -272,7 +294,7 @@ class ViewerFidelity(unittest.TestCase):
                             ix, iy = (math.floor((v + X.a / 2) / X.gm["pitch_nm"]) for v in (x, y))
                             self.assertEqual(g, int(X.gmap[iy, ix]), (x, y))
                     for g, rows in v["inspector"].items():
-                        a, rows = e["analysis"]["grains"][int(g)], dict(rows)
+                        a, rows = X.row(int(g)), dict(rows)
                         self.assertAlmostEqual(num(rows["mz"]), X.mz[int(g)], delta=5e-4 + 1e-12)
                         self.assertAlmostEqual(num(rows["|m|"]), X.ml[int(g)], delta=5e-4 + 1e-12)
                         self.assertAlmostEqual(num(rows["final mz"]), a["final"], delta=5e-4 + 1e-12)

@@ -65,8 +65,8 @@ class Expect:
         W = R if e.get("analysis") and e.get("hamr") else ref
         self.want = None
         if W is not None and W.e.get("analysis") and W.e.get("hamr"):
-            sc = W.scores(W.e.get("freeze_lag_nm") or 0)
-            self.want = np.array([s[1] if erased(a) else 0 for a, s in zip(W.e["analysis"]["grains"], sc)])
+            sc = W.scores(W.e.get("freeze_lag_nm") or 0)                # each grain in its own track's write window
+            self.want = np.array([s[1] if erased(W.row(g)) else 0 for g, s in enumerate(sc)])
 
     def grains(self, x, y):
         """Grain index at film positions (-1: none): the grain map, else the last Voronoi outline drawn over the point."""
@@ -124,7 +124,7 @@ class Expect:
                 return "agree", np.where(g < 0, VOID, np.where(w != 0, idx_div(v[gg] * w), MID))
             if mode == "peak":
                 p = e["hamr"]
-                pk = np.array([a["peakT"] for a in e["analysis"]["grains"]])
+                pk = np.array([R.row(k)["peakT"] for k in range(len(e["grains"]["id"]))])
                 return "s", np.where(g >= 0, idx_seq((pk[gg] - p["Tmin"]) / (p["Tmax"] - p["Tmin"])), VOID)
             if mode == "minm":
                 low = np.minimum(1.0, R.g[:, :, 3].min(0) / R.gs)
@@ -208,10 +208,10 @@ class ViewerPixels(unittest.TestCase):
             view.wait()
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
-        Rs = {e["id"]: Run(bundle, windows(e)[0][1]) for e in runs}     # a read-back compares with its write as opened
+        Rs = {e["id"]: Run(bundle, windows(e)[0][1], e, 0) for e in runs}   # a read-back compares with its write as opened
         n = 0
-        for e, (key, ew) in ((e, w) for e in runs for w in windows(e)):
-            R, v = Run(bundle, ew), got[key]
+        for e, i, (key, ew) in ((e, i, w) for e in runs for i, w in enumerate(windows(e))):
+            R, v = Run(bundle, ew, e, i), got[key]
             X = Expect(R, Rs.get(e.get("ref")), v["luts"])
             for cap in v["captures"]:
                 with self.subTest(bundle=os.path.basename(bundle), run=key, lane=cap["lane"], view=cap["view"], colour=cap.get("colour"), frame=cap["f"]):
