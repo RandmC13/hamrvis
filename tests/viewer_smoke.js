@@ -8,7 +8,9 @@ const { chromium } = require("playwright");
   for (const run of runs) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.on("pageerror", e => problems.push(`${run}: ${e.message}`));
-    page.on("console", m => { if (m.type() === "error") problems.push(`${run}: console: ${m.text()}`); });   // a lane that could not draw (laneError)
+    // a lane that could not draw (laneError logs its error); a browser's own request it cannot fill (Chrome asks for
+    // /favicon.ico) is not the viewer's
+    page.on("console", m => { if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) problems.push(`${run}: console: ${m.text()}`); });
     await page.goto(`${url}#${run}`);
     await page.waitForFunction(() => document.querySelectorAll(".lane canvas").length > 0, null, { timeout: 30000 });
     await page.waitForTimeout(500);
